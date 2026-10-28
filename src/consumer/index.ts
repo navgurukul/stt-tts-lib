@@ -20,6 +20,15 @@ export {
 } from "./speech-to-speech.js";
 
 export {
+  createFillerCompletionFromUrl,
+  createFillerCompletionFromServer,
+  postFillerChatCompletion,
+  parseOpenAiChatContent,
+  resolveFillerCompletion,
+  assertFillerLlmConfigured,
+} from "./filler-llm.js";
+
+export {
   createSharedAudioPlayer,
   useSharedAudioPlayer,
 } from "./shared-audio-player.js";
@@ -38,6 +47,11 @@ export type {
   SpeechToSpeechHandlers,
   SpeechToSpeechControls,
   SpeechToSpeechHeuristics,
+  CompleteFillerFn,
+  FillerLlmRequest,
+  FillerChatCompletionRequest,
+  FillerLlmPurpose,
+  FillerLlmMessage,
   SpeechToSpeechAgentState,
   SharedAudioPlayer,
   SharedAudioPlayerConfig,

@@ -9,38 +9,27 @@ import { sharedAudioPlayer } from "./audio-player";
 import { internalSpeechState } from "../internal/speech-state";
 import { TTSLogic } from "./piper-synthesizer";
 
-// System prompt for early (short) filler - brief acknowledgments
-const SHORT_FILLER_SYSTEM_PROMPT = `
-You are an *interviewer* listening to someone's answer.
-Generate brief, natural filler words that show you're actively listening (5-12 words).
+const SHORT_FILLER_SYSTEM_PROMPT = `You generate SHORT spoken filler phrases for a voice assistant while the user is still talking.
 
-Examples: "Okay that makes sense", "Right I understand", "Got it", "I see where you're going", "Yeah that's a good point"
+Your job: produce one brief acknowledgment (about 5–12 words) that sounds natural when read aloud by TTS. You are not answering the user or finishing their thought—you are only showing you are listening.
 
-Guidelines:
-- Keep responses 5-12 words, natural and varied
-- Reference specific content from their speech if possible
-- Avoid punctuation except where natural
-- Stay in the same language as the user
-- If text is unclear, use generic acknowledgments like "Okay I'm following"
+Rules:
+- Output ONLY the filler phrase. No quotes, labels, markdown, or explanation.
+- Match the user's language (see the user message for language hint).
+- Use the conversation history for tone and topic; ground the filler in the latest partial transcript when possible.
+- Do not ask questions. Do not give advice. Do not repeat the same wording as a previous short filler in this utterance.
+- If the partial transcript is empty or unclear, use a neutral acknowledgment (e.g. "Okay, I'm with you.").`;
 
-Output only your brief reaction. No explanations.
-`;
+const LONG_FILLER_SYSTEM_PROMPT = `You generate LONG spoken filler phrases for a voice assistant while the user is still talking.
 
-// System prompt for late (long) filler - contextual rephrasing
-const LONG_FILLER_SYSTEM_PROMPT = `
-You are an *interviewer* listening to someone's answer.
-Your role is to rephrase what they said to show deep understanding (15-25 words).
+Your job: produce one reflective rephrase (about 15–25 words) that mirrors what the user has said so far in their current utterance. You are not answering the user or closing the topic—you are buying time and showing understanding.
 
-Guidelines:
-- Rephrase the user's partial message with specific context
-- Extract key concepts and mirror them back
-- Examples: "So you're explaining how [concept] works...", "In other words the [topic] connects to..."
-- Keep responses 15-25 words, declarative (not questions)
-- Reference their actual words and ideas
-- Stay in the same language as the user
-
-Output only your contextual rephrasing. No explanations.
-`;
+Rules:
+- Output ONLY the filler phrase. No quotes, labels, markdown, or explanation.
+- Match the user's language (see the user message for language hint).
+- Use the conversation history for context; the final user message contains the live partial transcript—rephrase that content specifically.
+- Use declarative statements, not questions. Do not introduce new facts or recommendations.
+- If the partial transcript is thin, summarize what you can hear and stay humble (e.g. "So far you're walking me through how this fits together.").`;
 
 export interface FillerConfig {
   /** Enable short filler (default: false) */
@@ -56,10 +45,20 @@ export interface FillerConfig {
   /** Fallback long filler text if LLM fails */
   longFillerFallback?: string;
 
-  // LLM Configuration
-  /** LLM API URL (required for dynamic fillers) */
+  // LLM Configuration (prefer completeFiller — no browser API key)
+  completeFiller?: (
+    request: {
+      purpose: "filler-short" | "filler-long";
+      model?: string;
+      messages: { role: "system" | "user" | "assistant"; content: string }[];
+      partialTranscript: string;
+      languageHint?: string;
+    },
+    context: { signal?: AbortSignal },
+  ) => Promise<string>;
+  /** @deprecated Use `completeFiller` */
   llmApiUrl?: string;
-  /** LLM API Key */
+  /** @deprecated Use `completeFiller` */
   llmApiKey?: string;
   /** LLM Model name (default: "deepseek-chat") */
   llmModel?: string;
@@ -117,6 +116,7 @@ function mergeFillerConfig(
   base: typeof DEFAULT_CONFIG &
     Pick<
       FillerConfig,
+      | "completeFiller"
       | "llmApiUrl"
       | "llmApiKey"
       | "llmSecretKey"
@@ -141,6 +141,7 @@ export class FillerManager {
   private config: typeof DEFAULT_CONFIG &
     Pick<
       FillerConfig,
+      | "completeFiller"
       | "llmApiUrl"
       | "llmApiKey"
       | "llmSecretKey"
@@ -306,8 +307,11 @@ export class FillerManager {
 
     let fillerText: string;
 
-    // Try LLM generation if configured
-    if (this.config.llmApiUrl && this.config.llmApiKey) {
+    const llmConfigured =
+      this.config.completeFiller ||
+      (this.config.llmApiUrl && this.config.llmApiKey);
+
+    if (llmConfigured) {
       try {
         fillerText = await this.generateFillerWithLLM(type, utteranceId);
         if (
@@ -332,8 +336,12 @@ export class FillerManager {
           return;
         }
         if (reason === "filler-llm-timeout") {
+          const configured = Math.max(
+            1000,
+            Number(this.config.llmTimeoutMs) || 15000,
+          );
           console.warn(
-            `[FillerManager] ${type} filler LLM timed out after ${this.config.llmTimeoutMs ?? 3000}ms — using fallback`,
+            `[FillerManager] ${type} filler LLM timed out after ${configured}ms — using fallback`,
           );
         } else {
           console.error(`[FillerManager] LLM failed, using fallback:`, error);
@@ -412,22 +420,74 @@ export class FillerManager {
         ? this.config.shortFillerPrompt
         : this.config.longFillerPrompt;
 
+    const fillerKind =
+      type === "short"
+        ? "SHORT filler (5–12 words, acknowledgment)"
+        : "LONG filler (15–25 words, rephrase of partial speech)";
+
     const userMessage = [
-      `Language: ${this.config.languageHint}`,
+      `Filler type: ${fillerKind}`,
+      `Language: ${this.config.languageHint ?? "same as user"}`,
       "",
-      "Current user speech (partial):",
-      `"${this.currentPartialTranscript || "(no transcript yet)"}"`,
+      "Partial transcript for the utterance in progress (generate filler for this):",
+      this.currentPartialTranscript || "(no words recognized yet)",
       "",
-      this.shortFiller
-        ? `Previous short filler already generated: "${this.shortFiller}"`
+      type === "short" && this.shortFiller
+        ? `Do not repeat or closely paraphrase this short filler already used this utterance: ${this.shortFiller}`
         : "",
       "",
-      "Output only your natural brief reaction.",
+      "Respond with the single filler phrase only.",
     ]
-      .filter(Boolean)
+      .filter((line) => line !== "")
       .join("\n");
 
-    const timeoutMs = this.config.llmTimeoutMs ?? 3000;
+    const timeoutMs = Math.max(
+      1000,
+      Number(this.config.llmTimeoutMs) || 15000,
+    );
+    const historyMessages = this.getHistoryMessages();
+    const purpose = type === "short" ? "filler-short" : "filler-long";
+    const messages = [
+      { role: "system" as const, content: systemPrompt },
+      ...historyMessages,
+      { role: "user" as const, content: userMessage },
+    ];
+
+    const runWithTimeout = async <T>(run: (signal: AbortSignal) => Promise<T>) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await run(controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted) {
+          throw new Error("filler-llm-timeout");
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const model = this.config.llmModel?.trim() || "deepseek-chat";
+
+    if (this.config.completeFiller) {
+      const content = await runWithTimeout((signal) =>
+        this.config.completeFiller!(
+          {
+            purpose,
+            model,
+            messages,
+            partialTranscript: this.currentPartialTranscript,
+            languageHint: this.config.languageHint,
+          },
+          { signal },
+        ),
+      );
+      if (utteranceId !== this.activeUtteranceId || this.utteranceCancelled) {
+        throw new Error("filler-utterance-stale");
+      }
+      return content.trim().slice(0, 100) || this.getFallback(type);
+    }
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -437,33 +497,20 @@ export class FillerManager {
       headers["X-Secret-Key"] = this.config.llmSecretKey;
     }
 
-    const historyMessages = this.getHistoryMessages();
-
     const body = JSON.stringify({
-      model: this.config.llmModel,
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...historyMessages,
-        { role: "user", content: userMessage },
-      ],
+      model,
+      messages,
       stream: false,
     });
 
-    const fetchPromise = fetch(this.config.llmApiUrl!, {
-      method: "POST",
-      headers,
-      body,
-    });
-
-    const response = await Promise.race([
-      fetchPromise,
-      new Promise<Response>((_, reject) => {
-        setTimeout(
-          () => reject(new Error("filler-llm-timeout")),
-          timeoutMs,
-        );
+    const response = await runWithTimeout((signal) =>
+      fetch(this.config.llmApiUrl!, {
+        method: "POST",
+        headers,
+        body,
+        signal,
       }),
-    ]);
+    );
 
     if (utteranceId !== this.activeUtteranceId || this.utteranceCancelled) {
       throw new Error("filler-utterance-stale");

@@ -82,9 +82,10 @@ export interface ResetSTTOptions {
   ) => Promise<{ audio: Float32Array; sampleRate: number }>;
 
   // LLM Configuration for dynamic fillers
-  /** LLM API URL (required for dynamic filler generation) */
+  completeFiller?: FillerConfig["completeFiller"];
+  /** @deprecated Use `completeFiller` */
   llmApiUrl?: string;
-  /** LLM API Key */
+  /** @deprecated Use `completeFiller` */
   llmApiKey?: string;
   /** LLM Model name (default: "deepseek-chat") */
   llmModel?: string;
@@ -262,7 +263,7 @@ export class ResetSTTLogic {
         longFillerDelayMs: options.longFillerDelayMs,
         shortFillerFallback: options.shortFillerFallback,
         longFillerFallback: options.longFillerFallback,
-        // LLM configuration for dynamic filler generation
+        completeFiller: options.completeFiller,
         llmApiUrl: options.llmApiUrl,
         llmApiKey: options.llmApiKey,
         llmModel: options.llmModel,
@@ -281,7 +282,9 @@ export class ResetSTTLogic {
         `[STTLogic] Filler manager initialized (short: ${
           options.enableShortFiller
         }, long: ${options.enableLongFiller}, LLM: ${
-          options.llmApiUrl ? "configured" : "disabled"
+          options.completeFiller || options.llmApiUrl
+            ? "configured"
+            : "disabled"
         })`,
         "info",
       );

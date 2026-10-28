@@ -99,8 +99,71 @@ STS **always** uses neural VAD (`@ricky0123/vad-web`). The consumer owns the mai
 - **VAD voice start** → Web Speech `start()` for that utterance; filler timers begin.
 - **VAD voice end** → Web Speech `stop()` → `onFinalTranscript` (one per utterance).
 - Web Speech runs with **`continueOnSilence: true` internally** (silent browser restarts; no app final until VAD ends the utterance).
-- **`heuristics`** → LLM used only for short/long **fillers** (not the agent reply).
+- **`heuristics`** → short/long **fillers** only (not the main agent). Configure **`apiEndpoint`**, **`apiKey`** (access to *your* server), and **`model`**; the SDK POSTs an OpenAI-compatible chat body (see below).
 - **`bargeIn: true`** (default) → VAD speech during TTS clears the queue and starts a new utterance.
+
+### Filler heuristics — consumer setup
+
+**Client config** (required when `shortFillerWords` or `longFillerWords` is true):
+
+| Field | Meaning |
+| ----- | ------- |
+| `apiEndpoint` | Your route that accepts OpenAI-style chat completions (e.g. `/v1/chat/completions`). With **COEP** enabled (STS/Vite), use a **same-origin** path and reverse-proxy to your backend — do not call `http://localhost:8787` directly from the browser. |
+| `apiKey` | Bearer token **your server** validates (not the upstream LLM provider key). |
+| `model` | Model id your server passes to the real LLM. |
+| `shortFillerWords` / `longFillerWords` | Enable timed fillers (default delays 5s / 10s). |
+| `maxHistoryTurns` | Prior turns included in `messages` (default `10` → up to 20 messages). |
+| `shortFillerSystemPrompt` / `longFillerSystemPrompt` | Optional overrides; SDK defaults describe short vs long filler behavior. |
+
+Also enable **TTS** with `autoPlay: true`, and optionally `getConversationHistory()` + `onFillerGenerated()` on `useSpeechToSpeech`.
+
+**What the SDK sends** (`POST` to `apiEndpoint`):
+
+```http
+Authorization: Bearer <apiKey>
+Content-Type: application/json
+```
+
+```json
+{
+  "model": "<heuristics.model>",
+  "messages": [
+    { "role": "system", "content": "<short or long filler system prompt>" },
+    … up to maxHistoryTurns of user/assistant from getConversationHistory() …
+    { "role": "user", "content": "Filler type: SHORT filler…\nPartial transcript…" }
+  ],
+  "stream": false
+}
+```
+
+**What your server should do**
+
+1. Authenticate `Authorization: Bearer <apiKey>` (reject 401 if invalid).
+2. Forward the JSON body to your LLM provider (OpenAI-compatible API) using the **provider key on the server only**.
+3. Return a normal chat completion JSON; the SDK uses `choices[0].message.content` as filler text.
+4. On success, the SDK **synthesizes** that string and **enqueues** it on the shared audio player (while the user may still be speaking).
+
+**Example server handler (Node)**
+
+```javascript
+app.post("/v1/chat/completions", async (req, res) => {
+  const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+  if (token !== process.env.APP_API_KEY) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  const upstream = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+    },
+    body: JSON.stringify(req.body),
+  });
+  res.status(upstream.status).send(await upstream.text());
+});
+```
+
+Advanced: pass `completeFiller` or use `createFillerCompletionFromServer(apiEndpoint, apiKey)` if you need custom fetch behavior.
 
 ```typescript
 import {
@@ -126,13 +189,14 @@ await initializeSpeechToSpeech({
       },
     },
     heuristics: {
-      llmEndpoint: "https://api.example.com/v1/chat/completions",
-      apiKey: process.env.LLM_KEY!,
-      model: "deepseek-chat",
+      apiEndpoint: "/v1/chat/completions",
+      apiKey: process.env.NEXT_PUBLIC_APP_LLM_TOKEN!,
+      model: "gpt-4o-mini",
       shortFillerWords: true,
       longFillerWords: false,
       shortFillerDelayMs: 5000,
       longFillerDelayMs: 10000,
+      fillerRequestTimeoutMs: 15000,
     },
   },
   tts: { voiceId: "en_US-hfc_female-medium", autoPlay: true },
@@ -213,7 +277,7 @@ STS does **not** expose `continueOnSilence` — it is always `true` inside the w
 | Field        | Description                                                                                                                                    |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `vad`        | Neural VAD tuning (`minSpeechMs`, `minSilenceMs`, `assetPaths` → `/vad/` + `/ort/`). Always on for STS.                                        |
-| `heuristics` | Filler LLM only: `llmEndpoint`, `apiKey`, `shortFillerWords`, `longFillerWords`, delays, `fillerRequestTimeoutMs`, prompts, `maxHistoryTurns`. |
+| `heuristics` | Filler LLM: **`apiEndpoint`**, **`apiKey`**, **`model`**, `shortFillerWords`, `longFillerWords`, delays, `fillerRequestTimeoutMs`, prompts, `maxHistoryTurns`. Optional `completeFiller`. Alias: `llmEndpoint` → `apiEndpoint`. |
 | `language`   | Web Speech BCP-47 tag (default `en-US`).                                                                                                       |
 
 ### `useSpeechToSpeech` handlers
@@ -755,7 +819,7 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 | Slow first synthesis    | Normal - voice model (~20MB) and WASM files (~9MB) download on first use. Subsequent calls use cached assets. |
 | Repeated WASM downloads | Ensure `enableWasmCache: true` (default). Check browser Cache API support.                                    |
 | No audio output         | Ensure browser supports Web Audio API. Check volume and audio permissions.                                    |
-| CORS errors             | Ensure Vite config has proper COOP/COEP headers (see above).                                                  |
+| CORS errors             | Ensure Vite config has proper COOP/COEP headers (see above). For STS fillers/agent LLM, proxy chat API on the **same origin** (sample: `/llm/*` → port 8787). |
 
 ### STT Issues
 

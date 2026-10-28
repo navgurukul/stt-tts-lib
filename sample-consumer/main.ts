@@ -202,8 +202,8 @@ function getStsOptionsFromUi() {
     10000,
   );
   const fillerRequestTimeoutMs = parsePositiveInt(
-    (document.getElementById("stsFillerTimeoutMs") as HTMLInputElement)?.value ??
-      "15000",
+    (document.getElementById("stsFillerTimeoutMs") as HTMLInputElement)
+      ?.value ?? "15000",
     15000,
   );
   const languageHint =
@@ -243,7 +243,7 @@ function updateStsStatus(
 
 async function handleStsUserTurn(
   userText: string,
-  apiUrl: string,
+  apiEndpoint: string,
   apiKey: string,
   model: string,
 ) {
@@ -256,7 +256,7 @@ async function handleStsUserTurn(
 
   try {
     addLog("🤔 Calling LLM (consumer)...", "info");
-    const response = await fetch(apiUrl, {
+    const response = await fetch(apiEndpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -287,9 +287,7 @@ async function handleStsUserTurn(
       data.choices?.[0]?.message?.content?.trim() ||
       "Sorry, I could not process that.";
 
-    const el = document.getElementById(
-      "stsAiResponse",
-    ) as HTMLTextAreaElement;
+    const el = document.getElementById("stsAiResponse") as HTMLTextAreaElement;
     if (el) el.value = reply;
 
     stsChatHistory.push({ role: "assistant", content: reply });
@@ -299,9 +297,12 @@ async function handleStsUserTurn(
 
     addLog(`🤖 Agent: "${reply}"`, "success");
     await stsTts.speakSentences(reply);
-  } catch (error: unknown) {
+  } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    addLog(`✗ Agent turn failed: ${message}`, "error");
+    addLog(
+      `✗ Agent turn failed: ${message}. Is \`server/\` running (port 8787) and is apiEndpoint same-origin (e.g. /llm/v1/chat/completions)?`,
+      "error",
+    );
   }
 }
 
@@ -309,12 +310,14 @@ window.initSTS = async function () {
   try {
     const voiceId = (document.getElementById("stsVoiceId") as HTMLInputElement)
       .value;
-    const apiUrl = (document.getElementById("stsApiUrl") as HTMLInputElement)
-      .value;
+    const apiEndpoint = (
+      document.getElementById("stsApiEndpoint") as HTMLInputElement
+    ).value.trim();
     const apiKey = (document.getElementById("stsApiKey") as HTMLInputElement)
       .value;
-    const model = (document.getElementById("stsModel") as HTMLInputElement)
-      .value;
+    const model = (
+      document.getElementById("stsModel") as HTMLInputElement
+    ).value.trim();
 
     updateStsStatus("Initializing...", "info");
     addLog("🚀 Initializing Speech-to-Speech...", "info");
@@ -329,11 +332,13 @@ window.initSTS = async function () {
       "info",
     );
 
+    console.log(apiEndpoint, apiKey, model);
+
     await initializeSpeechToSpeech({
       stt: {
         preserveTranscriptOnStart: false,
         heuristics: {
-          llmEndpoint: apiUrl,
+          apiEndpoint,
           apiKey,
           model,
           shortFillerWords: stsOptions.shortFillerWords,
@@ -369,7 +374,7 @@ window.initSTS = async function () {
       },
       onFinalTranscript: (text) => {
         addLog(`🎤 Final: "${text}"`, "info");
-        void handleStsUserTurn(text, apiUrl, apiKey, model);
+        void handleStsUserTurn(text, apiEndpoint, apiKey, model);
       },
       onAgentStateChange: (state) => {
         const labels: Record<string, string> = {
@@ -392,6 +397,32 @@ window.initSTS = async function () {
 
     updateStsStatus("Ready! Click Start to begin.", "success");
     addLog("✅ Speech-to-Speech ready (VAD loaded)", "success");
+
+    try {
+      const probe = apiEndpoint.startsWith("/llm/")
+        ? "/llm/health"
+        : apiEndpoint.replace(/\/v1\/chat\/completions\/?$/, "/health");
+      const healthRes = await fetch(probe);
+      if (healthRes.ok) {
+        const body = (await healthRes.json()) as { nvidiaKeyConfigured?: boolean };
+        addLog(
+          body.nvidiaKeyConfigured
+            ? "✓ LLM proxy reachable (NVIDIA key configured)"
+            : "⚠ LLM proxy reachable but NVIDIA_API_KEY missing in server/.env",
+          body.nvidiaKeyConfigured ? "success" : "warning",
+        );
+      } else {
+        addLog(
+          `⚠ LLM proxy health check failed (${healthRes.status}). Run: cd server && npm start`,
+          "warning",
+        );
+      }
+    } catch {
+      addLog(
+        "⚠ Cannot reach LLM proxy. Start server (port 8787) and use apiEndpoint /llm/v1/chat/completions",
+        "warning",
+      );
+    }
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     addLog(`✗ STS init failed: ${message}`, "error");

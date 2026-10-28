@@ -83,10 +83,58 @@ export type SpeechConversationTurn = {
   content: string;
 };
 
+export type FillerLlmPurpose = "filler-short" | "filler-long";
+
+export type FillerLlmMessage = {
+  role: "system" | "user" | "assistant";
+  content: string;
+};
+
+/** OpenAI-compatible chat body the SDK POSTs to your `apiEndpoint`. */
+export type FillerChatCompletionRequest = {
+  model: string;
+  messages: FillerLlmMessage[];
+  stream: false;
+};
+
+/** Optional advanced hook (same `messages` the default path would send). */
+export type FillerLlmRequest = {
+  purpose: FillerLlmPurpose;
+  model?: string;
+  messages: FillerLlmMessage[];
+  partialTranscript: string;
+  languageHint?: string;
+};
+
+export type CompleteFillerFn = (
+  request: FillerLlmRequest,
+  context: { signal?: AbortSignal },
+) => Promise<string>;
+
 export interface SpeechToSpeechHeuristics {
-  /** LLM endpoint used only for short/long filler generation (not the main agent). */
-  llmEndpoint: string;
-  apiKey: string;
+  /**
+   * Your server URL that accepts **OpenAI-compatible** chat completions
+   * (`POST` JSON: `{ model, messages, stream: false }`).
+   * The SDK sends `Authorization: Bearer <apiKey>` where `apiKey` is **your**
+   * server access token (not the upstream LLM provider key).
+   */
+  /** Required when fillers are enabled. */
+  apiEndpoint?: string;
+  /** Bearer token your server validates (required when fillers are enabled). */
+  apiKey?: string;
+  /** Upstream model id your server uses (required when fillers are enabled). */
+  model?: string;
+  /** Override the default HTTP filler client (same messages + OpenAI response parsing). */
+  completeFiller?: CompleteFillerFn;
+  /**
+   * @deprecated Use `apiEndpoint`.
+   */
+  llmEndpoint?: string;
+  /**
+   * @deprecated Use `apiEndpoint` + `apiKey` (OpenAI-shaped body).
+   */
+  fillerCompletionUrl?: string;
+  /** Optional extra header (e.g. secondary secret) sent with filler requests. */
   secretKey?: string;
   /**
    * After ~5s of speech (from first partial), LLM generates a brief acknowledgment.
@@ -105,8 +153,6 @@ export interface SpeechToSpeechHeuristics {
   fillerRequestTimeoutMs?: number;
   shortFillerSystemPrompt?: string;
   longFillerSystemPrompt?: string;
-  /** Optional model id (default: `deepseek-chat`). */
-  model?: string;
   languageHint?: string;
   /** Max user+assistant turns kept for filler context (default `10`). */
   maxHistoryTurns?: number;

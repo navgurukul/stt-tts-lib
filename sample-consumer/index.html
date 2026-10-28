@@ -236,38 +236,45 @@
             voice
           </p>
 
-          <label>LLM API Configuration:</label>
+          <label>Heuristics API (your server — OpenAI-compatible chat):</label>
+          <input
+            type="text"
+            id="stsApiEndpoint"
+            class="sts-config-field"
+            placeholder="https://your-app.com/v1/chat/completions"
+            value="/llm/v1/chat/completions"
+            style="margin-bottom: 0.5rem"
+          />
           <div
             style="
               display: grid;
               grid-template-columns: 1fr 1fr;
               gap: 10px;
-              margin-bottom: 1rem;
+              margin-bottom: 0.5rem;
             "
           >
-            <input
-              type="text"
-              id="stsApiUrl"
-              class="sts-config-field"
-              placeholder="API URL (e.g., https://api.openai.com/v1/chat/completions)"
-              value="http://localhost:8787/v1/chat/completions"
-            />
             <input
               type="password"
               id="stsApiKey"
               class="sts-config-field"
-              placeholder="API Key"
-              value="<%= process.env.OPENAI_SECRET_KEY || 'proxy' %>"
+              placeholder="API key (access to your server)"
+              value="dev-local"
+            />
+            <input
+              type="text"
+              id="stsModel"
+              class="sts-config-field"
+              placeholder="Model id"
+              value="openai/gpt-oss-20b"
             />
           </div>
-          <input
-            type="text"
-            id="stsModel"
-            class="sts-config-field"
-            placeholder="Model (e.g., gpt-4o-mini)"
-            value="openai/gpt-oss-20b"
-            style="margin-bottom: 1rem"
-          />
+          <p style="font-size: 13px; color: #666; margin: 0 0 1rem">
+            Fillers POST <code>{ model, messages, stream: false }</code> with
+            <code>Authorization: Bearer &lt;apiKey&gt;</code>. Uses same-origin
+            <code>/llm/*</code> (Vite → <code>server/</code> on port 8787).
+            Start the proxy: <code>cd server && npm start</code> with
+            <code>NVIDIA_API_KEY</code> in <code>server/.env</code>.
+          </p>
 
           <label>Voice ID:</label>
           <input
@@ -332,7 +339,9 @@
                 />
               </div>
               <div>
-                <label for="stsFillerTimeoutMs">Filler LLM timeout (ms)</label>
+                <label for="stsFillerTimeoutMs"
+                  >Filler LLM timeout (ms, default 15000 = 15s)</label
+                >
                 <input
                   type="number"
                   id="stsFillerTimeoutMs"

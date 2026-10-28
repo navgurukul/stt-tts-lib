@@ -10,6 +10,10 @@ import { speechRuntime } from "./runtime.js";
 import { initializeSpeechToText } from "./speech-to-text.js";
 import { initializeTextToSpeech, useTextToSpeech } from "./text-to-speech.js";
 import { useSharedAudioPlayer } from "./shared-audio-player.js";
+import {
+  assertFillerLlmConfigured,
+  resolveFillerCompletion,
+} from "./filler-llm.js";
 import type {
   SpeechConversationTurn,
   SpeechToSpeechAgentState,
@@ -39,7 +43,9 @@ export async function initializeSpeechToSpeech(
   speechRuntime.stsInit = config;
 
   const { stt, tts } = config;
-  const { heuristics: _heuristics, vad: vadOptions, ...sttBase } = stt;
+  const { heuristics, vad: vadOptions, ...sttBase } = stt;
+
+  assertFillerLlmConfigured(heuristics);
 
   initializeSpeechToText({
     language: sttBase.language,
@@ -119,6 +125,14 @@ export function useSpeechToSpeech(
     heuristics?.shortFillerWords === true ||
     heuristics?.longFillerWords === true;
 
+  if (fillersEnabled) {
+    assertFillerLlmConfigured(heuristics);
+  }
+
+  const completeFiller = resolveFillerCompletion(heuristics);
+  const fillerEndpoint =
+    heuristics?.apiEndpoint?.trim() || heuristics?.llmEndpoint?.trim();
+
   const stt = new STTLogic(
     (message, level) => log(message, level),
     (transcript) => {
@@ -134,8 +148,9 @@ export function useSpeechToSpeech(
       enableLongFiller: heuristics?.longFillerWords ?? false,
       shortFillerDelayMs: heuristics?.shortFillerDelayMs,
       longFillerDelayMs: heuristics?.longFillerDelayMs,
-      llmApiUrl: heuristics?.llmEndpoint,
-      llmApiKey: heuristics?.apiKey,
+      completeFiller,
+      llmApiUrl: completeFiller ? undefined : fillerEndpoint,
+      llmApiKey: completeFiller ? undefined : heuristics?.apiKey,
       llmModel: heuristics?.model,
       llmTimeoutMs: heuristics?.fillerRequestTimeoutMs,
       languageHint: heuristics?.languageHint,
@@ -242,10 +257,6 @@ export function useSpeechToSpeech(
         throw new Error(
           "Speech-to-speech VAD is not available. Call initializeSpeechToSpeech() first.",
         );
-      }
-      if (!stt.isListeningActive()) {
-        log("[VAD] Valid speech — starting Web Speech", "info");
-        stt.start();
       }
       conversationActive = true;
       setAgentState("listening");

@@ -26,6 +26,14 @@ export default defineConfig({
     fs: {
       allow: [sampleRoot, path.join(sampleRoot, "..")],
     },
+    /** Same-origin LLM calls (COEP pages block or fail cross-origin fetch to :8787). */
+    proxy: {
+      "/llm": {
+        target: "http://127.0.0.1:8787",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/llm/, ""),
+      },
+    },
   },
 
   preview: {
@@ -33,6 +41,13 @@ export default defineConfig({
     headers: {
       "Cross-Origin-Opener-Policy": "same-origin",
       "Cross-Origin-Embedder-Policy": "require-corp",
+    },
+    proxy: {
+      "/llm": {
+        target: "http://127.0.0.1:8787",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/llm/, ""),
+      },
     },
   },
 
