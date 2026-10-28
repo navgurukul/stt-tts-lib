@@ -29,7 +29,13 @@ npm install
 npm run dev
 ```
 
-Opens browser at `http://localhost:3000` or `http://localhost:3001` with working STT and TTS demos.
+Opens browser at `http://localhost:3000` with React tabs for STT, TTS, STS, and logs.
+
+### React + SDK “hooks”
+
+The demo is a Vite + React app (`App.tsx`, `components/`, `hooks/`). The SDK exports **`initializeSpeechToSpeech`**, **`useSpeechToSpeech`**, **`useTextToSpeech`**, etc. Those `use*` functions are **imperative factories**, not React hooks — call them once after `initialize*`, store controls in **`useRef`**, and wire callbacks to **`useState`** (see `hooks/useStsDemo.ts`, same idea as your interview hook).
+
+You do **not** need a second wrapper library around the SDK; optional demo hooks only handle React lifecycle, logging, and form state.
 
 ## Setup
 

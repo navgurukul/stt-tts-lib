@@ -1,3 +1,4 @@
+import react from "@vitejs/plugin-react";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type PluginOption } from "vite";
@@ -11,8 +12,8 @@ const sampleRoot = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   root: sampleRoot,
 
-  // Monorepo `file:..` link: library types reference root `vite`, this app uses its own copy.
   plugins: [
+    react(),
     speechAssetsPlugin({ copyForProduction: true }) as PluginOption,
   ],
 
