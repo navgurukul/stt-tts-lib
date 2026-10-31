@@ -1,4 +1,4 @@
-import type { WasmPaths } from "speech-to-speech/tts";
+import type { WasmPaths } from "speech-to-speech";
 
 export type WasmFormConfig = {
   enableWasmCache: boolean;

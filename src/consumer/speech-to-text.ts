@@ -18,8 +18,8 @@ const defaultSttInit: SpeechToTextInitConfig = {
 };
 
 /**
- * Store STT configuration. Call before `useSpeechToText` (or before starting STS).
- * Lightweight — no microphone access until `startTranscript()`.
+ * Store STT configuration. Prefer `useSpeechToText().initialize()` or call before STS.
+ * Lightweight — no microphone access until listening starts.
  */
 export function initializeSpeechToText(
   config: SpeechToTextInitConfig = {},
@@ -62,7 +62,7 @@ function buildSttInstance(handlers: SpeechToTextHandlers): STTLogic {
  * Wire callbacks and receive imperative STT controls.
  * Re-calling updates handlers on a fresh instance if already active.
  */
-export function useSpeechToText(
+export function createSpeechToTextControls(
   handlers: SpeechToTextHandlers = {},
 ): SpeechToTextControls {
   if (!speechRuntime.sttInit) {

@@ -827,7 +827,7 @@ export class ResetSTTLogic {
     }, 150);
   }
 
-  public start(): void {
+  public start(options?: { fillers?: boolean }): void {
     if (this.isListening) return;
 
     try {
@@ -856,7 +856,11 @@ export class ResetSTTLogic {
         this.isRecognitionRunning = true;
       }
       this.startMicTimer();
-      if (this.fillerManager && this.utteranceTimerMode === "explicit") {
+      if (
+        options?.fillers !== false &&
+        this.fillerManager &&
+        this.utteranceTimerMode === "explicit"
+      ) {
         this.fillerManager.beginUtteranceFillers();
       }
 

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { parsePositiveInt } from "../lib/parsePositiveInt";
 import type { WasmFormConfig } from "../lib/wasmPaths";
-import type { StsInitForm } from "../hooks/useStsDemo";
+import type { StsInitForm } from "../lib/stsForm";
 
 const defaultWasm: WasmFormConfig = {
   enableWasmCache: true,
@@ -14,7 +14,8 @@ export function StsPanel({
   initLoading,
   conversationActive,
   status,
-  userTranscript,
+  finalTranscript,
+  interimTranscript,
   aiResponse,
   locked,
   onInit,
@@ -25,7 +26,8 @@ export function StsPanel({
   initLoading: boolean;
   conversationActive: boolean;
   status: string;
-  userTranscript: string;
+  finalTranscript: string;
+  interimTranscript: string;
   aiResponse: string;
   locked: boolean;
   onInit: (form: StsInitForm) => void;
@@ -208,8 +210,10 @@ export function StsPanel({
         </button>
       </div>
 
+      <label>🎤 Final transcript:</label>
+      <textarea readOnly value={finalTranscript} rows={3} />
       <label>🎤 Your speech:</label>
-      <textarea readOnly value={userTranscript} rows={3} />
+      <textarea readOnly value={interimTranscript} rows={3} />
       <label>🤖 AI response:</label>
       <textarea readOnly value={aiResponse} rows={3} />
     </div>

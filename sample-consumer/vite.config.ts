@@ -18,7 +18,7 @@ export default defineConfig({
   ],
 
   server: {
-    port: 3000,
+    port: 5173,
     open: true,
     headers: {
       "Cross-Origin-Opener-Policy": "same-origin",
@@ -67,6 +67,12 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     target: "esnext",
+    rollupOptions: {
+      input: {
+        main: path.join(sampleRoot, "index.html"),
+        "sts-only": path.join(sampleRoot, "sts-only.html"),
+      },
+    },
   },
 
   assetsInclude: ["**/*.wasm", "**/*.onnx"],

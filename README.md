@@ -9,7 +9,7 @@ TypeScript utilities for speech-to-text (STT) and text-to-speech (TTS) in the br
 - 🔊 **TTS**: Piper neural TTS with automatic model downloading
 - ⚡ **WASM caching**: Browser Cache API for Piper / ONNX assets
 - 🎵 **Shared audio queue**: One app-wide player via `useSharedAudioPlayer()`
-- 🧩 **Consumer hooks**: `initialize*` + `use*` pattern (framework-agnostic; works in React/Vue/vanilla)
+- 🧩 **React hooks** (main export): `useSpeechToText`, `useTextToSpeech`, `useSpeechToSpeech`, `useSharedAudioPlayer`
 - 📦 **Vite plugin**: `speech-to-speech/vite` serves `/ort/` and `/vad/` in dev and production builds
 
 ## Prerequisites
@@ -39,68 +39,229 @@ Peer dependencies (install in your app):
 **Before first run (Vite apps):**
 
 1. Add `speechAssetsPlugin` and COOP/COEP headers (see [Vite configuration](#vite-configuration-required)).
-2. Call `initializeTextToSpeech` or `initializeSpeechToSpeech` early (loads Piper + VAD models).
-3. For STS, call `await initializeSpeechToSpeech(...)` then `await agent.startConversation()` so the VAD model and mic are ready when the user starts.
+2. For **TTS** or **STS**, add `speechAssetsPlugin` and COOP/COEP headers (see [Vite configuration](#vite-configuration-required)).
+3. **React:** import hooks from `speech-to-speech` in Client Components (`"use client"` in Next.js App Router).
+4. **STS:** `await sts.initialize(config)` then `await sts.startConversation()` when the user is ready to talk.
 
-See `sample-consumer/` in this repository for a full demo (STT, TTS, and STS tabs).
+Demos in this repo:
+
+- **`sample-consumer/`** — full app (STT, TTS, STS tabs) at `/`
+- **`sample-consumer/sts-only.html`** — **STS-only** page using **`useSpeechToSpeech` alone** (no separate STT/TTS/player hooks in app code)
 
 ## Quick Start
 
-### Installation
+Install and (for TTS/STS) peer deps:
 
-Same as [prerequisites](#prerequisites) — `npm install speech-to-speech onnxruntime-web`.
-
-### Basic Usage (consumer hooks)
-
-Load assets early, then wire callbacks when the user is ready to interact:
-
-```typescript
-import {
-  initializeSpeechToText,
-  useSpeechToText,
-  initializeTextToSpeech,
-  useTextToSpeech,
-  useSharedAudioPlayer,
-} from "speech-to-speech";
-
-// --- Speech-to-text only ---
-initializeSpeechToText({
-  continueOnSilence: true, // final transcript when you call stopTranscript()
-  silenceThresholdMs: 1500, // used when continueOnSilence is false
-});
-
-const stt = useSpeechToText({
-  onLog: (message, level) => console.log(`[STT ${level}] ${message}`),
-  onInterimTranscript: (text) => console.log("interim:", text),
-  onFinalTranscript: (text) => console.log("final:", text),
-});
-
-stt.startTranscript();
-// stt.stopTranscript();
-// stt.destroyTranscription();
-
-// --- Text-to-speech only (preload on app load) ---
-await initializeTextToSpeech({
-  voiceId: "en_US-hfc_female-medium",
-});
-
-const tts = useTextToSpeech();
-await tts.speak("Hello world!");
-
-// --- Shared audio queue (optional; used by default for TTS) ---
-const player = useSharedAudioPlayer();
-player.configure({ autoPlay: true });
+```bash
+npm install speech-to-speech onnxruntime-web
 ```
 
-**Speech-to-speech (VAD-gated voice UI):**
+All hooks below are imported from the **package root** (React 18+). They are real React hooks — call them at the top level of a component, not inside callbacks.
 
-STS **always** uses neural VAD (`@ricky0123/vad-web`). The consumer owns the main LLM turn; the SDK handles mic gating, Web Speech per utterance, optional **filler words**, and TTS playback helpers.
+```typescript
+"use client";
 
-- **VAD voice start** → Web Speech `start()` for that utterance; filler timers begin.
-- **VAD voice end** → Web Speech `stop()` → `onFinalTranscript` (one per utterance).
-- Web Speech runs with **`continueOnSilence: true` internally** (silent browser restarts; no app final until VAD ends the utterance).
-- **`heuristics`** → short/long **fillers** only (not the main agent). Configure **`apiEndpoint`**, **`apiKey`** (access to *your* server), and **`model`**; the SDK POSTs an OpenAI-compatible chat body (see below).
-- **`bargeIn: true`** (default) → VAD speech during TTS clears the queue and starts a new utterance.
+import {
+  useSpeechToText,
+  useTextToSpeech,
+  useSpeechToSpeech,
+  useSharedAudioPlayer,
+  type SpeechToSpeechInitConfig,
+} from "speech-to-speech";
+```
+
+### Which hook do I need?
+
+| Goal | Hook | Loads |
+| ---- | ---- | ----- |
+| Live captions / dictation only | `useSpeechToText` | Web Speech (browser) |
+| Read text aloud | `useTextToSpeech` | Piper WASM + shared queue |
+| Voice agent (mic → you → TTS reply) | **`useSpeechToSpeech`** | VAD + Web Speech + Piper + queue + optional fillers |
+| Share one playback queue across features | `useSharedAudioPlayer` | App-wide singleton (also used inside STS/TTS hooks) |
+
+---
+
+### `useSpeechToText` — speech-to-text only
+
+No VAD, no TTS. Best for note-taking or forms where the user explicitly starts/stops listening.
+
+**Configure** when starting (or pass the same options on every `startTranscript`):
+
+| Option | Default | Meaning |
+| ------ | ------- | ------- |
+| `continueOnSilence` | `true` | `true` → final text when you call `stopTranscript()`. `false` → final after `silenceThresholdMs` of silence. |
+| `silenceThresholdMs` | `1500` | Used when `continueOnSilence` is `false`. |
+| `language` | `en-US` | Web Speech BCP-47 tag. |
+| `preserveTranscriptOnStart` | `false` | Keep prior text when restarting. |
+
+**Returns:** `listening`, `transcript`, `words`, `startTranscript(init?)`, `stopTranscript()`, `clearTranscription()`, `destroyTranscription()`.
+
+```tsx
+const stt = useSpeechToText({
+  onLog: (msg, level) => console.log(level, msg),
+  onInterimTranscript: setCaption,
+  onFinalTranscript: (text) => saveTurn(text),
+});
+
+<button onClick={() => stt.startTranscript({ continueOnSilence: true })}>
+  Listen
+</button>
+<button onClick={() => stt.stopTranscript()}>Stop</button>
+// On unmount the hook calls destroyTranscription(); or call stt.destroyTranscription() explicitly.
+```
+
+---
+
+### `useTextToSpeech` — text-to-speech only
+
+**Flow:** `await tts.initialize({ voiceId, autoPlay?, wasmPaths?, enableWasmCache? })` → `await tts.speak(text)` or `speakSentences(text)`.
+
+**Returns:** `ready`, `initializing`, `isPlaying`, `player`, `initialize`, `prefetchAssets`, `speak`, `speakSentences`, `stopSpeaking`, `isReady()`.
+
+The hook wires the **shared audio player** with `autoPlay` from your config so synthesized audio drains the queue automatically.
+
+```tsx
+const tts = useTextToSpeech();
+
+useEffect(() => {
+  void tts.initialize({
+    voiceId: "en_US-hfc_female-medium",
+    autoPlay: true,
+    enableWasmCache: true,
+  });
+}, []);
+
+await tts.speakSentences("Hello. This is sentence two.");
+```
+
+Optional: `await tts.prefetchAssets({ wasmPaths })` before `initialize` to warm the WASM cache.
+
+---
+
+### `useSharedAudioPlayer` — one queue for the whole app
+
+Singleton queue used by `useTextToSpeech` and `useSpeechToSpeech` internally. Use directly only if you enqueue raw `Float32Array` audio or need `player.configure()` before other hooks.
+
+```tsx
+const { player, isPlaying } = useSharedAudioPlayer({ autoPlay: true, volume: 1 });
+
+player.enqueue(audioSamples, 22050);
+player.stopAndClear();
+player.getQueueSize();
+```
+
+- **`isPlaying`** (React state) updates via `addPlayingChangeListener` (safe alongside STS agent callbacks).
+- **`setPlayingChangeCallback`** replaces a single callback — prefer listeners if multiple subsystems subscribe.
+
+---
+
+### `useSpeechToSpeech` — full STS pipeline (recommended for voice UIs)
+
+One hook owns **neural VAD**, **Web Speech** (per utterance), **Piper TTS**, **shared queue** (`autoPlay`), optional **filler heuristics**, and **agent state**. You still own the **main LLM** in `onFinalTranscript`.
+
+**Pipeline**
+
+1. `await sts.initialize({ stt, tts, bargeIn?, smartBargeIn? })` — loads VAD + Piper; stores heuristics.
+2. `await sts.startConversation()` — mic + VAD; Web Speech starts after validated speech.
+3. While user speaks → `interimTranscript`, optional fillers (LLM → TTS → queue).
+4. VAD end → `onFinalTranscript(text)` **once** per utterance.
+5. You call your backend LLM → `await sts.speakSentences(reply)` (same queue as fillers).
+6. `sts.stopConversation()` or `sts.destroy()` on teardown.
+
+**`bargeIn`** (default `true`): speech during playback can interrupt the assistant. **`false`**: ignore VAD speech starts until playback finishes (half-duplex).
+
+**`smartBargeIn`** (default `true`, only applies when `bargeIn` is on): pause the queue and open the mic. When the user stops, two or more words (or a single "stop" / "wait" / "no" / "hey" / "hold") confirms the interrupt: the queue is cleared, `onBargeIn` fires so you can abort the agent LLM, then `onFinalTranscript` carries that utterance. Anything shorter resumes playback from the paused sample and the transcript is dropped. **`false`**: clear the queue as soon as speech starts.
+
+**Initialize config** (`SpeechToSpeechInitConfig`):
+
+```typescript
+await sts.initialize({
+  stt: {
+    language: "en-US",
+    preserveTranscriptOnStart: false,
+    vad: {
+      minSpeechMs: 400,
+      minSilenceMs: 1200,
+      assetPaths: { baseAssetPath: "/vad/", onnxWASMBasePath: "/ort/" },
+    },
+    heuristics: {
+      // Optional — omit or leave fillers false to disable
+      apiEndpoint: "/llm/v1/chat/completions", // same-origin + proxy under COEP
+      apiKey: "your-app-token",
+      model: "gpt-4o-mini",
+      shortFillerWords: true,
+      longFillerWords: false,
+      shortFillerDelayMs: 5000,
+      longFillerDelayMs: 10000,
+      fillerRequestTimeoutMs: 15000,
+    },
+  },
+  tts: {
+    voiceId: "en_US-hfc_female-medium",
+    autoPlay: true,
+    enableWasmCache: true,
+  },
+  bargeIn: true,
+  smartBargeIn: true,
+});
+```
+
+**Handlers** (argument to `useSpeechToSpeech({ ... })`):
+
+| Handler | When |
+| -------- | ----- |
+| `onInterimTranscript` | Live caption (also in `sts.interimTranscript`) |
+| `onFinalTranscript` | User turn done — **call your LLM here** |
+| `onFillerGenerated` | Filler text ready (already queued for TTS) |
+| `getConversationHistory` | `{ role, content }[]` for filler LLM context |
+| `onAgentStateChange` | `idle` \| `listening` \| `speaking` (also `sts.agentState`) |
+| `onSpeakingChange` | VAD mic speech start/stop |
+| `onLog` | SDK logs |
+
+**Hook return value** (no need to import `useTextToSpeech` / `useSharedAudioPlayer` for a typical agent):
+
+| Field / method | Purpose |
+| -------------- | ------- |
+| `ready`, `initializing` | After `initialize()` |
+| `conversationActive` | After `startConversation()` |
+| `interimTranscript`, `agentState`, `isPlaying` | UI state |
+| `player` | Shared queue (`getQueueSize()`, etc.) |
+| `initialize(config)` | Load models + wire STS |
+| `startConversation()` / `stopConversation()` | Mic session |
+| `speak` / `speakSentences` | Agent (or prompt) TTS |
+| `stopAgentSpeech()` | Stop agent TTS only |
+| `clearTranscription`, `setConversationHistory`, `appendConversationTurn` | Transcript / history |
+| `enqueueAudioIntoPlayer`, `startSpeaking`, `stopSpeaking`, `resumeSpeaking`, `clearSpeaking` | Low-level queue control |
+| `destroy()` | Release VAD, STT, player — call on unmount |
+| `isTtsReady()` | Before `speakSentences` |
+
+```tsx
+const history = useRef<{ role: "user" | "assistant"; content: string }[]>([]);
+
+const sts = useSpeechToSpeech({
+  getConversationHistory: () => history.current,
+  onFinalTranscript: async (text) => {
+    history.current.push({ role: "user", content: text });
+    const reply = await fetchYourChatApi(text, history.current);
+    history.current.push({ role: "assistant", content: reply });
+    await sts.speakSentences(reply);
+  },
+  onFillerGenerated: (type, text) => console.log("filler", type, text),
+});
+
+await sts.initialize(/* config above */);
+await sts.startConversation();
+// sts.destroy() in useEffect cleanup
+```
+
+Use **refs** for `speakSentences` inside `onFinalTranscript` if you hit stale closures (see `sample-consumer/StsOnlyApp.tsx`).
+
+**Speech-to-speech (details):**
+
+- VAD **voice start** → Web Speech `start()`; filler timers begin.
+- VAD **voice end** → Web Speech `stop()` → `onFinalTranscript`.
+- Web Speech uses **`continueOnSilence: true` internally**; utterance boundaries come from **VAD**, not browser silence.
+- **`heuristics`** → filler LLM only (not the agent reply). See [Filler heuristics](#filler-heuristics--consumer-setup) below.
 
 ### Filler heuristics — consumer setup
 
@@ -163,116 +324,36 @@ app.post("/v1/chat/completions", async (req, res) => {
 });
 ```
 
-Advanced: pass `completeFiller` or use `createFillerCompletionFromServer(apiEndpoint, apiKey)` if you need custom fetch behavior.
+Advanced: pass `completeFiller` on `heuristics`, or `createFillerCompletionFromServer(apiEndpoint, apiKey)` from `speech-to-speech`.
 
-```typescript
-import {
-  initializeSpeechToSpeech,
-  useSpeechToSpeech,
-  useTextToSpeech,
-  useSharedAudioPlayer,
-} from "speech-to-speech";
+> **Note:** Import hooks from **`speech-to-speech`** only. Low-level classes under `speech-to-speech/stt` and `speech-to-speech/tts` are internal. The subpath `speech-to-speech/react` is a deprecated alias of the same React hooks.
 
-const player = useSharedAudioPlayer();
-const history: { role: "user" | "assistant"; content: string }[] = [];
+### Advanced: non-React / imperative helpers
 
-await initializeSpeechToSpeech({
-  stt: {
-    language: "en-US",
-    preserveTranscriptOnStart: false,
-    vad: {
-      minSpeechMs: 400,
-      minSilenceMs: 1200,
-      assetPaths: {
-        baseAssetPath: "/vad/",
-        onnxWASMBasePath: "/ort/",
-      },
-    },
-    heuristics: {
-      apiEndpoint: "/v1/chat/completions",
-      apiKey: process.env.NEXT_PUBLIC_APP_LLM_TOKEN!,
-      model: "gpt-4o-mini",
-      shortFillerWords: true,
-      longFillerWords: false,
-      shortFillerDelayMs: 5000,
-      longFillerDelayMs: 10000,
-      fillerRequestTimeoutMs: 15000,
-    },
-  },
-  tts: { voiceId: "en_US-hfc_female-medium", autoPlay: true },
-  bargeIn: true,
-});
+The package also exports **`initializeSpeechToText`**, **`initializeTextToSpeech`**, **`initializeSpeechToSpeech`**, and **`createSpeechToSpeechControls`** / **`createTextToSpeechControls`** for vanilla TS or custom frameworks. React apps should prefer the hooks above; they wrap the same runtime.
 
-const tts = useTextToSpeech({ player });
+| React hook | Imperative preload (optional) |
+| ---------- | ----------------------------- |
+| `useSpeechToText` | `initializeSpeechToText` (usually via `startTranscript(init)`) |
+| `useTextToSpeech` | `initializeTextToSpeech` inside `tts.initialize()` |
+| `useSpeechToSpeech` | `initializeSpeechToSpeech` inside `sts.initialize()` |
 
-const agent = useSpeechToSpeech({
-  getConversationHistory: () => history,
-  onLog: (msg, level) => console.log(`[STS ${level}]`, msg),
-  onInterimTranscript: (text) => setLiveCaption(text),
-  onFillerGenerated: (type, text) => console.log(`filler (${type}):`, text),
-  onFinalTranscript: async (text) => {
-    history.push({ role: "user", content: text });
-    const reply = await callYourLlm(history); // your API
-    history.push({ role: "assistant", content: reply });
-    await tts.speakSentences(reply);
-  },
-  onAgentStateChange: (state) => {
-    // idle | listening | speaking
-    setStatus(state);
-  },
-});
+**Prefetch WASM** (TTS/STS): `prefetchTextToSpeechAssets({ voiceId, wasmPaths })` or `tts.prefetchAssets()`.
 
-await agent.startConversation();
-// agent.stopConversation();
-// agent.destroy();
-```
+## Consumer hooks API (cheat sheet)
 
-> **Note:** Import from the main package only for app code. Class-based APIs (`STTLogic`, `TTSLogic`, etc.) are internal building blocks under `speech-to-speech/stt` and `speech-to-speech/tts` — not part of the supported consumer surface.
+| | STT | TTS | STS |
+| --- | --- | --- | --- |
+| **Hook** | `useSpeechToText(handlers?)` | `useTextToSpeech()` | `useSpeechToSpeech(handlers?)` |
+| **Load** | `startTranscript(init?)` | `await initialize(config)` | `await initialize(config)` |
+| **Run** | `stopTranscript()` | `speak` / `speakSentences` | `await startConversation()` |
+| **Stop** | `destroyTranscription()` | `stopSpeaking()` | `stopConversation()` / `destroy()` |
+| **Needs Vite `/ort` + `/vad`** | No | Yes | Yes |
+| **Needs mic** | Yes | No | Yes |
 
-## Consumer hooks API
+See [Quick Start](#quick-start) for config fields, handlers, and examples.
 
-The **main export** (`speech-to-speech`) is the only supported integration path for applications. Use `initialize*` to preload configuration, then `use*` to wire callbacks and receive controls — framework-agnostic (vanilla, React, Vue, etc.).
-
-| Phase                   | Speech-to-text                           | Text-to-speech                                    | Speech-to-speech                                         |
-| ----------------------- | ---------------------------------------- | ------------------------------------------------- | -------------------------------------------------------- |
-| **Configure / preload** | `initializeSpeechToText(config)`         | `await initializeTextToSpeech(config)`            | `await initializeSpeechToSpeech({ stt, tts, bargeIn? })` |
-| **Wire UI**             | `useSpeechToText(handlers)`              | `useTextToSpeech({ player? })`                    | `useSpeechToSpeech(handlers)`                            |
-| **Run**                 | `startTranscript()` / `stopTranscript()` | `speak()` / `speakSentences()` / `stopSpeaking()` | `await startConversation()` / `stopConversation()`       |
-| **Cleanup**             | `destroyTranscription()`                 | —                                                 | `destroy()`                                              |
-
-**Prefetch TTS WASM** (optional, before `initializeTextToSpeech`):
-
-```typescript
-import { prefetchTextToSpeechAssets } from "speech-to-speech";
-
-await prefetchTextToSpeechAssets({
-  voiceId: "en_US-hfc_female-medium",
-  wasmPaths: { piperData: "...", piperWasm: "..." },
-});
-```
-
-**Shared audio player** (singleton used by default for TTS/STS):
-
-```typescript
-import { useSharedAudioPlayer } from "speech-to-speech";
-
-const player = useSharedAudioPlayer();
-player.configure({ autoPlay: true, volume: 1 });
-player.stopAndClear();
-```
-
-### `initializeSpeechToText` / `useSpeechToText`
-
-| Option                                  | Applies to        | Description                                                                                                                     |
-| --------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `continueOnSilence: true` (default)     | **STT hook only** | Web Speech keeps listening across silent browser restarts. **`onFinalTranscript` fires once** when you call `stopTranscript()`. |
-| `continueOnSilence: false`              | **STT hook only** | After `silenceThresholdMs` of no speech, **`onFinalTranscript` fires** and listening stops.                                     |
-| `silenceThresholdMs`                    | STT hook only     | Used when `continueOnSilence` is `false` (default `1500`).                                                                      |
-| `language`, `preserveTranscriptOnStart` | STT + STS         | BCP-47 tag and transcript preservation on `start`.                                                                              |
-
-STS does **not** expose `continueOnSilence` — it is always `true` inside the wrapper; utterance boundaries come from **VAD**, not Web Speech silence.
-
-### `SpeechToSpeechSttConfig`
+### `SpeechToSpeechSttConfig` (inside `initialize({ stt })`)
 
 | Field        | Description                                                                                                                                    |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -280,20 +361,7 @@ STS does **not** expose `continueOnSilence` — it is always `true` inside the w
 | `heuristics` | Filler LLM: **`apiEndpoint`**, **`apiKey`**, **`model`**, `shortFillerWords`, `longFillerWords`, delays, `fillerRequestTimeoutMs`, prompts, `maxHistoryTurns`. Optional `completeFiller`. Alias: `llmEndpoint` → `apiEndpoint`. |
 | `language`   | Web Speech BCP-47 tag (default `en-US`).                                                                                                       |
 
-### `useSpeechToSpeech` handlers
-
-| Handler                  | Description                                                                                                       |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| `onInterimTranscript`    | Live caption for the current utterance.                                                                           |
-| `onFinalTranscript`      | User turn complete (VAD speech end). **You call your LLM and TTS here.**                                          |
-| `onFillerGenerated`      | Short/long filler text when ready (parallel to final; in-flight fillers are dropped if the utterance ends first). |
-| `getConversationHistory` | Optional; preferred source for filler LLM context (else SDK keeps last N turns).                                  |
-| `onAgentStateChange`     | `idle` \| `listening` \| `speaking` (speaking = shared player playing).                                           |
-| `onSpeakingChange`       | VAD mic speech start/stop.                                                                                        |
-
-Controls: `startConversation()`, `stopConversation()`, `clearTranscription()`, `setConversationHistory()`, `appendConversationTurn()`, `destroy()`.
-
-`stopConversation()` stops VAD/STT, cancels pending fillers, and clears TTS playback.
+`continueOnSilence` / `silenceThresholdMs` apply to **`useSpeechToText` only**, not STS (VAD defines utterance ends).
 
 ### Deprecated
 
@@ -473,43 +541,29 @@ Since this library uses browser APIs, you **must** ensure it only runs on the cl
 ```typescript
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
+import { useTextToSpeech } from "speech-to-speech";
 
 export default function SpeechComponent() {
-  const [isReady, setIsReady] = useState(false);
-  const ttsRef = useRef<ReturnType<
-    typeof import("speech-to-speech").useTextToSpeech
-  > | null>(null);
+  const tts = useTextToSpeech();
+  const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    async function initTTS() {
-      const {
-        initializeTextToSpeech,
-        useTextToSpeech,
-        useSharedAudioPlayer,
-      } = await import("speech-to-speech");
+    setMounted(true);
+    void tts.initialize({
+      voiceId: "en_US-hfc_female-medium",
+      autoPlay: true,
+    });
+  }, [tts.initialize]);
 
-      const player = useSharedAudioPlayer();
-      player.configure({ autoPlay: true });
-
-      await initializeTextToSpeech({
-        voiceId: "en_US-hfc_female-medium",
-      });
-      ttsRef.current = useTextToSpeech({ player });
-      setIsReady(true);
-    }
-
-    initTTS();
-  }, []);
-
-  const speak = async (text: string) => {
-    if (!ttsRef.current?.isReady()) return;
-    await ttsRef.current.speak(text);
-  };
+  if (!mounted) return null;
 
   return (
-    <button onClick={() => speak("Hello!")} disabled={!isReady}>
-      {isReady ? "Speak" : "Loading..."}
+    <button
+      onClick={() => void tts.speak("Hello!")}
+      disabled={!tts.ready}
+    >
+      {tts.ready ? "Speak" : "Loading..."}
     </button>
   );
 }
@@ -521,20 +575,17 @@ export default function SpeechComponent() {
 
 ```typescript
 import {
-  // STT
-  initializeSpeechToText,
+  // React hooks (recommended)
   useSpeechToText,
-  // TTS
-  initializeTextToSpeech,
   useTextToSpeech,
-  prefetchTextToSpeechAssets,
-  // STS
-  initializeSpeechToSpeech,
   useSpeechToSpeech,
-  // Audio
   useSharedAudioPlayer,
+  // Imperative preload (used inside hooks or vanilla apps)
+  initializeSpeechToText,
+  initializeTextToSpeech,
+  initializeSpeechToSpeech,
+  prefetchTextToSpeechAssets,
   createSharedAudioPlayer,
-  // Utils
   getCompatibilityInfo,
 } from "speech-to-speech";
 
@@ -549,79 +600,71 @@ The `speech-to-speech/stt` and `speech-to-speech/tts` subpaths expose low-level 
 
 ## API Reference (hooks)
 
-### Speech-to-text controls (`useSpeechToText`)
+Detailed walkthrough: [Quick Start](#quick-start). Types: import from `speech-to-speech` (`SpeechToSpeechInitConfig`, `TextToSpeechInitConfig`, `SpeechToTextInitConfig`, etc.).
 
-Returned by `useSpeechToText(handlers)` after `initializeSpeechToText(config)`:
+### `useSpeechToText`
 
-| Method                   | Description                                                                                              |
-| ------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `startTranscript()`      | Start Web Speech listening.                                                                              |
-| `stopTranscript()`       | Stop listening; returns full transcript string; fires `onFinalTranscript` per `continueOnSilence` rules. |
-| `getTranscript()`        | Live transcript without stopping.                                                                        |
-| `clearTranscription()`   | Clear accumulated text.                                                                                  |
-| `destroyTranscription()` | Tear down recognition.                                                                                   |
-| `isListening()`          | Whether recognition is active.                                                                           |
+| Return field | Description |
+| ------------ | ----------- |
+| `listening` | React state while Web Speech is active |
+| `transcript` | Latest interim/final text (mirrors handlers) |
+| `words` | Heard words from `onWordsUpdate` |
+| `startTranscript(init?)` | Start; optional `SpeechToTextInitConfig` |
+| `stopTranscript()` | Stop; returns transcript string |
+| `clearTranscription()` | Clear text |
+| `destroyTranscription()` | Tear down (also on unmount) |
 
-**Handlers:** `onLog`, `onInterimTranscript`, `onFinalTranscript`, `onSpeakingChange` (Web Speech heuristic), `onWordsUpdate`.
+**Handlers:** `onLog`, `onInterimTranscript`, `onFinalTranscript`, `onSpeakingChange`, `onWordsUpdate`.
 
 **Example — manual stop (`continueOnSilence: true`):**
 
-```typescript
-initializeSpeechToText({ continueOnSilence: true });
-
+```tsx
 const stt = useSpeechToText({
-  onInterimTranscript: (live) => (captionEl.textContent = live),
+  onInterimTranscript: (live) => setCaption(live),
   onFinalTranscript: (final) => saveNote(final),
 });
 
-stt.startTranscript();
+stt.startTranscript({ continueOnSilence: true });
 // user speaks…
 stt.stopTranscript();
 ```
 
 **Example — silence-triggered final (`continueOnSilence: false`):**
 
-```typescript
-initializeSpeechToText({
-  continueOnSilence: false,
-  silenceThresholdMs: 1500,
-});
-
+```tsx
 const stt = useSpeechToText({
   onFinalTranscript: (final) => sendToBackend(final),
 });
 
-stt.startTranscript();
-// final fires automatically after 1.5s silence; call startTranscript() again for next turn
+stt.startTranscript({ continueOnSilence: false, silenceThresholdMs: 1500 });
 ```
 
-### Text-to-speech controls (`useTextToSpeech`)
+### `useTextToSpeech`
 
-After `await initializeTextToSpeech({ voiceId, wasmPaths?, autoPlay?, ... })`:
+| Return field | Description |
+| ------------ | ----------- |
+| `initialize(config)` | `await` — loads Piper + configures shared player |
+| `speak` / `speakSentences` | Synthesize and enqueue |
+| `stopSpeaking()` | Stop agent playback |
+| `prefetchAssets()` | Warm WASM cache |
+| `ready`, `initializing`, `isPlaying`, `player`, `isReady()` | State + queue access |
 
-| Method                 | Description                                              |
-| ---------------------- | -------------------------------------------------------- |
-| `speak(text)`          | Synthesize and enqueue one string.                       |
-| `speakSentences(text)` | Split on `.!?;` and enqueue sentences for lower latency. |
-| `stopSpeaking()`       | Stop playback and clear queue.                           |
-| `isReady()`            | Whether WASM/voice finished loading.                     |
+`autoPlay: true` (recommended) drains the shared queue after each enqueue.
 
-Pass `{ player: useSharedAudioPlayer() }` to share the queue with STS.
+### `useSpeechToSpeech`
 
-### Shared audio player (`useSharedAudioPlayer`)
+Combines STS controls + TTS speak helpers + shared `player` + `isPlaying`. See [useSpeechToSpeech](#usespeechtospeech--full-sts-pipeline-recommended-for-voice-uis) for the full return table and pipeline.
 
-Singleton queue used by default for TTS/STS fillers and agent speech:
+`stopConversation()` stops VAD/STT, cancels pending fillers, and stops TTS playback. `destroy()` releases mic/VAD/STT resources.
 
-```typescript
-const player = useSharedAudioPlayer();
-player.configure({ autoPlay: true, volume: 1 });
-player.enqueue(audio, sampleRate);
-player.stopAndClear();
-await player.waitUntilIdle();
-player.setPlayingChangeCallback((playing) => {});
-```
+### `useSharedAudioPlayer`
 
-`createSharedAudioPlayer()` creates a separate queue if needed.
+| Return | Description |
+| ------ | ----------- |
+| `player` | `enqueue`, `stopAndClear`, `waitUntilIdle`, `configure`, `addPlayingChangeListener`, … |
+| `isPlaying` | React state synced from the player |
+
+Singleton: one queue for the whole app unless you use `createSharedAudioPlayer()` for a separate instance.
 
 ### Speech-to-speech flow
 
@@ -641,7 +684,7 @@ sequenceDiagram
   WS-->>SDK: onFinalTranscript
   SDK-->>App: onFinalTranscript(text)
   App->>App: LLM
-  App->>App: useTextToSpeech().speakSentences(reply)
+  App->>App: sts.speakSentences(reply)
 ```
 
 ---
@@ -685,20 +728,16 @@ Get real-time partial results while the user is still speaking. `onInterimTransc
 
 Pass `onInterimTranscript` to `useSpeechToText` or `useSpeechToSpeech`:
 
-```ts
-import { initializeSpeechToText, useSpeechToText } from "speech-to-speech";
-
-initializeSpeechToText({ continueOnSilence: true });
-
+```tsx
 const stt = useSpeechToText({
   onFinalTranscript: (finalText) => console.log("Final:", finalText),
-  onInterimTranscript: (liveText) => {
-    liveCaption.textContent = liveText;
-  },
+  onInterimTranscript: (liveText) => setCaption(liveText),
 });
 
-stt.startTranscript();
+stt.startTranscript({ continueOnSilence: true });
 ```
+
+For STS, use `sts.interimTranscript` or `onInterimTranscript` on `useSpeechToSpeech`.
 
 ---
 
@@ -880,7 +919,7 @@ npm run clean   # Remove dist/
 
 ### v0.1.7 (unreleased)
 
-- **Consumer hooks** on the main export: `initializeSpeechToText`, `useSpeechToText`, `initializeTextToSpeech`, `useTextToSpeech`, `initializeSpeechToSpeech`, `useSpeechToSpeech`, `useSharedAudioPlayer`, `prefetchTextToSpeechAssets`.
+- **React hooks** on the main export: `useSpeechToText`, `useTextToSpeech`, `useSpeechToSpeech`, `useSharedAudioPlayer`, plus imperative `initialize*` / `prefetchTextToSpeechAssets` for advanced use.
 - **STS always uses neural VAD**; final transcripts on VAD speech end; Web Speech `continueOnSilence` forced internally.
 - **Filler words** via `heuristics` + `onFillerGenerated`; consumer LLM/TTS on `onFinalTranscript`.
 - **`speech-to-speech/vite`** — `speechAssetsPlugin` for `/ort/` and `/vad/`.

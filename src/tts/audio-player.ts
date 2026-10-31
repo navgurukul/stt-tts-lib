@@ -79,6 +79,20 @@ function mergeAudioPlayerConfig(
  * Supports queue-based playback with autoPlay
  */
 export class AudioPlayer {
+  public configure(config: AudioPlayerConfig): void {
+    this.config = normalizeAudioPlayerConfig(
+      mergeAudioPlayerConfig(this.config, config),
+    );
+  }
+
+  public getInstance(): AudioPlayer {
+    return AudioPlayer.getInstance();
+  }
+
+  public reset(): Promise<void> {
+    return AudioPlayer.reset();
+  }
+
   private static instance: AudioPlayer | null = null;
   private static sharedConfig: Required<AudioPlayerConfig> =
     normalizeAudioPlayerConfig({
@@ -90,13 +104,19 @@ export class AudioPlayer {
   private audioContext: AudioContext | null = null;
   private config: Required<AudioPlayerConfig>;
   private currentSource: AudioBufferSourceNode | null = null;
+  /** Clip currently in `play()`, so a pause can put the unplayed tail back. */
+  private activeClip: QueuedAudio | null = null;
+  private activeClipStartedAt = 0;
 
   // Queue-related properties
   private audioQueue: QueuedAudio[] = [];
   private isPlaying = false;
   private isQueueProcessing = false;
+  /** When true, queue drain is paused (manual stop); queue contents are kept. */
+  private queuePlaybackHalted = false;
   private onStatusCallback?: AudioPlayerStatusCallback;
   private onPlayingChangeCallback?: PlayingStateCallback;
+  private playingChangeListeners = new Set<PlayingStateCallback>();
 
   // Speech-aware playback: pause queue while user is speaking
   private userSpeaking = false;
@@ -115,7 +135,7 @@ export class AudioPlayer {
     this.speechStateUnsubscribe = internalSpeechState.onSpeakingChange(
       (speaking) => {
         this.setUserSpeaking(speaking);
-      }
+      },
     );
   }
 
@@ -129,7 +149,7 @@ export class AudioPlayer {
   static configure(config: AudioPlayerConfig): void {
     if (AudioPlayer.instance) {
       console.log(
-        "[AudioPlayer] Singleton already initialized. Call reset() first to reconfigure."
+        "[AudioPlayer] Singleton already initialized. Call reset() first to reconfigure.",
       );
       return;
     }
@@ -146,7 +166,7 @@ export class AudioPlayer {
       AudioPlayer.instance = new AudioPlayer(AudioPlayer.sharedConfig);
       console.log(
         "[AudioPlayer] Singleton initialized with config:",
-        AudioPlayer.sharedConfig
+        AudioPlayer.sharedConfig,
       );
     }
     return AudioPlayer.instance;
@@ -174,10 +194,22 @@ export class AudioPlayer {
   }
 
   /**
-   * Set callback for playing state changes
+   * Set callback for playing state changes (single slot; last writer wins).
+   * Prefer {@link addPlayingChangeListener} when multiple subscribers need updates.
    */
   setPlayingChangeCallback(callback: PlayingStateCallback): void {
     this.onPlayingChangeCallback = callback;
+  }
+
+  /**
+   * Subscribe to playing state changes without replacing other subscribers.
+   * @returns unsubscribe function
+   */
+  addPlayingChangeListener(listener: PlayingStateCallback): () => void {
+    this.playingChangeListeners.add(listener);
+    return () => {
+      this.playingChangeListeners.delete(listener);
+    };
   }
 
   /**
@@ -211,7 +243,12 @@ export class AudioPlayer {
     this.onUserSpeakingChangeCallback?.(speaking);
 
     // When user stops speaking, resume queue playback if autoPlay is enabled
-    if (!speaking && this.config.autoPlay && this.audioQueue.length > 0) {
+    if (
+      !speaking &&
+      this.config.autoPlay &&
+      this.audioQueue.length > 0 &&
+      !this.queuePlaybackHalted
+    ) {
       this.log("[AudioPlayer] User stopped speaking, resuming queue playback");
       this.playAudiosFromQueue();
     }
@@ -246,7 +283,7 @@ export class AudioPlayer {
     };
     this.audioQueue.push(audio);
     this.log(
-      `[AudioPlayer] Added audio to queue (samples: ${audioData.length}, queue size: ${this.audioQueue.length}, userSpeaking: ${this.userSpeaking})`
+      `[AudioPlayer] Added audio to queue (samples: ${audioData.length}, queue size: ${this.audioQueue.length}, userSpeaking: ${this.userSpeaking})`,
     );
 
     // Don't start playback if already processing
@@ -257,8 +294,12 @@ export class AudioPlayer {
     // Don't start playback if user is speaking - wait until they stop
     if (this.userSpeaking) {
       this.log(
-        "[AudioPlayer] User is speaking, audio queued but playback paused"
+        "[AudioPlayer] User is speaking, audio queued but playback paused",
       );
+      return;
+    }
+
+    if (this.queuePlaybackHalted) {
       return;
     }
 
@@ -283,6 +324,7 @@ export class AudioPlayer {
       return;
     }
 
+    this.queuePlaybackHalted = false;
     this.isQueueProcessing = true;
     this.log("[AudioPlayer] Starting queue playback");
 
@@ -291,8 +333,12 @@ export class AudioPlayer {
         // Pause playback if user starts speaking mid-queue
         if (this.userSpeaking) {
           this.log(
-            "[AudioPlayer] User started speaking, pausing queue playback"
+            "[AudioPlayer] User started speaking, pausing queue playback",
           );
+          break;
+        }
+
+        if (this.queuePlaybackHalted) {
           break;
         }
 
@@ -342,29 +388,82 @@ export class AudioPlayer {
     source.connect(gainNode);
     gainNode.connect(ctx.destination);
 
+    this.activeClip = { audioData, sampleRate: rate };
+    this.activeClipStartedAt = ctx.currentTime;
     this.currentSource = source;
     source.start(0);
 
     return new Promise<void>((resolve) => {
       source.onended = () => {
         this.currentSource = null;
+        this.activeClip = null;
         resolve();
       };
     });
   }
 
   /**
-   * Stop current playback (does not clear queue)
+   * Stop the current clip and keep the queue, including the unplayed tail of
+   * the clip that was sounding. `resume()` continues from that sample.
    */
-  stop(): void {
+  pauseKeepingPosition(): void {
+    this.queuePlaybackHalted = true;
+    const clip = this.activeClip;
+    const ctx = this.audioContext;
+    if (clip && ctx) {
+      const elapsed = Math.max(0, ctx.currentTime - this.activeClipStartedAt);
+      const played = Math.min(
+        clip.audioData.length,
+        Math.floor(elapsed * clip.sampleRate),
+      );
+      const rest = clip.audioData.subarray(played);
+      if (rest.length > clip.sampleRate * 0.03) {
+        this.audioQueue.unshift({
+          audioData: new Float32Array(rest),
+          sampleRate: clip.sampleRate,
+        });
+      }
+    }
+    this.activeClip = null;
     if (this.currentSource) {
       try {
         this.currentSource.stop();
+      } catch {
+        // Already stopped.
+      } finally {
         this.currentSource = null;
-      } catch (error) {
-        // Ignore errors if already stopped
       }
     }
+    this.setPlayingState(false);
+    this.log("[AudioPlayer] Paused playback, kept queue position");
+  }
+
+  /**
+   * Stop current playback and pause the queue (does not clear queued audio).
+   * Call {@link resume} or {@link playAudiosFromQueue} to continue.
+   */
+  stop(): void {
+    this.queuePlaybackHalted = true;
+    this.activeClip = null;
+    if (this.currentSource) {
+      try {
+        this.currentSource.stop();
+      } catch {
+        // Ignore errors if already stopped
+      } finally {
+        this.currentSource = null;
+      }
+    }
+    this.setPlayingState(false);
+  }
+
+  /** Resume queue playback after {@link stop}. */
+  resume(): void {
+    if (this.userSpeaking || this.audioQueue.length === 0) {
+      return;
+    }
+    this.queuePlaybackHalted = false;
+    void this.playAudiosFromQueue();
   }
 
   /**
@@ -379,18 +478,19 @@ export class AudioPlayer {
    * Stop playback and clear the queue
    */
   stopAndClearQueue(): void {
-    this.isQueueProcessing = false;
+    this.queuePlaybackHalted = true;
     this.stop();
     this.clearQueue();
+    this.queuePlaybackHalted = false;
     this.setPlayingState(false);
     this.log("[AudioPlayer] Stopped playback and cleared queue");
   }
 
   /**
-   * Wait for all queued audio to finish playing
+   * Wait until active playback / queue processing finishes (queued-but-halted audio is ignored).
    */
   async waitForQueueCompletion(): Promise<void> {
-    while (this.audioQueue.length > 0 || this.isPlaying) {
+    while (this.isQueueProcessing || this.isPlaying) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
@@ -425,6 +525,9 @@ export class AudioPlayer {
     if (this.isPlaying !== playing) {
       this.isPlaying = playing;
       this.onPlayingChangeCallback?.(playing);
+      for (const listener of this.playingChangeListeners) {
+        listener(playing);
+      }
     }
   }
 
@@ -435,8 +538,7 @@ export class AudioPlayer {
 
   private getAudioContext(): AudioContext {
     if (!this.audioContext) {
-      const Ctx =
-        window.AudioContext || (window as any).webkitAudioContext;
+      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
       this.audioContext = new Ctx({ sampleRate: this.config.sampleRate });
     }
     return this.audioContext;
@@ -488,6 +590,12 @@ export const sharedAudioPlayer = {
   /** Stop playback */
   stop: () => AudioPlayer.getInstance().stop(),
 
+  /** Pause and keep the unplayed tail of the current clip in the queue */
+  pauseKeepingPosition: () => AudioPlayer.getInstance().pauseKeepingPosition(),
+
+  /** Resume playback */
+  resume: () => AudioPlayer.getInstance().resume(),
+
   /** Clear queue */
   clearQueue: () => AudioPlayer.getInstance().clearQueue(),
 
@@ -508,6 +616,10 @@ export const sharedAudioPlayer = {
   /** Set playing state callback */
   setPlayingChangeCallback: (callback: PlayingStateCallback) =>
     AudioPlayer.getInstance().setPlayingChangeCallback(callback),
+
+  /** Add playing state listener (does not replace STS / other callbacks) */
+  addPlayingChangeListener: (listener: PlayingStateCallback) =>
+    AudioPlayer.getInstance().addPlayingChangeListener(listener),
 
   // Speech-aware playback (automatically managed by STTLogic)
   /** Check if user is speaking */

@@ -1,39 +1,262 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useSpeechToSpeech,
+  useSpeechToText,
+  useTextToSpeech,
+} from "speech-to-speech";
 import { LogProvider, useLog } from "./context/LogContext";
-import { useSttDemo } from "./hooks/useSttDemo";
-import { useTtsDemo } from "./hooks/useTtsDemo";
-import { useStsDemo } from "./hooks/useStsDemo";
 import { SttPanel } from "./components/SttPanel";
 import { TtsPanel } from "./components/TtsPanel";
 import { StsPanel } from "./components/StsPanel";
 import { InfoPanel } from "./components/InfoPanel";
 import { LogPanel } from "./components/LogPanel";
+import { runStsAgentTurn, type ChatTurn } from "./lib/stsAgentTurn";
+import {
+  probeLlmProxy,
+  toSpeechToSpeechInitConfig,
+  type StsInitForm,
+} from "./lib/stsForm";
+import { wasmConfigFromForm, type WasmFormConfig } from "./lib/wasmPaths";
 import "./styles/app.css";
 
 type Tab = "sts" | "stt" | "tts" | "info";
 
+const AGENT_STATUS: Record<string, string> = {
+  idle: "Idle",
+  listening: "🎤 Listening...",
+  speaking: "🔊 Speaking...",
+};
+
 function DemoApp() {
   const { log } = useLog();
   const [tab, setTab] = useState<Tab>("sts");
-  const stt = useSttDemo(log);
-  const tts = useTtsDemo(log);
-  const sts = useStsDemo(log);
+
+  const chatHistoryRef = useRef<ChatTurn[]>([]);
+  const llmRef = useRef({ apiEndpoint: "", apiKey: "", model: "" });
+  const stsSpeakRef = useRef<
+    (text: string, signal?: AbortSignal) => Promise<void>
+  >(async () => {});
+  const stsReadyRef = useRef<() => boolean>(() => false);
+  const agentAbortRef = useRef<AbortController | null>(null);
+
+  const [finalTranscript, setFinalTranscript] = useState("");
+  const [aiResponse, setAiResponse] = useState("");
+  const [stsStatus, setStsStatus] = useState("Not initialized");
+
+  const stt = useSpeechToText({
+    onLog: (msg, level) => log(`[STT] ${msg}`, level || "info"),
+  });
+
+  const tts = useTextToSpeech();
+
+  const sts = useSpeechToSpeech({
+    getConversationHistory: () => chatHistoryRef.current,
+    onLog: (msg, level) => log(`[STT] ${msg}`, level || "info"),
+    onFillerGenerated: (type, text) => {
+      log(`💬 Filler (${type}): "${text}"`, "info");
+    },
+    onBargeIn: () => {
+      agentAbortRef.current?.abort();
+      log("Barge-in — aborted the agent reply", "info");
+    },
+    onFinalTranscript: (text) => {
+      log(`🎤 Final: "${text}"`, "info");
+      setFinalTranscript(text);
+      agentAbortRef.current?.abort();
+      const controller = new AbortController();
+      agentAbortRef.current = controller;
+      const { apiEndpoint, apiKey, model } = llmRef.current;
+      void runStsAgentTurn({
+        userText: text,
+        apiEndpoint,
+        apiKey,
+        model,
+        chatHistory: chatHistoryRef.current,
+        isReady: () => stsReadyRef.current(),
+        speakSentences: (t, signal) => stsSpeakRef.current(t, signal),
+        log,
+        onReply: setAiResponse,
+        signal: controller.signal,
+      });
+    },
+    onAgentStateChange: (state) => {
+      if (sts.ready) {
+        setStsStatus(AGENT_STATUS[state] ?? state);
+      }
+    },
+    onSpeakingChange: (speaking) => {
+      if (speaking) setStsStatus("🎤 Listening...");
+    },
+  });
+
+  stsSpeakRef.current = sts.speakSentences;
+  stsReadyRef.current = sts.isTtsReady;
 
   useEffect(() => {
-    log("Consumer sample loaded (React + SDK hook factories)", "success");
-    return () => {
-      sts.destroy();
-      stt.destroy();
-      tts.destroy();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount/unmount only
-  }, []);
+    tts.player.setStatusCallback((s) => log(`[Audio] ${s}`, "info"));
+  }, [log, tts.player]);
+
+  useEffect(() => {
+    log("Consumer sample loaded (SDK React hooks from speech-to-speech/react)", "success");
+  }, [log]);
+
+  const initSts = useCallback(
+    async (form: StsInitForm) => {
+      setStsStatus("Initializing...");
+      log("🚀 Initializing Speech-to-Speech...", "info");
+      log("Loading VAD model (ORT + Silero)…", "info");
+
+      llmRef.current = {
+        apiEndpoint: form.apiEndpoint.trim(),
+        apiKey: form.apiKey,
+        model: form.model.trim(),
+      };
+
+      try {
+        sts.destroy();
+        await sts.initialize(toSpeechToSpeechInitConfig(form));
+        setStsStatus("Ready! Click Start to begin.");
+        log("✅ Speech-to-Speech ready (VAD loaded)", "success");
+
+        const health = await probeLlmProxy(llmRef.current.apiEndpoint);
+        if (health.ok) {
+          log(
+            health.nvidiaKeyConfigured
+              ? "✓ LLM proxy reachable (NVIDIA key configured)"
+              : "⚠ LLM proxy reachable but NVIDIA_API_KEY missing in server/.env",
+            health.nvidiaKeyConfigured ? "success" : "warning",
+          );
+        } else if (health.status) {
+          log(
+            `⚠ LLM proxy health check failed (${health.status}). Run: cd server && npm start`,
+            "warning",
+          );
+        } else {
+          log(
+            "⚠ Cannot reach LLM proxy. Start server (port 8787) and use /llm/v1/chat/completions",
+            "warning",
+          );
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(`✗ STS init failed: ${message}`, "error");
+        setStsStatus(`Init failed: ${message}`);
+      }
+    },
+    [log, sts.destroy, sts.initialize],
+  );
+
+  const startSts = useCallback(async () => {
+    if (!sts.ready) {
+      log("✗ Please initialize STS first", "error");
+      return;
+    }
+    setFinalTranscript("");
+    setAiResponse("");
+    chatHistoryRef.current = [];
+    try {
+      await sts.startConversation();
+      log("🎤 Conversation started — microphone active", "success");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log(`✗ Could not start conversation: ${message}`, "error");
+    }
+  }, [log, sts.ready, sts.startConversation]);
+
+  const stopSts = useCallback(() => {
+    sts.stopConversation();
+    setStsStatus("Stopped");
+    log("⏹️ Conversation stopped", "info");
+  }, [log, sts.stopConversation]);
+
+  const startStt = useCallback(() => {
+    log("Starting Speech-to-Text...", "info");
+    stt.startTranscript({
+      continueOnSilence: true,
+      silenceThresholdMs: 5000,
+      preserveTranscriptOnStart: false,
+    });
+    log("✓ Listening started", "success");
+  }, [log, stt.startTranscript]);
+
+  const stopStt = useCallback(() => {
+    stt.stopTranscript();
+    log("✓ Listening stopped", "info");
+  }, [log, stt.stopTranscript]);
+
+  const prefetchTts = useCallback(
+    async (wasm: WasmFormConfig) => {
+      const { enableWasmCache, wasmPaths } = wasmConfigFromForm(wasm);
+      if (enableWasmCache === false) {
+        log("WASM cache is disabled. Enable it to prefetch.", "info");
+        return;
+      }
+      try {
+        log("Prefetching TTS WASM assets...", "info");
+        await tts.prefetchAssets({ wasmPaths });
+        log("✓ WASM assets cached", "success");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(`✗ Prefetch failed: ${message}`, "error");
+      }
+    },
+    [log, tts.prefetchAssets],
+  );
+
+  const initTts = useCallback(
+    async (voiceId: string, wasm: WasmFormConfig) => {
+      try {
+        log(`Initializing TTS (voice: ${voiceId})...`, "info");
+        await tts.initialize({
+          voiceId,
+          ...wasmConfigFromForm(wasm),
+          autoPlay: true,
+        });
+        log("✓ TTS ready", "success");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(`✗ TTS init failed: ${message}`, "error");
+      }
+    },
+    [log, tts.initialize],
+  );
+
+  const speakTts = useCallback(
+    async (text: string) => {
+      if (!tts.isReady()) {
+        log("✗ Initialize TTS first", "error");
+        return;
+      }
+      if (!text.trim()) {
+        log("✗ Enter text to synthesize", "error");
+        return;
+      }
+      try {
+        const start = performance.now();
+        await tts.speakSentences(text);
+        await tts.player.waitUntilIdle();
+        log(
+          `✅ Playback complete (${(performance.now() - start).toFixed(0)}ms)`,
+          "success",
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(`✗ Synthesis failed: ${message}`, "error");
+      }
+    },
+    [log, tts.isReady, tts.speakSentences, tts.player],
+  );
+
+  const stopTts = useCallback(() => {
+    tts.stopSpeaking();
+    log("Audio stopped", "info");
+  }, [log, tts.stopSpeaking]);
 
   const switchTab = (next: Tab) => {
     if (next === tab) return;
-    if (tab === "stt") stt.stop();
-    if (tab === "tts") tts.stopAudio();
-    if (tab === "sts") sts.stop();
+    if (tab === "stt") stopStt();
+    if (tab === "tts") stopTts();
+    if (tab === "sts") stopSts();
     setTab(next);
   };
 
@@ -41,8 +264,10 @@ function DemoApp() {
     <div className="container">
       <h1>📦 STT-TTS Library Consumer Sample</h1>
       <p className="subtitle">
-        React demo — SDK <code>initialize*</code> + <code>use*</code> factories
-        (see Info tab)
+        React demo — SDK hooks from <code>speech-to-speech</code> (see Info tab).{" "}
+        <a href="/sts-only.html" className="link-light">
+          STS-only page →
+        </a>
       </p>
 
       <div className="tabs">
@@ -79,35 +304,36 @@ function DemoApp() {
       {tab === "sts" && (
         <StsPanel
           ready={sts.ready}
-          initLoading={sts.initLoading}
+          initLoading={sts.initializing}
           conversationActive={sts.conversationActive}
-          status={sts.status}
-          userTranscript={sts.userTranscript}
-          aiResponse={sts.aiResponse}
-          locked={sts.ready || sts.initLoading}
-          onInit={(form) => void sts.init(form)}
-          onStart={() => void sts.start()}
-          onStop={sts.stop}
+          status={stsStatus}
+          finalTranscript={finalTranscript}
+          interimTranscript={sts.interimTranscript}
+          aiResponse={aiResponse}
+          locked={sts.ready || sts.initializing}
+          onInit={(form) => void initSts(form)}
+          onStart={() => void startSts()}
+          onStop={stopSts}
         />
       )}
       {tab === "stt" && (
         <SttPanel
           listening={stt.listening}
           transcript={stt.transcript}
-          heardWords={stt.heardWords}
-          onStart={() => void stt.start()}
-          onStop={stt.stop}
+          heardWords={stt.words}
+          onStart={startStt}
+          onStop={stopStt}
         />
       )}
       {tab === "tts" && (
         <TtsPanel
           ready={tts.ready}
-          loading={tts.loading}
-          playing={tts.playing}
-          onPrefetch={(w) => void tts.prefetch(w)}
-          onInit={(v, w) => void tts.init(v, w)}
-          onSpeak={(t) => void tts.speak(t)}
-          onStopAudio={tts.stopAudio}
+          loading={tts.initializing}
+          playing={tts.isPlaying}
+          onPrefetch={(w) => void prefetchTts(w)}
+          onInit={(v, w) => void initTts(v, w)}
+          onSpeak={(t) => void speakTts(t)}
+          onStopAudio={stopTts}
         />
       )}
       {tab === "info" && <InfoPanel />}

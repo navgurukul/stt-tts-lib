@@ -2,35 +2,44 @@ export function InfoPanel() {
   return (
     <div className="card">
       <h2>📚 Library Information</h2>
-      <h3>Consumer hooks (main export)</h3>
+      <h3>React hooks (<code>speech-to-speech/react</code>)</h3>
       <ul>
         <li>
-          <code>initializeSpeechToText</code> / <code>useSpeechToText</code>
+          <code>useSpeechToText(handlers?)</code> —{" "}
+          <code>listening</code>, <code>transcript</code>,{" "}
+          <code>startTranscript</code> / <code>stopTranscript</code>
         </li>
         <li>
-          <code>initializeTextToSpeech</code> / <code>useTextToSpeech</code>
+          <code>useTextToSpeech()</code> — <code>initialize(config)</code>,{" "}
+          <code>speak</code>, <code>speakSentences</code>, <code>ready</code>,{" "}
+          <code>isPlaying</code>
         </li>
         <li>
-          <code>initializeSpeechToSpeech</code> /{" "}
-          <code>useSpeechToSpeech</code>
+          <code>useSpeechToSpeech(handlers?)</code> —{" "}
+          <code>initialize(config)</code>, <code>startConversation</code>,{" "}
+          <code>speak</code>, <code>agentState</code>, <code>interimTranscript</code>
         </li>
         <li>
-          <code>useSharedAudioPlayer</code> /{" "}
-          <code>prefetchTextToSpeechAssets</code>
+          <code>useSharedAudioPlayer(config?)</code> — shared queue +{" "}
+          <code>isPlaying</code>
         </li>
       </ul>
 
-      <h3>React apps: use SDK factories in refs</h3>
+      <h3>Non-React / advanced</h3>
       <p>
-        Names like <code>useSpeechToSpeech</code> are <strong>not</strong> React
-        hooks. Call them once after <code>await initializeSpeechToSpeech(...)</code>
-        , store controls in a <code>useRef</code>, and wire callbacks to{" "}
-        <code>useState</code>. Each demo hook exposes <code>destroy()</code> for
-        unmount cleanup (STS → <code>agent.destroy()</code>, STT →{" "}
-        <code>destroyTranscription()</code>, TTS → stop + clear queue).
+        Main export <code>speech-to-speech</code> still has{" "}
+        <code>initialize*</code> and <code>create*Controls</code> for vanilla
+        apps. Deprecated aliases <code>useSpeechToSpeech</code> on the main
+        export are factories, not React hooks.
       </p>
       <p>
-        See <code>sample-consumer/hooks/useStsDemo.ts</code> and README.md.
+        <a href="/sts-only.html">STS-only demo</a> — imports only{" "}
+        <code>useSpeechToSpeech</code> (no separate STT/TTS/player hooks in app
+        code).
+      </p>
+      <p>
+        This sample wires hooks in <code>App.tsx</code> and keeps demo-only LLM
+        logic in <code>lib/stsAgentTurn.ts</code>.
       </p>
     </div>
   );

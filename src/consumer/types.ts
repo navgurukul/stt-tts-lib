@@ -73,7 +73,7 @@ export interface TextToSpeechInitConfig {
 export interface TextToSpeechControls {
   speak: (text: string) => Promise<void>;
   /** Enqueue multiple sentences (split on `.!?;`) for lower latency. */
-  speakSentences: (text: string) => Promise<void>;
+  speakSentences: (text: string, signal?: AbortSignal) => Promise<void>;
   stopSpeaking: () => void;
   isReady: () => boolean;
 }
@@ -158,16 +158,33 @@ export interface SpeechToSpeechHeuristics {
   maxHistoryTurns?: number;
 }
 
-export type SpeechToSpeechAgentState =
-  | "idle"
-  | "listening"
-  | "speaking";
+export type SpeechToSpeechAgentState = "idle" | "listening" | "speaking";
 
 export interface SpeechToSpeechInitConfig {
   stt: SpeechToSpeechSttConfig;
   tts: TextToSpeechInitConfig;
-  /** When true (default), user speech while audio is playing stops playback. */
+  /**
+   * When true (default), speech during playback interrupts the assistant.
+   * When false, speech starts are ignored until playback finishes.
+   */
   bargeIn?: boolean;
+  /**
+   * When true (default) and `bargeIn` is on, playback pauses and the mic
+   * opens. Two or more words (or stop/wait/no/hey/hold) confirms the
+   * interrupt; anything shorter resumes from the pause and drops the
+   * transcript. When false, speech during playback clears the queue
+   * immediately.
+   */
+  smartBargeIn?: boolean;
+}
+
+/** Second argument to `useSpeechToSpeech`. */
+export interface SpeechToSpeechUseOptions {
+  /**
+   * Same player as `useTextToSpeech({ player })` so agent replies, barge-in,
+   * fillers, and `onAgentStateChange` use one queue.
+   */
+  player?: SharedAudioPlayer;
 }
 
 export interface SpeechToSpeechHandlers {
@@ -179,6 +196,12 @@ export interface SpeechToSpeechHandlers {
   onSpeakingChange?: (speaking: boolean) => void;
   onAgentStateChange?: (state: SpeechToSpeechAgentState) => void;
   /**
+   * A barge-in was confirmed (real interrupt). Playback is already cleared.
+   * Abort any in-flight agent LLM request here; `onFinalTranscript` follows
+   * with the interrupting utterance.
+   */
+  onBargeIn?: () => void;
+  /**
    * Prefer consumer-owned chat history for filler LLM context.
    * When omitted, the SDK keeps the last `maxHistoryTurns` turns internally.
    */
@@ -186,6 +209,7 @@ export interface SpeechToSpeechHandlers {
 }
 
 export interface SpeechToSpeechControls {
+  /** Start mic VAD; Web Speech starts on validated voice activity (not manual STT). */
   startConversation: () => Promise<void>;
   stopConversation: () => void;
   clearTranscription: () => void;
@@ -193,6 +217,15 @@ export interface SpeechToSpeechControls {
   setConversationHistory: (turns: SpeechConversationTurn[]) => void;
   /** Append a turn after the consumer processes an LLM reply (SDK-managed history only). */
   appendConversationTurn: (turn: SpeechConversationTurn) => void;
+  /** Agent TTS: prefer `useTextToSpeech({ player }).speak()` with the same `player`. */
+  enqueueAudioIntoPlayer: (audio: Float32Array, sampleRate?: number) => void;
+  /** Resume queue drain after {@link stopSpeaking}. */
+  startSpeaking: () => void;
+  /** Pause playback; keeps queued audio. */
+  stopSpeaking: () => void;
+  resumeSpeaking: () => void;
+  /** Stop playback and drop queue. */
+  clearSpeaking: () => void;
   destroy: () => void;
 }
 
@@ -201,13 +234,19 @@ export type SharedAudioPlayerConfig = AudioPlayerConfig;
 export interface SharedAudioPlayer {
   configure: (config: SharedAudioPlayerConfig) => void;
   enqueue: (audio: Float32Array, sampleRate?: number) => void;
+  playAudiosFromQueue: () => void;
   stop: () => void;
+  /** Pause the sounding clip and keep its unplayed tail at the front of the queue. */
+  pauseKeepingPosition: () => void;
+  resume: () => void;
   clearQueue: () => void;
   stopAndClear: () => void;
   waitUntilIdle: () => Promise<void>;
   setVolume: (volume: number) => void;
   setStatusCallback: (cb: (status: string) => void) => void;
   setPlayingChangeCallback: (cb: (playing: boolean) => void) => void;
+  /** Subscribe without clobbering {@link setPlayingChangeCallback} (React hooks). */
+  addPlayingChangeListener: (cb: (playing: boolean) => void) => () => void;
   getQueueSize: () => number;
   isPlaying: () => boolean;
 }

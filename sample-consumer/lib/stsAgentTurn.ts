@@ -1,4 +1,3 @@
-import type { TextToSpeechControls } from "speech-to-speech";
 import type { LogLevel } from "../context/LogContext";
 
 export type ChatTurn = { role: "user" | "assistant"; content: string };
@@ -9,14 +8,26 @@ export async function runStsAgentTurn(options: {
   apiKey: string;
   model: string;
   chatHistory: ChatTurn[];
-  tts: TextToSpeechControls;
+  isReady: () => boolean;
+  speakSentences: (text: string, signal?: AbortSignal) => Promise<void>;
   log: (message: string, level?: LogLevel) => void;
   onReply: (reply: string) => void;
+  signal?: AbortSignal;
 }): Promise<void> {
-  const { userText, apiEndpoint, apiKey, model, chatHistory, tts, log, onReply } =
-    options;
+  const {
+    userText,
+    apiEndpoint,
+    apiKey,
+    model,
+    chatHistory,
+    isReady,
+    speakSentences,
+    log,
+    onReply,
+    signal,
+  } = options;
 
-  if (!tts.isReady()) {
+  if (!isReady()) {
     log("✗ TTS not ready for agent reply", "error");
     return;
   }
@@ -27,6 +38,7 @@ export async function runStsAgentTurn(options: {
     log("🤔 Calling LLM (consumer)...", "info");
     const response = await fetch(apiEndpoint, {
       method: "POST",
+      signal,
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
@@ -63,8 +75,15 @@ export async function runStsAgentTurn(options: {
 
     onReply(reply);
     log(`🤖 Agent: "${reply}"`, "success");
-    await tts.speakSentences(reply);
+    await speakSentences(reply, signal);
   } catch (error) {
+    if (
+      signal?.aborted ||
+      (error instanceof DOMException && error.name === "AbortError")
+    ) {
+      log("Agent turn aborted (barge-in)", "info");
+      return;
+    }
     const message = error instanceof Error ? error.message : String(error);
     log(
       `✗ Agent turn failed: ${message}. Is server/ running (8787) and apiEndpoint same-origin (/llm/v1/chat/completions)?`,

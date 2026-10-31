@@ -8,7 +8,10 @@ import { VADController } from "../stt/vad-controller.js";
 import { internalSpeechState } from "../internal/speech-state.js";
 import { speechRuntime } from "./runtime.js";
 import { initializeSpeechToText } from "./speech-to-text.js";
-import { initializeTextToSpeech, useTextToSpeech } from "./text-to-speech.js";
+import {
+  createTextToSpeechControls,
+  initializeTextToSpeech,
+} from "./text-to-speech.js";
 import { useSharedAudioPlayer } from "./shared-audio-player.js";
 import {
   assertFillerLlmConfigured,
@@ -20,9 +23,11 @@ import type {
   SpeechToSpeechControls,
   SpeechToSpeechHandlers,
   SpeechToSpeechInitConfig,
+  SpeechToSpeechUseOptions,
 } from "./types.js";
 
 const DEFAULT_MAX_HISTORY_TURNS = 10;
+const INTERRUPT_WORDS = new Set(["stop", "wait", "no", "hey", "hold"]);
 
 function trimHistory(
   turns: SpeechConversationTurn[],
@@ -58,8 +63,9 @@ export async function initializeSpeechToSpeech(
   await speechRuntime.vad.prepare();
 }
 
-export function useSpeechToSpeech(
+export function createSpeechToSpeechControls(
   handlers: SpeechToSpeechHandlers = {},
+  options: SpeechToSpeechUseOptions = {},
 ): SpeechToSpeechControls {
   const stsConfig = speechRuntime.stsInit;
   if (!stsConfig) {
@@ -68,16 +74,19 @@ export function useSpeechToSpeech(
     );
   }
 
-  const player = useSharedAudioPlayer();
-  const tts = useTextToSpeech({ player });
+  const player = options.player ?? useSharedAudioPlayer();
+  const tts = createTextToSpeechControls({ player });
   const heuristics = stsConfig.stt.heuristics;
   const bargeIn = stsConfig.bargeIn !== false;
+  const smartBargeIn = bargeIn && stsConfig.smartBargeIn !== false;
   const maxHistoryTurns =
     heuristics?.maxHistoryTurns ?? DEFAULT_MAX_HISTORY_TURNS;
 
   let agentState: SpeechToSpeechAgentState = "idle";
   let suppressFinalTranscript = false;
   let conversationActive = false;
+  /** Playback is paused while we decide whether this sound is a real interrupt. */
+  let bargeHold = false;
   const sdkHistory: SpeechConversationTurn[] = [];
 
   let micVad: VADController | null = speechRuntime.vad;
@@ -191,12 +200,53 @@ export function useSpeechToSpeech(
     return true;
   };
 
+  const isRealInterrupt = (transcript: string): boolean => {
+    const words = transcript
+      .trim()
+      .split(/\s+/)
+      .map((word) => word.toLowerCase().replace(/[^a-z']/g, ""))
+      .filter(Boolean);
+    if (words.length >= 2) return true;
+    return words.length === 1 && INTERRUPT_WORDS.has(words[0]);
+  };
+
+  const resumeAfterFalseBarge = () => {
+    suppressFinalTranscript = true;
+    if (stt.isListeningActive()) stt.stop();
+    suppressFinalTranscript = false;
+    stt.clearTranscript();
+    handlers.onInterimTranscript?.("");
+    bargeHold = false;
+    internalSpeechState.setSpeaking(false);
+    handlers.onSpeakingChange?.(false);
+    player.resume();
+    log("[Barge-in] Not enough speech — resuming audio", "info");
+  };
+
+  const confirmBarge = () => {
+    bargeHold = false;
+    player.stopAndClear();
+    handlers.onBargeIn?.();
+    log("[Barge-in] Interrupt confirmed — stopped audio", "info");
+    suppressFinalTranscript = false;
+    internalSpeechState.setSpeaking(false);
+    handlers.onSpeakingChange?.(false);
+    if (stt.isListeningActive()) stt.stop();
+  };
+
   const onMicVadVoiceStart = () => {
     if (!shouldAcceptVadSpeechStart()) return;
 
-    if (bargeIn && player.isPlaying()) {
+    const duringPlayback = bargeIn && player.isPlaying();
+    const pausePlayback = duringPlayback && smartBargeIn;
+    if (pausePlayback) {
+      player.pauseKeepingPosition();
+      bargeHold = true;
+      log("[Barge-in] Paused audio — listening for a real interrupt", "info");
+    } else if (duringPlayback) {
       player.stopAndClear();
-      tts.stopSpeaking();
+      handlers.onBargeIn?.();
+      log("[Barge-in] Stopped audio", "info");
     }
 
     internalSpeechState.setSpeaking(true);
@@ -204,12 +254,24 @@ export function useSpeechToSpeech(
     setAgentState("listening");
 
     if (!stt.isListeningActive()) {
-      log("[VAD] Valid speech — starting Web Speech", "info");
-      stt.start();
+      log(
+        pausePlayback
+          ? "[Barge-in] Starting Web Speech"
+          : "[VAD] Valid speech — starting Web Speech",
+        "info",
+      );
+      stt.start(pausePlayback ? { fillers: false } : undefined);
     }
   };
 
   const onMicVadVoiceStop = () => {
+    if (bargeHold) {
+      const heard = stt.getFullTranscript();
+      if (isRealInterrupt(heard)) confirmBarge();
+      else resumeAfterFalseBarge();
+      return;
+    }
+
     internalSpeechState.setSpeaking(false);
     handlers.onSpeakingChange?.(false);
     if (!conversationActive || !stt.isListeningActive()) return;
@@ -228,6 +290,11 @@ export function useSpeechToSpeech(
       micVad.onVoiceStart(onMicVadVoiceStart),
       micVad.onVoiceStop(onMicVadVoiceStop),
       micVad.onVoiceMisfire(() => {
+        if (bargeHold) {
+          log("[Barge-in] Misfire — resuming audio", "info");
+          resumeAfterFalseBarge();
+          return;
+        }
         log("[VAD] Misfire (utterance too short) — resetting STT", "warning");
         stt.cancelPendingFillers();
         if (stt.isListeningActive()) {
@@ -260,6 +327,13 @@ export function useSpeechToSpeech(
       }
       conversationActive = true;
       setAgentState("listening");
+      if (!stt.isListeningActive()) {
+        log(
+          "[Beginning of conversation] Valid speech — starting Web Speech",
+          "info",
+        );
+        stt.start();
+      }
       try {
         log("[VAD] Requesting microphone…", "info");
         await micVad.start();
@@ -278,6 +352,7 @@ export function useSpeechToSpeech(
     },
     stopConversation: () => {
       conversationActive = false;
+      bargeHold = false;
       stt.cancelPendingFillers();
       suppressFinalTranscript = true;
       if (stt.isListeningActive()) {
@@ -301,6 +376,7 @@ export function useSpeechToSpeech(
     },
     destroy: () => {
       conversationActive = false;
+      bargeHold = false;
       stt.cancelPendingFillers();
       suppressFinalTranscript = true;
       if (stt.isListeningActive()) {
@@ -313,5 +389,11 @@ export function useSpeechToSpeech(
       player.stopAndClear();
       setAgentState("idle");
     },
+    enqueueAudioIntoPlayer: (audio: Float32Array, sampleRate?: number) =>
+      player.enqueue(audio, sampleRate),
+    startSpeaking: () => player.playAudiosFromQueue(),
+    stopSpeaking: () => player.stop(),
+    resumeSpeaking: () => player.resume(),
+    clearSpeaking: () => player.stopAndClear(),
   };
 }

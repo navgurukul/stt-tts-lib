@@ -163,3 +163,10 @@ button:disabled {
   border-radius: 4px;
   display: inline-block;
 }
+a.link-light {
+  color: rgba(255, 255, 255, 0.95);
+  font-weight: 600;
+}
+.sts-only-meta {
+  padding: 1rem 1.25rem;
+}

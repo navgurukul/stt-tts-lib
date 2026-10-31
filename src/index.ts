@@ -16,15 +16,4 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** Consumer-facing composable APIs (recommended). */
-export * from "./consumer/index.js";
-
-/**
- * @deprecated Use `initializeSpeechToSpeech` / `useSpeechToSpeech` instead.
- */
-export { createSpeechService } from "./internal/speech-service.js";
-export type {
-  SpeechService,
-  SpeechServiceSTTOptions,
-  SpeechServiceTTSOptions,
-} from "./internal/speech-service.js";
+export * from "./public.js";

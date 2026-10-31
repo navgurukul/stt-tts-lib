@@ -6,6 +6,7 @@ export default defineConfig({
     'stt/index': 'src/stt/index.ts',
     'tts/index': 'src/tts/index.ts',
     'vite/index': 'src/vite/index.ts',
+    'react/index': 'src/consumer/react/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,
@@ -17,6 +18,7 @@ export default defineConfig({
   bundle: true,
   splitting: false,
   external: [
+    'react',
     'onnxruntime-web',
     'onnxruntime-web/wasm',
     '@ricky0123/vad-web',

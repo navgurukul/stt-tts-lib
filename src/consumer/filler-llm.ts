@@ -112,8 +112,12 @@ export function createFillerCompletionFromUrl(
   apiKey?: string,
   init?: RequestInit & { secretKey?: string },
 ): CompleteFillerFn {
-  const { secretKey, headers: extraHeaders, credentials, ...restInit } =
-    init ?? {};
+  const {
+    secretKey,
+    headers: extraHeaders,
+    credentials,
+    ...restInit
+  } = init ?? {};
   return async (request, context) => {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -181,8 +185,7 @@ export function resolveFillerCompletion(
 export function assertFillerLlmConfigured(
   heuristics?: SpeechToSpeechHeuristics,
 ): void {
-  const fillersOn =
-    heuristics?.shortFillerWords || heuristics?.longFillerWords;
+  const fillersOn = heuristics?.shortFillerWords || heuristics?.longFillerWords;
   if (!fillersOn) return;
 
   if (heuristics?.completeFiller) return;

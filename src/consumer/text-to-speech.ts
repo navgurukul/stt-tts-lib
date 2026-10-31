@@ -84,7 +84,7 @@ export async function prefetchTextToSpeechAssets(
   }
 }
 
-export function useTextToSpeech(options?: {
+export function createTextToSpeechControls(options?: {
   player?: SharedAudioPlayer;
 }): TextToSpeechControls {
   const player = options?.player ?? useSharedAudioPlayer();
@@ -105,13 +105,15 @@ export function useTextToSpeech(options?: {
       const result = await tts.synthesize(text);
       player.enqueue(result.audio, result.sampleRate);
     },
-    speakSentences: async (text: string) => {
+    speakSentences: async (text: string, signal?: AbortSignal) => {
       const tts = requireTts();
       const sentences = splitIntoSentences(text);
       const chunks = sentences.length > 0 ? sentences : [text.trim()];
       for (const sentence of chunks) {
+        if (signal?.aborted) return;
         if (!sentence) continue;
         const result = await tts.synthesize(sentence);
+        if (signal?.aborted) return;
         player.enqueue(result.audio, result.sampleRate);
       }
     },
