@@ -246,9 +246,11 @@ export class AudioPlayer {
     if (
       !speaking &&
       this.config.autoPlay &&
-      this.audioQueue.length > 0 &&
-      !this.queuePlaybackHalted
+      this.audioQueue.length > 0
     ) {
+      if (this.queuePlaybackHalted) {
+        this.queuePlaybackHalted = false;
+      }
       this.log("[AudioPlayer] User stopped speaking, resuming queue playback");
       this.playAudiosFromQueue();
     }
@@ -324,6 +326,11 @@ export class AudioPlayer {
       return;
     }
 
+    if (this.isQueueProcessing) {
+      this.log("[AudioPlayer] Queue drain already active — skipping duplicate start");
+      return;
+    }
+
     this.queuePlaybackHalted = false;
     this.isQueueProcessing = true;
     this.log("[AudioPlayer] Starting queue playback");
@@ -374,6 +381,17 @@ export class AudioPlayer {
 
     if (!audioData?.length) {
       return;
+    }
+
+    // Only one clip at a time (guards against overlapping drain loops).
+    if (this.currentSource) {
+      try {
+        this.currentSource.stop();
+      } catch {
+        // Already stopped.
+      }
+      this.currentSource = null;
+      this.activeClip = null;
     }
 
     const audioBuffer = ctx.createBuffer(1, audioData.length, rate);
@@ -457,13 +475,32 @@ export class AudioPlayer {
     this.setPlayingState(false);
   }
 
-  /** Resume queue playback after {@link stop}. */
+  /** Resume queue playback after {@link stop} or smart barge pause. */
   resume(): void {
     if (this.userSpeaking || this.audioQueue.length === 0) {
       return;
     }
     this.queuePlaybackHalted = false;
+    if (this.isQueueProcessing) {
+      return;
+    }
     void this.playAudiosFromQueue();
+  }
+
+  /**
+   * Drop the first `count` queued clips (agent audio before a smart barge-in).
+   * Stops active playback; keeps the tail of the queue (e.g. fillers enqueued during the interrupt).
+   */
+  discardQueuedBefore(count: number): void {
+    this.stop();
+    const drop = Math.max(0, Math.min(count, this.audioQueue.length));
+    if (drop > 0) {
+      this.audioQueue = this.audioQueue.slice(drop);
+      this.log(
+        `[AudioPlayer] Barge-in: removed ${drop} agent clip(s), ${this.audioQueue.length} remaining in queue`,
+      );
+    }
+    this.queuePlaybackHalted = false;
   }
 
   /**
@@ -487,10 +524,14 @@ export class AudioPlayer {
   }
 
   /**
-   * Wait until active playback / queue processing finishes (queued-but-halted audio is ignored).
+   * Wait until active playback / queue processing finishes (includes queued audio waiting to play).
    */
   async waitForQueueCompletion(): Promise<void> {
-    while (this.isQueueProcessing || this.isPlaying) {
+    while (
+      this.isQueueProcessing ||
+      this.isPlaying ||
+      this.audioQueue.length > 0
+    ) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
@@ -601,6 +642,10 @@ export const sharedAudioPlayer = {
 
   /** Stop and clear */
   stopAndClearQueue: () => AudioPlayer.getInstance().stopAndClearQueue(),
+
+  /** Remove first N queue items (smart barge-in agent discard) */
+  discardQueuedBefore: (count: number) =>
+    AudioPlayer.getInstance().discardQueuedBefore(count),
 
   /** Wait for completion */
   waitForQueueCompletion: () =>

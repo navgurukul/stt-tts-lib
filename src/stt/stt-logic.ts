@@ -226,6 +226,8 @@ export class ResetSTTLogic {
   private fillerManager: FillerManager | null = null;
   private utteranceTimerMode: "speechState" | "explicit" = "speechState";
   private manageInternalSpeechState = true;
+  /** Web Speech held without emitting a final transcript. */
+  private micPaused = false;
   /** Win/Linux Chromium often stop emitting results mid-utterance without firing `end`. */
   private needsFreezeGuard =
     /windows|linux/i.test(navigator.userAgent);
@@ -827,17 +829,29 @@ export class ResetSTTLogic {
     }, 150);
   }
 
-  public start(options?: { fillers?: boolean }): void {
+  /**
+   * Start Web Speech recognition.
+   *
+   * @param options.fillers When `false`, skip starting filler timers inside `start()`.
+   *   STS/VAD uses `utteranceTimerMode: "explicit"` and calls
+   *   `getFillerManager()?.beginUtteranceFillers()` (or `resumeUtteranceFillers()`)
+   *   itself so filler timing stays aligned with VAD utterances and barge-in.
+   *   Default / omitted: call `beginUtteranceFillers()` here (standalone STT hook).
+   */
+  public start(options?: {
+    fillers?: boolean;
+    preserveTranscript?: boolean;
+  }): void {
     if (this.isListening) return;
 
     try {
       this.isListening = true;
-      if (!this.options.preserveTranscriptOnStart) {
+      this.micPaused = false;
+      const preserve =
+        options?.preserveTranscript ?? this.options.preserveTranscriptOnStart;
+      if (!preserve) {
         this.clearTranscript();
       } else {
-        // Preserve prior transcript, but still start the upcoming session
-        // with a clean per-session buffer so result indices line up with
-        // processedFinalCount = 0.
         this.currentSessionFinals = [];
         this.currentInterim = "";
         this.processedFinalCount = 0;
@@ -935,6 +949,55 @@ export class ResetSTTLogic {
     } catch (error) {
       this.onLog(`Failed to stop: ${error}`, "error");
     }
+  }
+
+  /**
+   * Stop Web Speech without emitting a final transcript.
+   * The text heard so far stays in the committed transcript.
+   */
+  public pauseMicrophone(): void {
+    if (this.micPaused || !this.isListening) return;
+
+    this.micPaused = true;
+    this.clearFreezeCheckTimer();
+    this.fillerManager?.pauseUtteranceFillers();
+    this.commitCurrentSession();
+    this.isListening = false;
+    this.isAutoRestarting = false;
+    this.silenceAutoStopScheduled = true;
+    this.stopMicTimer();
+
+    try {
+      this.recognition.stop();
+    } catch {
+      // end/abort may already have run
+    }
+    this.isRecognitionRunning = false;
+
+    const preserved = this.committedTranscript.trim();
+    try {
+      this.onInterimTranscriptCallback?.(preserved);
+    } catch {
+      // ignore
+    }
+    this.onLog(
+      `Microphone paused — transcript kept (${preserved.length} chars)`,
+      "info",
+    );
+  }
+
+  /**
+   * Continue the paused session. New words append to the kept transcript.
+   */
+  public resumeMicrophone(): void {
+    if (!this.micPaused) return;
+    this.micPaused = false;
+    this.start({ fillers: false, preserveTranscript: true });
+    this.fillerManager?.resumeUtteranceFillers();
+    if (this.committedTranscript.trim()) {
+      this.lastResultTime = Date.now();
+    }
+    this.onLog("Microphone resumed — appending to the kept transcript", "info");
   }
 
   public destroy(): void {

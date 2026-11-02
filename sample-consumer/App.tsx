@@ -7,7 +7,7 @@ import {
 import { LogProvider, useLog } from "./context/LogContext";
 import { SttPanel } from "./components/SttPanel";
 import { TtsPanel } from "./components/TtsPanel";
-import { StsPanel } from "./components/StsPanel";
+import { StsPanel, runInterviewStart } from "./components/StsPanel";
 import { InfoPanel } from "./components/InfoPanel";
 import { LogPanel } from "./components/LogPanel";
 import { runStsAgentTurn, type ChatTurn } from "./lib/stsAgentTurn";
@@ -38,6 +38,7 @@ function DemoApp() {
   >(async () => {});
   const stsReadyRef = useRef<() => boolean>(() => false);
   const agentAbortRef = useRef<AbortController | null>(null);
+  const interviewGenRef = useRef(0);
 
   const [finalTranscript, setFinalTranscript] = useState("");
   const [aiResponse, setAiResponse] = useState("");
@@ -146,24 +147,49 @@ function DemoApp() {
     [log, sts.destroy, sts.initialize],
   );
 
-  const startSts = useCallback(async () => {
-    if (!sts.ready) {
-      log("✗ Please initialize STS first", "error");
-      return;
-    }
-    setFinalTranscript("");
-    setAiResponse("");
-    chatHistoryRef.current = [];
-    try {
-      await sts.startConversation();
-      log("🎤 Conversation started — microphone active", "success");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      log(`✗ Could not start conversation: ${message}`, "error");
-    }
-  }, [log, sts.ready, sts.startConversation]);
+  const startSts = useCallback(
+    async (aiStartsIntro: boolean) => {
+      if (!sts.ready) {
+        log("✗ Please initialize STS first", "error");
+        return;
+      }
+      setFinalTranscript("");
+      setAiResponse("");
+      chatHistoryRef.current = [];
+      const generation = ++interviewGenRef.current;
+      try {
+        await runInterviewStart({
+          aiStartsIntro,
+          startConversation: sts.startConversation,
+          pauseMicrophone: sts.pauseMicrophone,
+          resumeMicrophone: sts.resumeMicrophone,
+          speakSentences: (text) => sts.speakSentences(text),
+          waitUntilIdle: () => sts.player.waitUntilIdle(),
+          onIntroDisplayed: setAiResponse,
+          recordAssistantIntro: (text) => {
+            chatHistoryRef.current.push({ role: "assistant", content: text });
+          },
+          log,
+          isConversationActive: () => generation === interviewGenRef.current,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(`✗ Could not start conversation: ${message}`, "error");
+      }
+    },
+    [
+      log,
+      sts.pauseMicrophone,
+      sts.player,
+      sts.ready,
+      sts.resumeMicrophone,
+      sts.speakSentences,
+      sts.startConversation,
+    ],
+  );
 
   const stopSts = useCallback(() => {
+    interviewGenRef.current += 1;
     sts.stopConversation();
     setStsStatus("Stopped");
     log("⏹️ Conversation stopped", "info");
@@ -312,8 +338,11 @@ function DemoApp() {
           aiResponse={aiResponse}
           locked={sts.ready || sts.initializing}
           onInit={(form) => void initSts(form)}
-          onStart={() => void startSts()}
+          onStart={(aiStartsIntro) => void startSts(aiStartsIntro)}
           onStop={stopSts}
+          micPaused={sts.micPaused}
+          onPauseMic={sts.pauseMicrophone}
+          onResumeMic={() => void sts.resumeMicrophone()}
         />
       )}
       {tab === "stt" && (

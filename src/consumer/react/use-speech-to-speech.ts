@@ -30,6 +30,7 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
   const [agentState, setAgentState] =
     useState<SpeechToSpeechAgentState>("idle");
   const [interimTranscript, setInterimTranscript] = useState("");
+  const [micPaused, setMicPaused] = useState(false);
 
   const buildHandlers = useCallback((): SpeechToSpeechHandlers => {
     return {
@@ -50,6 +51,10 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
         handlersRef.current.onAgentStateChange?.(state);
       },
       onBargeIn: () => handlersRef.current.onBargeIn?.(),
+      onMicrophonePauseChange: (paused) => {
+        setMicPaused(paused);
+        handlersRef.current.onMicrophonePauseChange?.(paused);
+      },
       ...(handlersRef.current.getConversationHistory
         ? {
             getConversationHistory: () =>
@@ -81,6 +86,7 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
         setReady(true);
         setAgentState("idle");
         setInterimTranscript("");
+        setMicPaused(false);
       } catch (error) {
         setReady(false);
         throw error;
@@ -105,6 +111,17 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
     stsRef.current?.stopConversation();
     setConversationActive(false);
     setAgentState("idle");
+    setMicPaused(false);
+  }, []);
+
+  const pauseMicrophone = useCallback(() => {
+    const paused = stsRef.current?.pauseMicrophone() ?? false;
+    if (paused) setMicPaused(true);
+  }, []);
+
+  const resumeMicrophone = useCallback(async () => {
+    const resumed = (await stsRef.current?.resumeMicrophone()) ?? false;
+    if (resumed) setMicPaused(false);
   }, []);
 
   const speak = useCallback(async (text: string) => {
@@ -134,6 +151,7 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
     setConversationActive(false);
     setAgentState("idle");
     setInterimTranscript("");
+    setMicPaused(false);
   }, []);
 
   useEffect(
@@ -156,6 +174,9 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
     initialize,
     startConversation,
     stopConversation,
+    micPaused,
+    pauseMicrophone,
+    resumeMicrophone,
     clearTranscription: () => stsRef.current?.clearTranscription(),
     setConversationHistory: (turns: SpeechConversationTurn[]) =>
       stsRef.current?.setConversationHistory(turns),

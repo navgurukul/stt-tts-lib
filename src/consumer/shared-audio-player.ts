@@ -4,10 +4,10 @@
  */
 
 import {
+  AudioPlayer,
   createAudioPlayer,
   sharedAudioPlayer,
 } from "../tts/audio-player.js";
-import type { AudioPlayer } from "../tts/audio-player.js";
 import type { SharedAudioPlayer, SharedAudioPlayerConfig } from "./types.js";
 
 function applyPlayerConfig(
@@ -23,15 +23,20 @@ function applyPlayerConfig(
 
 function wrapPlayer(player: AudioPlayer): SharedAudioPlayer {
   return {
-    configure: (config) => player.configure(config),
-    enqueue: (audio, sampleRate) =>
-      player.addAudioIntoQueue(audio, sampleRate),
+    configure: (config) =>
+      applyPlayerConfig(
+        (c) => player.configure(c),
+        (v) => player.setVolume(v),
+        config,
+      ),
+    enqueue: (audio, sampleRate) => player.addAudioIntoQueue(audio, sampleRate),
     playAudiosFromQueue: () => player.playAudiosFromQueue(),
     stop: () => player.stop(),
     pauseKeepingPosition: () => player.pauseKeepingPosition(),
     resume: () => player.resume(),
     clearQueue: () => player.clearQueue(),
     stopAndClear: () => player.stopAndClearQueue(),
+    discardQueuedBefore: (count: number) => player.discardQueuedBefore(count),
     waitUntilIdle: () => player.waitForQueueCompletion(),
     setVolume: (volume) => player.setVolume(volume),
     setStatusCallback: (cb) => player.setStatusCallback(cb),
@@ -39,7 +44,7 @@ function wrapPlayer(player: AudioPlayer): SharedAudioPlayer {
     addPlayingChangeListener: (cb) => player.addPlayingChangeListener(cb),
     getQueueSize: () => player.getQueueSize(),
     isPlaying: () => player.isAudioPlaying(),
-  };
+  } satisfies SharedAudioPlayer;
 }
 
 const sharedSingletonWrapper: SharedAudioPlayer = {
@@ -57,6 +62,8 @@ const sharedSingletonWrapper: SharedAudioPlayer = {
   resume: () => sharedAudioPlayer.resume(),
   clearQueue: () => sharedAudioPlayer.clearQueue(),
   stopAndClear: () => sharedAudioPlayer.stopAndClearQueue(),
+  discardQueuedBefore: (count: number) =>
+    AudioPlayer.getInstance().discardQueuedBefore(count),
   waitUntilIdle: () => sharedAudioPlayer.waitForQueueCompletion(),
   setVolume: (volume) => sharedAudioPlayer.setVolume(volume),
   setStatusCallback: (cb) => sharedAudioPlayer.setStatusCallback(cb),
@@ -66,7 +73,7 @@ const sharedSingletonWrapper: SharedAudioPlayer = {
     sharedAudioPlayer.addPlayingChangeListener(cb),
   getQueueSize: () => sharedAudioPlayer.getQueueSize(),
   isPlaying: () => sharedAudioPlayer.isAudioPlaying(),
-};
+} satisfies SharedAudioPlayer;
 
 /**
  * App-wide shared queue (singleton). Used by default for TTS playback.

@@ -120,3 +120,9 @@ export function createTextToSpeechControls(options?: {
     stopSpeaking: () => player.stopAndClear(),
   };
 }
+
+export function useTextToSpeech(options?: {
+  player?: SharedAudioPlayer;
+}): TextToSpeechControls {
+  return createTextToSpeechControls(options);
+}

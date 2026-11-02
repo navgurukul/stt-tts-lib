@@ -55,6 +55,8 @@ export interface SpeechToTextHandlers {
 export interface SpeechToTextControls {
   startTranscript: () => void;
   stopTranscript: () => string;
+  pauseMicrophone: () => void;
+  resumeMicrophone: () => void;
   clearTranscription: () => void;
   destroyTranscription: () => void;
   getTranscript: () => string;
@@ -151,7 +153,14 @@ export interface SpeechToSpeechHeuristics {
   longFillerDelayMs?: number;
   /** LLM timeout for filler requests (default `15000`). */
   fillerRequestTimeoutMs?: number;
+  /**
+   * Override the default short-filler system prompt (domain-neutral listening cues).
+   * Use for a fixed persona (e.g. medical intake, sales, interview coach).
+   */
   shortFillerSystemPrompt?: string;
+  /**
+   * Override the default long-filler system prompt (domain-neutral paraphrase).
+   */
   longFillerSystemPrompt?: string;
   languageHint?: string;
   /** Max user+assistant turns kept for filler context (default `10`). */
@@ -190,7 +199,11 @@ export interface SpeechToSpeechUseOptions {
 export interface SpeechToSpeechHandlers {
   onLog?: SpeechLogHandler;
   onInterimTranscript?: (transcript: string) => void;
-  /** Fires as soon as the final transcript is available (independent of filler generation). */
+  /**
+   * Web Speech final text is ready. Fires synchronously from `stt.stop()` — not after
+   * filler playback finishes. Queued fillers begin playing when this callback returns.
+   * Enqueue agent TTS via `speakSentences` (same shared queue).
+   */
   onFinalTranscript?: (transcript: string) => void;
   onFillerGenerated?: (type: "short" | "long", text: string) => void;
   onSpeakingChange?: (speaking: boolean) => void;
@@ -201,6 +214,8 @@ export interface SpeechToSpeechHandlers {
    * with the interrupting utterance.
    */
   onBargeIn?: () => void;
+  /** Web Speech hold changed. Speech over playback lifts the hold. */
+  onMicrophonePauseChange?: (paused: boolean) => void;
   /**
    * Prefer consumer-owned chat history for filler LLM context.
    * When omitted, the SDK keeps the last `maxHistoryTurns` turns internally.
@@ -212,6 +227,13 @@ export interface SpeechToSpeechControls {
   /** Start mic VAD; Web Speech starts on validated voice activity (not manual STT). */
   startConversation: () => Promise<void>;
   stopConversation: () => void;
+  /**
+   * Stop Web Speech without ending the conversation. VAD keeps listening.
+   * Returns false when there is nothing to pause.
+   */
+  pauseMicrophone: () => boolean;
+  /** Start Web Speech again after {@link pauseMicrophone}. */
+  resumeMicrophone: () => Promise<boolean>;
   clearTranscription: () => void;
   /** Replace SDK-managed history (ignored when `getConversationHistory` is provided). */
   setConversationHistory: (turns: SpeechConversationTurn[]) => void;
@@ -241,6 +263,8 @@ export interface SharedAudioPlayer {
   resume: () => void;
   clearQueue: () => void;
   stopAndClear: () => void;
+  /** Drop the first N clips; used after confirmed smart barge-in (keep fillers). */
+  discardQueuedBefore: (count: number) => void;
   waitUntilIdle: () => Promise<void>;
   setVolume: (volume: number) => void;
   setStatusCallback: (cb: (status: string) => void) => void;

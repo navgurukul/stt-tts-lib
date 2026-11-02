@@ -18,8 +18,8 @@ const defaultSttInit: SpeechToTextInitConfig = {
 };
 
 /**
- * Store STT configuration. Prefer `useSpeechToText().initialize()` or call before STS.
- * Lightweight — no microphone access until listening starts.
+ * Store STT configuration. Call before `useSpeechToText` (or before starting STS).
+ * Lightweight — no microphone access until `startTranscript()`.
  */
 export function initializeSpeechToText(
   config: SpeechToTextInitConfig = {},
@@ -59,8 +59,7 @@ function buildSttInstance(handlers: SpeechToTextHandlers): STTLogic {
 }
 
 /**
- * Wire callbacks and receive imperative STT controls.
- * Re-calling updates handlers on a fresh instance if already active.
+ * Imperative STT controls (used by React hook and vanilla apps).
  */
 export function createSpeechToTextControls(
   handlers: SpeechToTextHandlers = {},
@@ -82,6 +81,8 @@ export function createSpeechToTextControls(
       stt.stop();
       return stt.getFullTranscript();
     },
+    pauseMicrophone: () => stt.pauseMicrophone(),
+    resumeMicrophone: () => stt.resumeMicrophone(),
     clearTranscription: () => stt.clearTranscript(),
     destroyTranscription: () => {
       stt.destroy();
@@ -90,4 +91,13 @@ export function createSpeechToTextControls(
     getTranscript: () => stt.getFullTranscript(),
     isListening: () => stt.isListeningActive(),
   };
+}
+
+/**
+ * @deprecated Prefer `createSpeechToTextControls` or the React hook from `speech-to-speech`.
+ */
+export function useSpeechToText(
+  handlers: SpeechToTextHandlers = {},
+): SpeechToTextControls {
+  return createSpeechToTextControls(handlers);
 }

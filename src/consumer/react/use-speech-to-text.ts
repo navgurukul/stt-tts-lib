@@ -74,6 +74,14 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
     setWords([]);
   }, [wireControls]);
 
+  const pauseMicrophone = useCallback(() => {
+    (controlsRef.current ?? wireControls()).pauseMicrophone();
+  }, [wireControls]);
+
+  const resumeMicrophone = useCallback(() => {
+    (controlsRef.current ?? wireControls()).resumeMicrophone();
+  }, [wireControls]);
+
   const destroyTranscription = useCallback(() => {
     controlsRef.current?.destroyTranscription();
     controlsRef.current = null;
@@ -96,6 +104,8 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
     words,
     startTranscript,
     stopTranscript,
+    pauseMicrophone,
+    resumeMicrophone,
     clearTranscription,
     destroyTranscription,
   };
