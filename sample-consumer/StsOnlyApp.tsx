@@ -4,6 +4,7 @@ import { LogProvider, useLog } from "./context/LogContext";
 import { StsPanel, runInterviewStart } from "./components/StsPanel";
 import { LogPanel } from "./components/LogPanel";
 import { runStsAgentTurn, type ChatTurn } from "./lib/stsAgentTurn";
+import { normalizeNvidiaApiEndpoint } from "./lib/stsAgentTurn";
 import {
   probeLlmProxy,
   toSpeechToSpeechInitConfig,
@@ -33,8 +34,9 @@ function StsOnlyDemo() {
   const ttsReadyRef = useRef<() => boolean>(() => false);
   const agentAbortRef = useRef<AbortController | null>(null);
   const interviewGenRef = useRef(0);
-
+  const [activeSttMode, setActiveSttMode] = useState<"vad" | "manual">("vad");
   const [finalTranscript, setFinalTranscript] = useState("");
+  const [manualAwaitingResume, setManualAwaitingResume] = useState(false);
   const [aiResponse, setAiResponse] = useState("");
   const [statusLine, setStatusLine] = useState("Not initialized");
   const [queueSize, setQueueSize] = useState(0);
@@ -105,14 +107,21 @@ function StsOnlyDemo() {
       setStatusLine("Initializing...");
       log("🚀 initialize() on useSpeechToSpeech…", "info");
       llmRef.current = {
-        apiEndpoint: form.apiEndpoint.trim(),
+        apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
         apiKey: form.apiKey,
         model: form.model.trim(),
       };
       try {
+        const mode = form.sttMode ?? "vad";
+        setActiveSttMode(mode);
         await sts.initialize(toSpeechToSpeechInitConfig(form));
-        setStatusLine("Ready! Click Start to begin.");
-        log("✅ ready — STT/VAD/TTS/queue inside one hook", "success");
+        setManualAwaitingResume(false);
+        setStatusLine(
+          mode === "manual"
+            ? "Ready (manual mode)! Start, speak, then Pause transcription."
+            : "Ready! Click Start to begin.",
+        );
+        log(`✅ ready — mode=${mode}; STT/TTS/queue in hook`, "success");
 
         const health = await probeLlmProxy(llmRef.current.apiEndpoint);
         if (health.ok) {
@@ -123,7 +132,10 @@ function StsOnlyDemo() {
             health.nvidiaKeyConfigured ? "success" : "warning",
           );
         } else {
-          log("⚠ Start server/ and use /llm/v1/chat/completions", "warning");
+          log(
+            "⚠ LLM probe failed — set NVIDIA URL, key, and model in the form",
+            "warning",
+          );
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -143,13 +155,14 @@ function StsOnlyDemo() {
       setFinalTranscript("");
       setAiResponse("");
       chatHistoryRef.current = [];
+      setManualAwaitingResume(false);
       const generation = ++interviewGenRef.current;
+      const manualMode = activeSttMode === "manual";
       try {
         await runInterviewStart({
           aiStartsIntro,
+          manualMode,
           startConversation: sts.startConversation,
-          pauseMicrophone: sts.pauseMicrophone,
-          resumeMicrophone: sts.resumeMicrophone,
           speakSentences: (text) => sts.speakSentences(text),
           waitUntilIdle: () => sts.player.waitUntilIdle(),
           onIntroDisplayed: setAiResponse,
@@ -163,24 +176,65 @@ function StsOnlyDemo() {
         const message = error instanceof Error ? error.message : String(error);
         log(`✗ startConversation: ${message}`, "error");
       }
+      if (manualMode && generation === interviewGenRef.current) {
+        log(
+          "Manual mode — Pause transcription when done speaking; Resume for next turn",
+          "info",
+        );
+      }
     },
     [
       log,
-      sts.pauseMicrophone,
       sts.player,
       sts.ready,
-      sts.resumeMicrophone,
       sts.speakSentences,
       sts.startConversation,
+      activeSttMode,
     ],
   );
 
   const stop = useCallback(() => {
     interviewGenRef.current += 1;
     sts.stopConversation();
+    setManualAwaitingResume(false);
     setStatusLine("Stopped");
     log("⏹️ stopConversation()", "info");
   }, [log, sts.stopConversation]);
+
+  const pauseTranscription = useCallback(() => {
+    const ok = sts.pauseTranscription();
+    if (ok) {
+      setManualAwaitingResume(true);
+      log("⏸️ pauseTranscription() — final + fillers + agent turn", "info");
+    } else {
+      log("pauseTranscription() — nothing to finalize", "warning");
+    }
+  }, [log, sts.pauseTranscription]);
+
+  const resumeTranscription = useCallback(() => {
+    const ok = sts.resumeTranscription();
+    if (ok) {
+      setManualAwaitingResume(false);
+      log("▶️ resumeTranscription() — listening for next utterance", "info");
+    } else {
+      log("resumeTranscription() — could not resume", "warning");
+    }
+  }, [log, sts.resumeTranscription]);
+
+  const startTranscription = useCallback(async () => {
+    const ok = await sts.startTranscription();
+    if (ok) {
+      setManualAwaitingResume(false);
+      log(
+        activeSttMode === "manual"
+          ? "▶️ startTranscription() — Web Speech listening"
+          : "▶️ startTranscription() — VAD mic active",
+        "info",
+      );
+    } else {
+      log("startTranscription() — already active or conversation not open", "warning");
+    }
+  }, [activeSttMode, log, sts.startTranscription]);
 
   return (
     <div className="container">
@@ -196,8 +250,12 @@ function StsOnlyDemo() {
 
       <div className="card sts-only-meta">
         <p className="hint" style={{ margin: 0 }}>
-          Hook state: ready={String(sts.ready)} · conversation=
-          {String(sts.conversationActive)} · agentState={sts.agentState} ·
+          Hook state: sttMode={activeSttMode} · ready=
+          {String(sts.ready)} · conversation=
+          {String(sts.conversationActive)} · transcriptionActive=
+          {String(sts.transcriptionActive)} · manualAwaitingResume=
+          {String(manualAwaitingResume)} · micPaused={String(sts.micPaused)} ·
+          agentState={sts.agentState} ·
           isPlaying={String(sts.isPlaying)} · queue={queueSize} · ttsReady=
           {String(sts.isTtsReady())}
         </p>
@@ -218,6 +276,12 @@ function StsOnlyDemo() {
         micPaused={sts.micPaused}
         onPauseMic={sts.pauseMicrophone}
         onResumeMic={() => void sts.resumeMicrophone()}
+        activeSttMode={activeSttMode}
+        manualAwaitingResume={manualAwaitingResume}
+        transcriptionActive={sts.transcriptionActive}
+        onStartTranscription={startTranscription}
+        onPauseTranscription={pauseTranscription}
+        onResumeTranscription={resumeTranscription}
       />
 
       <LogPanel />

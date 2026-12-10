@@ -16,7 +16,7 @@ export interface SpeechToTextInitConfig {
    * `useSpeechToText` only (not speech-to-speech).
    *
    * When `true` (default), Web Speech keeps listening across silent browser restarts;
-   * call `stopTranscript()` to emit `onFinalTranscript` once.
+   * call `stopTranscription()` to emit `onFinalTranscript` once.
    *
    * When `false`, silence for `silenceThresholdMs` emits the final transcript and stops listening.
    */
@@ -25,18 +25,35 @@ export interface SpeechToTextInitConfig {
   silenceThresholdMs?: number;
   /** BCP-47 language tag for Web Speech (default: `en-US`). */
   language?: string;
+  /**
+   * When `true`, a new {@link SpeechToTextControls.startTranscription} keeps
+   * text from prior stops on the same STT instance; only the in-flight session
+   * buffers reset. When `false` (default), each start clears all transcript state.
+   */
   preserveTranscriptOnStart?: boolean;
 }
 
-/** Mic neural VAD tuning for speech-to-speech (always enabled in STS). */
+/** Mic neural VAD tuning for speech-to-speech (`mode: "vad"` only). */
 export type SpeechToSpeechVadConfig = VADControllerOptions;
 
 /**
- * STS STT settings. Final transcripts are emitted on VAD speech end (not Web Speech silence).
- * Web Speech always runs with `continueOnSilence: true` internally. Use `useSpeechToText` to
- * control `continueOnSilence` / `silenceThresholdMs` for standalone STT.
+ * - `vad` (default): neural VAD gates Web Speech; final on VAD speech end.
+ * - `manual`: call {@link SpeechToSpeechControls.startTranscription} to listen;
+ *   {@link SpeechToSpeechControls.pauseTranscription} ends the utterance.
+ */
+export type SpeechToSpeechSttMode = "vad" | "manual";
+
+/**
+ * STS STT settings.
+ *
+ * `vad` mode: final transcripts on VAD speech end (not Web Speech silence).
+ * `manual` mode: final on {@link SpeechToSpeechControls.pauseTranscription}.
+ *
+ * Web Speech always runs with `continueOnSilence: true` internally.
  */
 export interface SpeechToSpeechSttConfig {
+  /** @default "vad" */
+  mode?: SpeechToSpeechSttMode;
   language?: string;
   preserveTranscriptOnStart?: boolean;
   vad?: SpeechToSpeechVadConfig;
@@ -53,8 +70,8 @@ export interface SpeechToTextHandlers {
 }
 
 export interface SpeechToTextControls {
-  startTranscript: () => void;
-  stopTranscript: () => string;
+  startTranscription: () => void;
+  stopTranscription: () => string;
   pauseMicrophone: () => void;
   resumeMicrophone: () => void;
   clearTranscription: () => void;
@@ -154,12 +171,13 @@ export interface SpeechToSpeechHeuristics {
   /** LLM timeout for filler requests (default `15000`). */
   fillerRequestTimeoutMs?: number;
   /**
-   * Override the default short-filler system prompt (domain-neutral listening cues).
-   * Use for a fixed persona (e.g. medical intake, sales, interview coach).
+   * Replace the default short-filler **system** prompt.
+   * Defaults: import `DEFAULT_SHORT_FILLER_SYSTEM_PROMPT` from `speech-to-speech`.
    */
   shortFillerSystemPrompt?: string;
   /**
-   * Override the default long-filler system prompt (domain-neutral paraphrase).
+   * Replace the default long-filler **system** prompt.
+   * Defaults: import `DEFAULT_LONG_FILLER_SYSTEM_PROMPT` from `speech-to-speech`.
    */
   longFillerSystemPrompt?: string;
   languageHint?: string;
@@ -224,12 +242,33 @@ export interface SpeechToSpeechHandlers {
 }
 
 export interface SpeechToSpeechControls {
-  /** Start mic VAD; Web Speech starts on validated voice activity (not manual STT). */
+  /**
+   * Opens the session only (agent TTS, history, agent state). Does not start the mic,
+   * VAD, or Web Speech in either mode — call {@link startTranscription} for that.
+   */
   startConversation: () => Promise<void>;
+  /** Stop the session, clear playback queue, and cancel in-flight STT (no final). */
   stopConversation: () => void;
   /**
-   * Stop Web Speech without ending the conversation. VAD keeps listening.
-   * Returns false when there is nothing to pause.
+   * After {@link startConversation}: `manual` starts Web Speech + fillers;
+   * `vad` starts neural VAD (Web Speech opens on validated speech).
+   */
+  startTranscription: () => Promise<boolean>;
+  /**
+   * `manual` only — end the current utterance and emit {@link SpeechToSpeechHandlers.onFinalTranscript}.
+   * Queued filler audio plays after the callback (same as VAD final).
+   */
+  pauseTranscription: () => boolean;
+  /**
+   * `manual` only — start the next utterance after {@link pauseTranscription}.
+   * Alias: same role as STT {@link SpeechToTextControls.stopTranscription} for a turn boundary.
+   */
+  resumeTranscription: () => boolean;
+  /** `manual` only — same as {@link pauseTranscription} (STT-style naming). */
+  stopTranscription: () => boolean;
+  /**
+   * Stop Web Speech without emitting a final transcript. Transcript is kept.
+   * `vad`: VAD keeps listening. `manual`: call {@link resumeMicrophone} to continue.
    */
   pauseMicrophone: () => boolean;
   /** Start Web Speech again after {@link pauseMicrophone}. */
@@ -248,6 +287,11 @@ export interface SpeechToSpeechControls {
   resumeSpeaking: () => void;
   /** Stop playback and drop queue. */
   clearSpeaking: () => void;
+  /**
+   * `manual`: open utterance (Web Speech active, not mic-held).
+   * `vad`: Web Speech listening after VAD opened the mic.
+   */
+  isTranscriptionActive: () => boolean;
   destroy: () => void;
 }
 

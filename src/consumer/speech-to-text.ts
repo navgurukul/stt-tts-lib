@@ -19,7 +19,7 @@ const defaultSttInit: SpeechToTextInitConfig = {
 
 /**
  * Store STT configuration. Call before `useSpeechToText` (or before starting STS).
- * Lightweight — no microphone access until `startTranscript()`.
+ * Lightweight — no microphone access until `startTranscription()`.
  */
 export function initializeSpeechToText(
   config: SpeechToTextInitConfig = {},
@@ -76,8 +76,8 @@ export function createSpeechToTextControls(
   const stt = speechRuntime.stt;
 
   return {
-    startTranscript: () => stt.start(),
-    stopTranscript: () => {
+    startTranscription: () => stt.start(),
+    stopTranscription: () => {
       stt.stop();
       return stt.getFullTranscript();
     },

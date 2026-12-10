@@ -5,41 +5,17 @@
  * Audio is synthesized immediately but only plays when user stops speaking.
  */
 
+import {
+  buildFillerLlmUserMessage,
+  DEFAULT_LONG_FILLER_SYSTEM_PROMPT,
+  DEFAULT_SHORT_FILLER_SYSTEM_PROMPT,
+  partialTranscriptHasSpeech,
+} from "../consumer/filler-llm.js";
 import { sharedAudioPlayer } from "./audio-player";
 import { internalSpeechState } from "../internal/speech-state";
 import { TTSLogic } from "./piper-synthesizer";
 
-// Default system prompt for short filler — brief listening cues (any voice UI)
-const SHORT_FILLER_SYSTEM_PROMPT = `
-You are the assistant side of a live voice conversation (support, coaching, companion, interview, or any dialog).
-The user is still speaking. Generate a very brief line that shows you are following along (4-8 words).
-
-Examples: "Okay, got it", "Right, I'm with you", "That makes sense so far", "I hear you", "Sure, keep going"
-
-Guidelines:
-- Sound natural and varied; never start the full answer to their question
-- Optionally echo a specific word or idea from their partial speech when clear
-- Match the user's language
-- No questions unless a tiny check-in fits (prefer statements)
-- If the partial transcript is unclear, use a neutral cue like "Okay, I'm listening"
-
-Output only the filler line. No quotes, labels, or explanations.
-`;
-
-// Default system prompt for long filler — reflective paraphrase (any voice UI)
-const LONG_FILLER_SYSTEM_PROMPT = `
-You are the assistant side of a live voice conversation (any domain).
-The user has been speaking for a while but has not finished. Briefly paraphrase what you understand so far (15-25 words).
-
-Guidelines:
-- Mirror key details from their partial message; show comprehension, do not solve or conclude yet
-- Declarative tone (not a new question unless essential)
-- Examples: "So you're saying that…", "In other words you're focusing on…", "Got it — the main point so far is…"
-- Match the user's language
-- Do not invent facts they did not say
-
-Output only the paraphrase. No quotes, labels, or explanations.
-`;
+const FILLER_RETRY_MS = 500;
 
 export interface FillerConfig {
   /** Enable short filler (default: false) */
@@ -116,8 +92,8 @@ const DEFAULT_CONFIG = {
   shortFillerFallback: "Okay, I understand.",
   longFillerFallback: "Right, that makes sense.",
   llmModel: "deepseek-chat",
-  shortFillerPrompt: SHORT_FILLER_SYSTEM_PROMPT,
-  longFillerPrompt: LONG_FILLER_SYSTEM_PROMPT,
+  shortFillerPrompt: DEFAULT_SHORT_FILLER_SYSTEM_PROMPT,
+  longFillerPrompt: DEFAULT_LONG_FILLER_SYSTEM_PROMPT,
   llmTimeoutMs: 15000,
   languageHint: "English",
   utteranceTimerMode: "speechState" as "speechState" | "explicit",
@@ -221,7 +197,36 @@ export class FillerManager {
    * Update partial transcript (call this on each STT partial result)
    */
   updatePartialTranscript(text: string): void {
+    const hadSpeech = partialTranscriptHasSpeech(this.currentPartialTranscript);
     this.currentPartialTranscript = text;
+    if (this.utteranceCancelled || !this.speechStartedAt) return;
+
+    const hasSpeech = partialTranscriptHasSpeech(text);
+    if (!hasSpeech) return;
+
+    const elapsed = Date.now() - this.speechStartedAt;
+    const shortDelay = this.config.shortFillerDelayMs ?? 5000;
+    const longDelay = this.config.longFillerDelayMs ?? 10000;
+
+    if (
+      !hadSpeech &&
+      this.config.enableShortFiller &&
+      !this.shortFillerGenerated &&
+      !this.shortFillerTimer &&
+      elapsed >= shortDelay
+    ) {
+      void this.generateFiller("short");
+    }
+
+    if (
+      !hadSpeech &&
+      this.config.enableLongFiller &&
+      !this.longFillerGenerated &&
+      !this.longFillerTimer &&
+      elapsed >= longDelay
+    ) {
+      void this.generateFiller("long");
+    }
   }
 
   private setupSpeechStateListener(): void {
@@ -328,13 +333,56 @@ export class FillerManager {
     }
   }
 
+  private fillerRetryDeadline(type: "short" | "long"): number {
+    const longDelay = this.config.longFillerDelayMs ?? 10000;
+    if (type === "short") {
+      return this.speechStartedAt + longDelay;
+    }
+    return this.speechStartedAt + longDelay + 15_000;
+  }
+
+  private scheduleFillerRetry(type: "short" | "long"): void {
+    if (this.utteranceCancelled || !this.speechStartedAt) return;
+    if (type === "short" && this.shortFillerGenerated) return;
+    if (type === "long" && this.longFillerGenerated) return;
+    if (Date.now() >= this.fillerRetryDeadline(type)) {
+      console.log(
+        `[FillerManager] Skipping ${type} filler — no user speech before deadline`,
+      );
+      if (type === "short") this.shortFillerGenerated = true;
+      else this.longFillerGenerated = true;
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      void this.generateFiller(type);
+    }, FILLER_RETRY_MS);
+    if (type === "short") this.shortFillerTimer = timer;
+    else this.longFillerTimer = timer;
+  }
+
   private async generateFiller(type: "short" | "long"): Promise<void> {
     if (this.utteranceCancelled) return;
-    // Prevent duplicate generation
     if (type === "short" && this.shortFillerGenerated) return;
     if (type === "long" && this.longFillerGenerated) return;
 
-    // Mark as generated immediately to prevent race conditions
+    if (type === "short" && this.shortFillerTimer) {
+      clearTimeout(this.shortFillerTimer);
+      this.shortFillerTimer = null;
+    }
+    if (type === "long" && this.longFillerTimer) {
+      clearTimeout(this.longFillerTimer);
+      this.longFillerTimer = null;
+    }
+
+    if (!partialTranscriptHasSpeech(this.currentPartialTranscript)) {
+      console.log(
+        `[FillerManager] Deferring ${type} filler — no words in partial transcript yet`,
+      );
+      this.scheduleFillerRetry(type);
+      return;
+    }
+
     if (type === "short") {
       this.shortFillerGenerated = true;
     } else {
@@ -362,6 +410,13 @@ export class FillerManager {
         );
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
+        if (reason === "filler-no-speech") {
+          if (type === "short") this.shortFillerGenerated = false;
+          else this.longFillerGenerated = false;
+          this.inFlight--;
+          this.scheduleFillerRetry(type);
+          return;
+        }
         if (
           reason === "filler-utterance-stale" ||
           this.utteranceCancelled ||
@@ -455,20 +510,17 @@ export class FillerManager {
         ? this.config.shortFillerPrompt
         : this.config.longFillerPrompt;
 
-    const userMessage = [
-      `Language: ${this.config.languageHint}`,
-      "",
-      "Current user speech (partial):",
-      `"${this.currentPartialTranscript || "(no transcript yet)"}"`,
-      "",
-      this.shortFiller
-        ? `Previous short filler already generated: "${this.shortFiller}"`
-        : "",
-      "",
-      "Output only your natural brief reaction.",
-    ]
-      .filter(Boolean)
-      .join("\n");
+    const partial = this.currentPartialTranscript.trim();
+    if (!partialTranscriptHasSpeech(partial)) {
+      throw new Error("filler-no-speech");
+    }
+
+    const userMessage = buildFillerLlmUserMessage({
+      purpose,
+      languageHint: this.config.languageHint ?? "English",
+      partialTranscript: partial,
+      previousShortFiller: type === "short" ? this.shortFiller : undefined,
+    });
 
     const historyMessages = this.getHistoryMessages();
     const messages = [
@@ -487,7 +539,7 @@ export class FillerManager {
             purpose,
             model: this.config.llmModel,
             messages,
-            partialTranscript: this.currentPartialTranscript,
+            partialTranscript: partial,
             languageHint: this.config.languageHint,
           },
           { signal: controller.signal },

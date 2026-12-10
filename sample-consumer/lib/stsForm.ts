@@ -1,4 +1,5 @@
 import type { SpeechToSpeechInitConfig } from "speech-to-speech";
+import { normalizeNvidiaApiEndpoint } from "./stsAgentTurn";
 import { wasmConfigFromForm, type WasmFormConfig } from "./wasmPaths";
 
 export type StsHeuristicsForm = {
@@ -15,6 +16,8 @@ export type StsInitForm = {
   apiEndpoint: string;
   apiKey: string;
   model: string;
+  /** STS `stt.mode` — default vad in the form mapper when omitted. */
+  sttMode?: "vad" | "manual";
   heuristics: StsHeuristicsForm;
   wasm: WasmFormConfig;
 };
@@ -22,15 +25,17 @@ export type StsInitForm = {
 export function toSpeechToSpeechInitConfig(
   form: StsInitForm,
 ): SpeechToSpeechInitConfig {
+  const apiEndpoint = normalizeNvidiaApiEndpoint(form.apiEndpoint);
   return {
     stt: {
+      mode: form.sttMode ?? "vad",
       preserveTranscriptOnStart: false,
       vad: {
         minSpeechMs: 200,
         minSilenceMs: 1500,
       },
       heuristics: {
-        apiEndpoint: form.apiEndpoint.trim(),
+        apiEndpoint,
         apiKey: form.apiKey,
         model: form.model.trim(),
         shortFillerWords: form.heuristics.shortFillerWords,
@@ -56,9 +61,13 @@ export async function probeLlmProxy(apiEndpoint: string): Promise<{
   nvidiaKeyConfigured?: boolean;
   status?: number;
 }> {
-  const probe = apiEndpoint.startsWith("/llm/")
+  const endpoint = normalizeNvidiaApiEndpoint(apiEndpoint);
+  if (endpoint.startsWith("/nvidia")) {
+    return { ok: true, nvidiaKeyConfigured: true };
+  }
+  const probe = endpoint.startsWith("/llm/")
     ? "/llm/health"
-    : apiEndpoint.replace(/\/v1\/chat\/completions\/?$/, "/health");
+    : endpoint.replace(/\/v1\/chat\/completions\/?$/, "/health");
   try {
     const healthRes = await fetch(probe);
     if (!healthRes.ok) {

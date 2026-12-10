@@ -18,6 +18,93 @@ export type {
   FillerLlmRequest,
 };
 
+/** Default system prompt — override via `shortFillerSystemPrompt` on heuristics. */
+export const DEFAULT_SHORT_FILLER_SYSTEM_PROMPT = `You are the assistant side of a live voice conversation (support, coaching, companion, interview, or any dialog).
+The user is still speaking. Generate a very brief line that shows you are following along (4-8 words).
+
+Examples: "Okay, got it", "Right, I'm with you", "That makes sense so far", "I hear you", "Sure, keep going"
+
+Guidelines:
+- Only respond when the partial transcript contains actual user words
+- Sound natural and varied; never start the full answer to their question
+- Optionally echo a specific word or idea from their partial speech when clear
+- Match the user's language
+- No questions unless a tiny check-in fits (prefer statements)
+
+Output only the filler line. No quotes, labels, or explanations.`;
+
+/** Default system prompt — override via `longFillerSystemPrompt` on heuristics. */
+export const DEFAULT_LONG_FILLER_SYSTEM_PROMPT = `You are the assistant side of a live voice conversation (any domain).
+The user has been speaking for a while but has not finished. Briefly paraphrase what you understand so far (15-25 words).
+
+Guidelines:
+- Only respond when the partial transcript contains actual user words
+- Mirror key details from their partial message; show comprehension, do not solve or conclude yet
+- Declarative tone (not a new question unless essential)
+- Examples: "So you're saying that…", "In other words you're focusing on…", "Got it — the main point so far is…"
+- Match the user's language
+- Do not invent facts they did not say
+
+Output only the paraphrase. No quotes, labels, or explanations.`;
+
+const NO_TRANSCRIPT_PLACEHOLDER = "(no transcript yet)";
+
+/** True when partial STT text has at least one spoken word (not silence / placeholder). */
+export function partialTranscriptHasSpeech(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed.toLowerCase() === NO_TRANSCRIPT_PLACEHOLDER) return false;
+
+  const words = trimmed
+    .split(/\s+/)
+    .map((word) => word.replace(/[^\p{L}\p{N}']/gu, ""))
+    .filter((word) => word.length > 0);
+
+  return words.length > 0;
+}
+
+export type FillerUserPromptParams = {
+  purpose: FillerLlmPurpose;
+  languageHint: string;
+  partialTranscript: string;
+  previousShortFiller?: string | null;
+};
+
+/**
+ * Builds the user message for filler chat completions.
+ * Pass a custom string from heuristics only when using {@link CompleteFillerFn} yourself;
+ * the SDK uses this shape by default.
+ */
+export function buildFillerLlmUserMessage(
+  params: FillerUserPromptParams,
+): string {
+  const partial = params.partialTranscript.trim();
+  if (params.purpose === "filler-long") {
+    return [
+      `Language: ${params.languageHint}`,
+      "",
+      "Current user speech (partial):",
+      `"${partial}"`,
+      "",
+      "Output only your natural brief paraphrase of what they said so far.",
+    ].join("\n");
+  }
+
+  return [
+    `Language: ${params.languageHint}`,
+    "",
+    "Current user speech (partial):",
+    `"${partial}"`,
+    params.previousShortFiller
+      ? `Previous short filler already generated: "${params.previousShortFiller}"`
+      : "",
+    "",
+    "Output only your natural brief reaction.",
+  ]
+    .filter((line) => line !== "")
+    .join("\n");
+}
+
 function heuristicsEndpoint(heuristics?: SpeechToSpeechHeuristics): string {
   return (heuristics?.apiEndpoint || heuristics?.llmEndpoint || "").trim();
 }
@@ -85,6 +172,9 @@ export function createFillerCompletionFromServer(
   },
 ): CompleteFillerFn {
   return async (request, context) => {
+    if (!partialTranscriptHasSpeech(request.partialTranscript)) {
+      throw new Error("filler-no-speech");
+    }
     const text = await postFillerChatCompletion(
       apiEndpoint,
       apiKey,
@@ -119,6 +209,9 @@ export function createFillerCompletionFromUrl(
     ...restInit
   } = init ?? {};
   return async (request, context) => {
+    if (!partialTranscriptHasSpeech(request.partialTranscript)) {
+      throw new Error("filler-no-speech");
+    }
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       ...((extraHeaders as Record<string, string>) ?? {}),

@@ -24,6 +24,10 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
     (init?: SpeechToTextInitConfig) => {
       if (init) {
         initializeSpeechToText(init);
+        if (controlsRef.current) {
+          controlsRef.current.destroyTranscription();
+          controlsRef.current = null;
+        }
       } else if (!controlsRef.current) {
         initializeSpeechToText({});
       }
@@ -47,22 +51,24 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
         },
       };
 
-      controlsRef.current = createSpeechToTextControls(wired);
+      if (!controlsRef.current) {
+        controlsRef.current = createSpeechToTextControls(wired);
+      }
       return controlsRef.current;
     },
     [handlersRef],
   );
 
-  const startTranscript = useCallback(
+  const startTranscription = useCallback(
     (init?: SpeechToTextInitConfig) => {
-      wireControls(init).startTranscript();
+      wireControls(init).startTranscription();
       setListening(true);
     },
     [wireControls],
   );
 
-  const stopTranscript = useCallback(() => {
-    const text = (controlsRef.current ?? wireControls()).stopTranscript();
+  const stopTranscription = useCallback(() => {
+    const text = (controlsRef.current ?? wireControls()).stopTranscription();
     setListening(false);
     setTranscript(text);
     return text;
@@ -102,8 +108,8 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
     listening,
     transcript,
     words,
-    startTranscript,
-    stopTranscript,
+    startTranscription,
+    stopTranscription,
     pauseMicrophone,
     resumeMicrophone,
     clearTranscription,

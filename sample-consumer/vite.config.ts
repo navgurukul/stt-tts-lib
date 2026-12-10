@@ -6,6 +6,14 @@ import { speechAssetsPlugin } from "speech-to-speech/vite";
 
 const sampleRoot = path.dirname(fileURLToPath(import.meta.url));
 
+/** Same-origin path → NVIDIA Integrate (avoids browser CORS under COEP). */
+const nvidiaIntegrateProxy = {
+  target: "https://integrate.api.nvidia.com",
+  changeOrigin: true,
+  secure: true,
+  rewrite: (p: string) => p.replace(/^\/nvidia/, ""),
+};
+
 /**
  * Piper TTS + neural VAD (STS) need /ort/ and /vad/ at dev, preview, and build time.
  */
@@ -29,6 +37,7 @@ export default defineConfig({
     },
     /** Same-origin LLM calls (COEP pages block or fail cross-origin fetch to :8787). */
     proxy: {
+      "/nvidia": nvidiaIntegrateProxy,
       "/llm": {
         target: "http://127.0.0.1:8787",
         changeOrigin: true,
@@ -44,6 +53,7 @@ export default defineConfig({
       "Cross-Origin-Embedder-Policy": "require-corp",
     },
     proxy: {
+      "/nvidia": nvidiaIntegrateProxy,
       "/llm": {
         target: "http://127.0.0.1:8787",
         changeOrigin: true,

@@ -1,6 +1,40 @@
 import type { LogLevel } from "../context/LogContext";
 
+export const NVIDIA_CHAT_COMPLETIONS_URL = "/nvidia/v1/chat/completions";
+
+export const DEFAULT_NVIDIA_CHAT_MODEL = "nvidia/nemotron-3.5-bolt-e4b";
+
+/** Map direct Integrate URL to Vite same-origin proxy (required for COEP + CORS). */
+export function normalizeNvidiaApiEndpoint(apiEndpoint: string): string {
+  const trimmed = apiEndpoint.trim();
+  if (!trimmed) return NVIDIA_CHAT_COMPLETIONS_URL;
+  if (/^https:\/\/integrate\.api\.nvidia\.com\b/i.test(trimmed)) {
+    return trimmed.replace(/^https:\/\/integrate\.api\.nvidia\.com/i, "/nvidia");
+  }
+  return trimmed;
+}
+
+export function defaultNvidiaApiKey(): string {
+  const key = import.meta.env.VITE_NVIDIA_API_KEY;
+  return typeof key === "string" ? key.trim() : "";
+}
+
 export type ChatTurn = { role: "user" | "assistant"; content: string };
+
+function speakableAssistantContent(content: string): string {
+  const stripped = content.replace(/[\s\S]*?<\/think>\s*/gi, "").trim();
+  return stripped || content.trim();
+}
+
+function messageTextFromChoice(choice?: {
+  message?: { content?: string | null; reasoning_content?: string | null };
+}): string {
+  const message = choice?.message;
+  if (!message) return "";
+  const fromContent = message.content?.trim();
+  if (fromContent) return speakableAssistantContent(fromContent);
+  return message.reasoning_content?.trim() ?? "";
+}
 
 export async function runStsAgentTurn(options: {
   userText: string;
@@ -34,13 +68,16 @@ export async function runStsAgentTurn(options: {
 
   chatHistory.push({ role: "user", content: userText });
 
+  const requestUrl = normalizeNvidiaApiEndpoint(apiEndpoint);
+
   try {
     log("🤔 Calling LLM (consumer)...", "info");
-    const response = await fetch(apiEndpoint, {
+    const response = await fetch(requestUrl, {
       method: "POST",
       signal,
       headers: {
         "Content-Type": "application/json",
+        Accept: "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
@@ -53,19 +90,37 @@ export async function runStsAgentTurn(options: {
           },
           ...chatHistory,
         ],
+        temperature: 1,
+        top_p: 0.95,
+        max_tokens: 1024,
+        seed: 42,
         stream: false,
+        parallel_tool_calls: true,
+        chat_template_kwargs: {
+          enable_thinking: true,
+        },
       }),
     });
 
     if (!response.ok) {
-      throw new Error(`LLM failed (${response.status})`);
+      let detail = "";
+      try {
+        detail = await response.text();
+      } catch {
+        /* ignore */
+      }
+      throw new Error(
+        `LLM failed (${response.status})${detail ? `: ${detail.slice(0, 200)}` : ""}`,
+      );
     }
 
     const data = (await response.json()) as {
-      choices?: { message?: { content?: string } }[];
+      choices?: {
+        message?: { content?: string | null; reasoning_content?: string | null };
+      }[];
     };
     const reply =
-      data.choices?.[0]?.message?.content?.trim() ||
+      messageTextFromChoice(data.choices?.[0]) ||
       "Sorry, I could not process that.";
 
     chatHistory.push({ role: "assistant", content: reply });
@@ -85,9 +140,9 @@ export async function runStsAgentTurn(options: {
       return;
     }
     const message = error instanceof Error ? error.message : String(error);
-    log(
-      `✗ Agent turn failed: ${message}. Is server/ running (8787) and apiEndpoint same-origin (/llm/v1/chat/completions)?`,
-      "error",
-    );
+    const hint = requestUrl.startsWith("/nvidia")
+      ? "Check NVIDIA API key and model; use /nvidia/v1/chat/completions (Vite proxy)."
+      : "Use /nvidia/v1/chat/completions or /llm/* (local server on 8787).";
+    log(`✗ Agent turn failed: ${message}. ${hint}`, "error");
   }
 }

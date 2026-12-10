@@ -10,7 +10,11 @@ import { TtsPanel } from "./components/TtsPanel";
 import { StsPanel, runInterviewStart } from "./components/StsPanel";
 import { InfoPanel } from "./components/InfoPanel";
 import { LogPanel } from "./components/LogPanel";
-import { runStsAgentTurn, type ChatTurn } from "./lib/stsAgentTurn";
+import {
+  normalizeNvidiaApiEndpoint,
+  runStsAgentTurn,
+  type ChatTurn,
+} from "./lib/stsAgentTurn";
 import {
   probeLlmProxy,
   toSpeechToSpeechInitConfig,
@@ -43,6 +47,8 @@ function DemoApp() {
   const [finalTranscript, setFinalTranscript] = useState("");
   const [aiResponse, setAiResponse] = useState("");
   const [stsStatus, setStsStatus] = useState("Not initialized");
+  const [activeSttMode, setActiveSttMode] = useState<"vad" | "manual">("vad");
+  const [manualAwaitingResume, setManualAwaitingResume] = useState(false);
 
   const stt = useSpeechToText({
     onLog: (msg, level) => log(`[STT] ${msg}`, level || "info"),
@@ -108,16 +114,28 @@ function DemoApp() {
       log("Loading VAD model (ORT + Silero)…", "info");
 
       llmRef.current = {
-        apiEndpoint: form.apiEndpoint.trim(),
+        apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
         apiKey: form.apiKey,
         model: form.model.trim(),
       };
 
       try {
         sts.destroy();
+        const mode = form.sttMode ?? "vad";
+        setActiveSttMode(mode);
         await sts.initialize(toSpeechToSpeechInitConfig(form));
-        setStsStatus("Ready! Click Start to begin.");
-        log("✅ Speech-to-Speech ready (VAD loaded)", "success");
+        setManualAwaitingResume(false);
+        setStsStatus(
+          mode === "manual"
+            ? "Ready (manual mode)! Start, speak, then Pause transcription."
+            : "Ready! Click Start to begin.",
+        );
+        log(
+          `✅ Speech-to-Speech ready (mode=${mode}${
+            mode === "vad" ? ", VAD loaded" : ""
+          })`,
+          "success",
+        );
 
         const health = await probeLlmProxy(llmRef.current.apiEndpoint);
         if (health.ok) {
@@ -156,13 +174,14 @@ function DemoApp() {
       setFinalTranscript("");
       setAiResponse("");
       chatHistoryRef.current = [];
+      setManualAwaitingResume(false);
       const generation = ++interviewGenRef.current;
+      const manualMode = activeSttMode === "manual";
       try {
         await runInterviewStart({
           aiStartsIntro,
+          manualMode,
           startConversation: sts.startConversation,
-          pauseMicrophone: sts.pauseMicrophone,
-          resumeMicrophone: sts.resumeMicrophone,
           speakSentences: (text) => sts.speakSentences(text),
           waitUntilIdle: () => sts.player.waitUntilIdle(),
           onIntroDisplayed: setAiResponse,
@@ -179,36 +198,71 @@ function DemoApp() {
     },
     [
       log,
-      sts.pauseMicrophone,
       sts.player,
       sts.ready,
-      sts.resumeMicrophone,
       sts.speakSentences,
       sts.startConversation,
+      activeSttMode,
     ],
   );
+
+  const pauseStsTranscription = useCallback(() => {
+    const ok = sts.pauseTranscription();
+    if (ok) {
+      setManualAwaitingResume(true);
+      log("⏸️ pauseTranscription() — final + fillers + agent turn", "info");
+    } else {
+      log("pauseTranscription() — nothing to finalize", "warning");
+    }
+  }, [log, sts.pauseTranscription]);
+
+  const resumeStsTranscription = useCallback(() => {
+    const ok = sts.resumeTranscription();
+    if (ok) {
+      setManualAwaitingResume(false);
+      log("▶️ resumeTranscription() — listening for next utterance", "info");
+    } else {
+      log("resumeTranscription() — could not resume", "warning");
+    }
+  }, [log, sts.resumeTranscription]);
+
+  const startStsTranscription = useCallback(async () => {
+    const ok = await sts.startTranscription();
+    if (ok) {
+      setManualAwaitingResume(false);
+      log(
+        activeSttMode === "manual"
+          ? "▶️ startTranscription() — Web Speech listening"
+          : "▶️ startTranscription() — VAD mic active",
+        "info",
+      );
+    } else {
+      log("startTranscription() — already active or conversation not open", "warning");
+    }
+  }, [activeSttMode, log, sts.startTranscription]);
 
   const stopSts = useCallback(() => {
     interviewGenRef.current += 1;
     sts.stopConversation();
+    setManualAwaitingResume(false);
     setStsStatus("Stopped");
     log("⏹️ Conversation stopped", "info");
   }, [log, sts.stopConversation]);
 
   const startStt = useCallback(() => {
     log("Starting Speech-to-Text...", "info");
-    stt.startTranscript({
+    stt.startTranscription({
       continueOnSilence: true,
       silenceThresholdMs: 5000,
       preserveTranscriptOnStart: false,
     });
     log("✓ Listening started", "success");
-  }, [log, stt.startTranscript]);
+  }, [log, stt.startTranscription]);
 
   const stopStt = useCallback(() => {
-    stt.stopTranscript();
+    stt.stopTranscription();
     log("✓ Listening stopped", "info");
-  }, [log, stt.stopTranscript]);
+  }, [log, stt.stopTranscription]);
 
   const prefetchTts = useCallback(
     async (wasm: WasmFormConfig) => {
@@ -343,6 +397,12 @@ function DemoApp() {
           micPaused={sts.micPaused}
           onPauseMic={sts.pauseMicrophone}
           onResumeMic={() => void sts.resumeMicrophone()}
+          activeSttMode={activeSttMode}
+          manualAwaitingResume={manualAwaitingResume}
+          transcriptionActive={sts.transcriptionActive}
+          onStartTranscription={startStsTranscription}
+          onPauseTranscription={pauseStsTranscription}
+          onResumeTranscription={resumeStsTranscription}
         />
       )}
       {tab === "stt" && (

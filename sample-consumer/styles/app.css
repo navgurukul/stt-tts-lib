@@ -167,6 +167,14 @@ a.link-light {
   color: rgba(255, 255, 255, 0.95);
   font-weight: 600;
 }
+.manual-transcription-panel {
+  border: 2px solid #667eea;
+  background: #f8f7ff;
+}
+.manual-transcription-panel .button-group {
+  margin-bottom: 0;
+}
+
 .sts-only-meta {
   padding: 1rem 1.25rem;
 }

@@ -29,6 +29,10 @@ export {
   createFillerCompletionFromServer,
   resolveFillerCompletion,
   assertFillerLlmConfigured,
+  partialTranscriptHasSpeech,
+  buildFillerLlmUserMessage,
+  DEFAULT_SHORT_FILLER_SYSTEM_PROMPT,
+  DEFAULT_LONG_FILLER_SYSTEM_PROMPT,
 } from "./consumer/filler-llm.js";
 
 export { getCompatibilityInfo } from "./stt/stt-logic.js";
@@ -41,6 +45,7 @@ export type {
   TextToSpeechInitConfig,
   SpeechToSpeechInitConfig,
   SpeechToSpeechSttConfig,
+  SpeechToSpeechSttMode,
   SpeechToSpeechVadConfig,
   SpeechToSpeechHandlers,
   SpeechToSpeechHeuristics,

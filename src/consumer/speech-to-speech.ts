@@ -40,7 +40,7 @@ function trimHistory(
 
 /**
  * Preload TTS and store STT + heuristics config for conversational mode.
- * STS always uses neural VAD; final transcripts are emitted on VAD speech end.
+ * `stt.mode: "vad"` prepares neural VAD; `"manual"` skips VAD.
  */
 export async function initializeSpeechToSpeech(
   config: SpeechToSpeechInitConfig,
@@ -48,7 +48,8 @@ export async function initializeSpeechToSpeech(
   speechRuntime.stsInit = config;
 
   const { stt, tts } = config;
-  const { heuristics, vad: vadOptions, ...sttBase } = stt;
+  const { heuristics, vad: vadOptions, mode, ...sttBase } = stt;
+  const sttMode = mode ?? "vad";
 
   assertFillerLlmConfigured(heuristics);
 
@@ -59,15 +60,18 @@ export async function initializeSpeechToSpeech(
   await initializeTextToSpeech(tts);
 
   speechRuntime.vad?.destroy();
-  speechRuntime.vad = new VADController(vadOptions);
-  await speechRuntime.vad.prepare();
+  speechRuntime.vad = null;
+  if (sttMode === "vad") {
+    speechRuntime.vad = new VADController(vadOptions);
+    await speechRuntime.vad.prepare();
+  }
 }
 
 /**
  * Conversational STS wiring (VAD → Web Speech → fillers → final → agent TTS).
  *
  * Filler flow (when heuristics enable short/long fillers):
- * 1. `startConversation` — VAD only; Web Speech opens on validated speech.
+ * 1. `startConversation` — session only; `startTranscription` starts VAD.
  * 2. VAD voice start — start/resume Web Speech; `beginUtteranceFillers()` (not during smart barge).
  * 3. While the user speaks — filler LLM + TTS enqueue audio; playback stays paused (`userSpeaking`).
  * 4. VAD voice end — stop Web Speech; UI `onSpeakingChange(false)`; queue still held until final text.
@@ -76,6 +80,13 @@ export async function initializeSpeechToSpeech(
  *
  * Barge-in (`bargeHold`, `bargeTranscriptBaseline`) is separate from fillers.
  * `holdPlaybackUntilFinal` blocks smart barge between VAD end and final delivery.
+ *
+ * Manual mode (`stt.mode: "manual"`):
+ * 1. {@link SpeechToSpeechControls.startConversation} — session only (play agent TTS first).
+ * 2. {@link SpeechToSpeechControls.startTranscription} — Web Speech + fillers.
+ * 3. {@link SpeechToSpeechControls.pauseTranscription} — finalize utterance → `onFinalTranscript`.
+ * 4. {@link SpeechToSpeechControls.resumeTranscription} — next utterance.
+ * 5. {@link SpeechToSpeechControls.stopConversation} — teardown.
  */
 export function createSpeechToSpeechControls(
   handlers: SpeechToSpeechHandlers = {},
@@ -91,6 +102,7 @@ export function createSpeechToSpeechControls(
   const player = options.player ?? useSharedAudioPlayer();
   const tts = createTextToSpeechControls({ player });
   const heuristics = stsConfig.stt.heuristics;
+  const manualMode = (stsConfig.stt.mode ?? "vad") === "manual";
   const bargeIn = stsConfig.bargeIn !== false;
   const smartBargeIn = bargeIn && stsConfig.smartBargeIn !== false;
   const maxHistoryTurns =
@@ -99,6 +111,21 @@ export function createSpeechToSpeechControls(
   let agentState: SpeechToSpeechAgentState = "idle";
   let suppressFinalTranscript = false;
   let conversationActive = false;
+  /** `vad` mode: {@link startTranscription} has started the VAD mic pipeline. */
+  let vadListeningActive = false;
+  /** Manual mode: consumer-open utterance (between resume and pause transcription). */
+  let manualTranscriptionOpen = false;
+  /** Manual mode: Web Speech active only to detect barge-in during agent playback. */
+  let manualBargeListen = false;
+  /** Manual mode: next `stt.stop()` should emit {@link onFinalTranscript}. */
+  let pendingManualFinal = false;
+  /** Manual mode: utterance finalized; waiting for {@link resumeTranscription}. */
+  let manualUtteranceFinalized = false;
+  /**
+   * Manual mode: consumer called {@link startTranscription} this session.
+   * Blocks barge-in from opening Web Speech during intro/agent audio before that.
+   */
+  let manualTranscriptionArmed = false;
   /** Playback is paused while we decide whether this sound is a real interrupt. */
   let bargeHold = false;
   /** Full transcript when smart barge-in started — only count new words as interrupt. */
@@ -182,17 +209,39 @@ export function createSpeechToSpeechControls(
   const fillerEndpoint =
     heuristics?.apiEndpoint?.trim() || heuristics?.llmEndpoint?.trim();
 
+  const handleInterimTranscript = (text: string) => {
+    if (
+      manualMode &&
+      manualTranscriptionArmed &&
+      conversationActive &&
+      bargeIn &&
+      player.isPlaying() &&
+      !holdPlaybackUntilFinal &&
+      !manualTranscriptionOpen
+    ) {
+      const heard = text.trim();
+      if (heard && !bargeHold) {
+        beginBargeDuringPlayback();
+      }
+    }
+    handlers.onInterimTranscript?.(text);
+  };
+
   const sttInstance = new STTLogic(
     (message, level) => log(message, level),
     (transcript) => {
       if (suppressFinalTranscript) return;
+      if (manualMode && !pendingManualFinal && !bargeHold) {
+        return;
+      }
+      pendingManualFinal = false;
       deliverFinalTranscript(transcript);
     },
     {
       continueOnSilence: true,
       language: stsConfig.stt.language,
       preserveTranscriptOnStart: stsConfig.stt.preserveTranscriptOnStart,
-      onInterimTranscript: handlers.onInterimTranscript,
+      onInterimTranscript: handleInterimTranscript,
       enableShortFiller: heuristics?.shortFillerWords ?? false,
       enableLongFiller: heuristics?.longFillerWords ?? false,
       shortFillerDelayMs: heuristics?.shortFillerDelayMs,
@@ -226,17 +275,49 @@ export function createSpeechToSpeechControls(
 
   speechRuntime.stt = stt;
 
+  const maybeStartManualBargeListen = () => {
+    if (!manualMode || !manualTranscriptionArmed || !conversationActive || !bargeIn || micPaused) {
+      return;
+    }
+    if (manualTranscriptionOpen || holdPlaybackUntilFinal) return;
+    /** User turn finalized — wait for {@link resumeTranscription}, not barge mic. */
+    if (manualUtteranceFinalized) return;
+    if (!player.isPlaying() || stt.isListeningActive()) return;
+    manualBargeListen = true;
+    stt.start({ fillers: false, preserveTranscript: true });
+    log("[Manual] Listening for barge-in during playback", "info");
+  };
+
+  const maybeStopManualBargeListen = () => {
+    if (!manualMode || !manualBargeListen || manualTranscriptionOpen) return;
+    if (player.isPlaying() || bargeHold) return;
+    if (!stt.isListeningActive()) {
+      manualBargeListen = false;
+      return;
+    }
+    suppressFinalTranscript = true;
+    stt.stop();
+    suppressFinalTranscript = false;
+    stt.clearTranscript();
+    handlers.onInterimTranscript?.("");
+    manualBargeListen = false;
+  };
+
   player.setPlayingChangeCallback((playing) => {
     if (!conversationActive) return;
     if (playing) {
       setAgentState("speaking");
-    } else if (agentState === "speaking") {
-      setAgentState("listening");
+      maybeStartManualBargeListen();
+    } else {
+      maybeStopManualBargeListen();
+      if (agentState === "speaking") {
+        setAgentState(manualTranscriptionOpen ? "listening" : "idle");
+      }
     }
   });
 
   const shouldAcceptVadSpeechStart = (): boolean => {
-    if (!conversationActive) return false;
+    if (!conversationActive || !vadListeningActive) return false;
     if (player.isPlaying() && !bargeIn) return false;
     return true;
   };
@@ -275,10 +356,15 @@ export function createSpeechToSpeechControls(
       "[Barge-in] Interrupt confirmed — agent audio removed, filler queue kept",
       "info",
     );
+    manualBargeListen = false;
+    manualTranscriptionOpen = false;
     suppressFinalTranscript = false;
     internalSpeechState.setSpeaking(false);
     handlers.onSpeakingChange?.(false);
-    if (stt.isListeningActive()) stt.stop();
+    if (stt.isListeningActive()) {
+      pendingManualFinal = true;
+      stt.stop();
+    }
   };
 
   const beginUserUtterance = () => {
@@ -286,6 +372,113 @@ export function createSpeechToSpeechControls(
       stt.start({ fillers: false });
     }
     stt.getFillerManager()?.beginUtteranceFillers();
+  };
+
+  const beginBargeDuringPlayback = () => {
+    const duringPlayback =
+      bargeIn && player.isPlaying() && !holdPlaybackUntilFinal;
+    const pausePlayback = duringPlayback && smartBargeIn;
+    if (pausePlayback) {
+      player.pauseKeepingPosition();
+      bargeHold = true;
+      bargeTranscriptBaseline = stt.getFullTranscript().trim();
+      bargeAgentQueueLength = player.getQueueSize();
+      log("[Barge-in] Paused audio — listening for a real interrupt", "info");
+    } else if (duringPlayback) {
+      player.stopAndClear();
+      bargeAgentQueueLength = 0;
+      handlers.onBargeIn?.();
+      log("[Barge-in] Stopped audio", "info");
+    }
+    internalSpeechState.setSpeaking(true);
+    handlers.onSpeakingChange?.(true);
+    setAgentState("listening");
+    holdPlaybackUntilFinal = false;
+    if (!stt.isListeningActive()) {
+      stt.start({ fillers: false, preserveTranscript: true });
+    }
+  };
+
+  const beginManualTranscription = (): boolean => {
+    if (!manualMode || !conversationActive || micPaused) return false;
+    if (manualTranscriptionOpen && stt.isListeningActive()) return false;
+
+    manualBargeListen = false;
+    manualUtteranceFinalized = false;
+    manualTranscriptionArmed = true;
+    manualTranscriptionOpen = true;
+    holdPlaybackUntilFinal = false;
+    internalSpeechState.setSpeaking(true);
+    handlers.onSpeakingChange?.(true);
+    setAgentState("listening");
+
+    if (!stt.isListeningActive()) {
+      log("[Manual] startTranscription — Web Speech listening", "info");
+      stt.start({ fillers: false });
+    }
+    stt.getFillerManager()?.beginUtteranceFillers();
+    return true;
+  };
+
+  const finalizeManualUtterance = (): boolean => {
+    holdPlaybackUntilFinal = true;
+    handlers.onSpeakingChange?.(false);
+    manualTranscriptionOpen = false;
+    manualBargeListen = false;
+    manualUtteranceFinalized = true;
+
+    if (stt.isListeningActive()) {
+      log("[Manual] Pausing transcription — emitting final", "info");
+      pendingManualFinal = true;
+      suppressFinalTranscript = false;
+      stt.stop();
+    } else {
+      pendingManualFinal = true;
+      deliverFinalTranscript(stt.getFullTranscript());
+      pendingManualFinal = false;
+    }
+    return true;
+  };
+
+  const pauseManualTranscription = (): boolean => {
+    if (!manualMode || !conversationActive) return false;
+
+    if (micPaused) {
+      micPaused = false;
+      handlers.onMicrophonePauseChange?.(false);
+      const text = stt.getFullTranscript().trim();
+      if (!text && !stt.isListeningActive()) return false;
+      return finalizeManualUtterance();
+    }
+
+    if (bargeHold) {
+      const heard = transcriptSinceBarge();
+      if (isRealInterrupt(heard)) confirmBarge();
+      else resumeAfterFalseBarge();
+      return true;
+    }
+
+    const hasTranscript =
+      manualTranscriptionOpen ||
+      Boolean(stt.getFullTranscript().trim()) ||
+      stt.isListeningActive();
+    if (!hasTranscript) return false;
+
+    return finalizeManualUtterance();
+  };
+
+  const resumeManualTranscription = (): boolean => {
+    if (!manualMode || !conversationActive) return false;
+    if (micPaused) {
+      micPaused = false;
+      handlers.onMicrophonePauseChange?.(false);
+    }
+    if (manualTranscriptionOpen) return false;
+    manualUtteranceFinalized = false;
+    stt.clearTranscript();
+    handlers.onInterimTranscript?.("");
+    log("[Manual] Resuming transcription for next utterance", "info");
+    return beginManualTranscription();
   };
 
   const onMicVadVoiceStart = () => {
@@ -302,20 +495,16 @@ export function createSpeechToSpeechControls(
       );
     }
 
-    const duringPlayback =
-      bargeIn && player.isPlaying() && !holdPlaybackUntilFinal;
-    const pausePlayback = duringPlayback && smartBargeIn;
-    if (pausePlayback) {
-      player.pauseKeepingPosition();
-      bargeHold = true;
-      bargeTranscriptBaseline = stt.getFullTranscript().trim();
-      bargeAgentQueueLength = player.getQueueSize();
-      log("[Barge-in] Paused audio — listening for a real interrupt", "info");
-    } else if (duringPlayback) {
-      player.stopAndClear();
-      bargeAgentQueueLength = 0;
-      handlers.onBargeIn?.();
-      log("[Barge-in] Stopped audio", "info");
+    if (
+      bargeIn &&
+      player.isPlaying() &&
+      !holdPlaybackUntilFinal
+    ) {
+      beginBargeDuringPlayback();
+      if (!manualMode) {
+        beginUserUtterance();
+      }
+      return;
     }
 
     internalSpeechState.setSpeaking(true);
@@ -324,12 +513,7 @@ export function createSpeechToSpeechControls(
     holdPlaybackUntilFinal = false;
 
     if (!stt.isListeningActive()) {
-      log(
-        pausePlayback
-          ? "[Barge-in] Starting Web Speech"
-          : "[VAD] Valid speech — starting Web Speech",
-        "info",
-      );
+      log("[VAD] Valid speech — starting Web Speech", "info");
     }
     beginUserUtterance();
   };
@@ -352,37 +536,41 @@ export function createSpeechToSpeechControls(
     stt.stop();
   };
 
-  try {
-    if (!micVad) {
-      micVad = new VADController(stsConfig.stt.vad);
-      speechRuntime.vad = micVad;
+  if (!manualMode) {
+    try {
+      if (!micVad) {
+        micVad = new VADController(stsConfig.stt.vad);
+        speechRuntime.vad = micVad;
+      }
+      vadUnsubs.push(
+        micVad.onVoiceStart(onMicVadVoiceStart),
+        micVad.onVoiceStop(onMicVadVoiceStop),
+        micVad.onVoiceMisfire(() => {
+          if (micPaused) return;
+          if (bargeHold) {
+            log("[Barge-in] Misfire — resuming audio", "info");
+            resumeAfterFalseBarge();
+            return;
+          }
+          log("[VAD] Misfire (utterance too short) — resetting STT", "warning");
+          holdPlaybackUntilFinal = false;
+          internalSpeechState.setSpeaking(false);
+          handlers.onSpeakingChange?.(false);
+          stt.cancelPendingFillers();
+          if (stt.isListeningActive()) {
+            suppressFinalTranscript = true;
+            stt.stop();
+            suppressFinalTranscript = false;
+            stt.clearTranscript();
+          }
+        }),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "VAD init failed";
+      log(message, "error");
+      micVad = null;
     }
-    vadUnsubs.push(
-      micVad.onVoiceStart(onMicVadVoiceStart),
-      micVad.onVoiceStop(onMicVadVoiceStop),
-      micVad.onVoiceMisfire(() => {
-        if (micPaused) return;
-        if (bargeHold) {
-          log("[Barge-in] Misfire — resuming audio", "info");
-          resumeAfterFalseBarge();
-          return;
-        }
-        log("[VAD] Misfire (utterance too short) — resetting STT", "warning");
-        holdPlaybackUntilFinal = false;
-        internalSpeechState.setSpeaking(false);
-        handlers.onSpeakingChange?.(false);
-        stt.cancelPendingFillers();
-        if (stt.isListeningActive()) {
-          suppressFinalTranscript = true;
-          stt.stop();
-          suppressFinalTranscript = false;
-          stt.clearTranscript();
-        }
-      }),
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "VAD init failed";
-    log(message, "error");
+  } else {
     micVad = null;
   }
 
@@ -393,43 +581,101 @@ export function createSpeechToSpeechControls(
     micVad = null;
   };
 
+  const resetSessionFlags = () => {
+    bargeHold = false;
+    bargeTranscriptBaseline = "";
+    bargeAgentQueueLength = 0;
+    holdPlaybackUntilFinal = false;
+    micPaused = false;
+    resumeWebSpeech = false;
+    manualTranscriptionOpen = false;
+    manualBargeListen = false;
+    pendingManualFinal = false;
+    manualUtteranceFinalized = false;
+    manualTranscriptionArmed = false;
+    vadListeningActive = false;
+  };
+
   return {
     startConversation: async () => {
-      if (!micVad) {
-        throw new Error(
-          "Speech-to-speech VAD is not available. Call initializeSpeechToSpeech() first.",
-        );
-      }
       conversationActive = true;
-      setAgentState("listening");
+      manualTranscriptionArmed = false;
+      manualBargeListen = false;
+      stt.cancelPendingFillers();
+      if (stt.isListeningActive()) {
+        suppressFinalTranscript = true;
+        stt.stop();
+        suppressFinalTranscript = false;
+        stt.clearTranscript();
+        handlers.onInterimTranscript?.("");
+      }
+      setAgentState("idle");
+      internalSpeechState.setSpeaking(false);
+      log(
+        manualMode
+          ? "[Manual] Conversation session open — no mic until startTranscription()"
+          : "[VAD] Conversation session open — no mic until startTranscription()",
+        "info",
+      );
+    },
+    startTranscription: async () => {
+      if (!conversationActive) return false;
+      if (manualMode) {
+        if (manualUtteranceFinalized) {
+          stt.clearTranscript();
+          handlers.onInterimTranscript?.("");
+          manualUtteranceFinalized = false;
+        }
+        return beginManualTranscription();
+      }
+      if (!micVad) {
+        log(
+          "Speech-to-speech VAD is not available. Call initializeSpeechToSpeech() first.",
+          "error",
+        );
+        return false;
+      }
+      if (vadListeningActive) return false;
       try {
         log("[VAD] Requesting microphone…", "info");
         await micVad.start();
+        vadListeningActive = true;
+        setAgentState("listening");
         log(
           "[VAD] Mic active — speak clearly; Web Speech opens after validated speech",
           "info",
         );
+        return true;
       } catch (error) {
         const message =
           error instanceof Error ? error.message : "VAD start failed";
         log(message, "error");
-        conversationActive = false;
-        setAgentState("idle");
-        throw error;
+        return false;
       }
     },
+    pauseTranscription: () =>
+      manualMode ? pauseManualTranscription() : false,
+    resumeTranscription: () =>
+      manualMode ? resumeManualTranscription() : false,
+    stopTranscription: () =>
+      manualMode ? pauseManualTranscription() : false,
     pauseMicrophone: () => {
       if (!conversationActive || micPaused) return false;
       micPaused = true;
-      resumeWebSpeech = stt.isListeningActive();
+      resumeWebSpeech =
+        manualTranscriptionOpen && stt.isListeningActive();
+      manualTranscriptionOpen = false;
       bargeHold = false;
       bargeAgentQueueLength = 0;
+      manualBargeListen = false;
       if (stt.isListeningActive()) {
         stt.pauseMicrophone();
       }
       handlers.onMicrophonePauseChange?.(true);
       log(
-        "[Mic] Paused — Web Speech stopped, VAD still listening, transcript kept",
+        manualMode
+          ? "[Mic] Paused — Web Speech stopped, transcript kept (no final)"
+          : "[Mic] Paused — Web Speech stopped, VAD still listening, transcript kept",
         "info",
       );
       return true;
@@ -438,24 +684,30 @@ export function createSpeechToSpeechControls(
       if (!conversationActive || !micPaused) return false;
       micPaused = false;
       if (resumeWebSpeech) {
-        stt.resumeMicrophone();
+        if (manualMode) {
+          manualUtteranceFinalized = false;
+          manualTranscriptionOpen = true;
+          stt.resumeMicrophone();
+          internalSpeechState.setSpeaking(true);
+          handlers.onSpeakingChange?.(true);
+          setAgentState("listening");
+        } else {
+          stt.resumeMicrophone();
+        }
       }
       resumeWebSpeech = false;
       handlers.onMicrophonePauseChange?.(false);
       log(
-        "[Mic] Resumed — Web Speech listening again, VAD stayed open",
+        manualMode
+          ? "[Mic] Resumed — Web Speech listening again (same utterance)"
+          : "[Mic] Resumed — Web Speech listening again, VAD stayed open",
         "info",
       );
       return true;
     },
     stopConversation: () => {
       conversationActive = false;
-      bargeHold = false;
-      bargeTranscriptBaseline = "";
-      bargeAgentQueueLength = 0;
-      holdPlaybackUntilFinal = false;
-      micPaused = false;
-      resumeWebSpeech = false;
+      resetSessionFlags();
       stt.cancelPendingFillers();
       suppressFinalTranscript = true;
       if (stt.isListeningActive()) {
@@ -464,6 +716,8 @@ export function createSpeechToSpeechControls(
       suppressFinalTranscript = false;
       micVad?.stop();
       tts.stopSpeaking();
+      player.stopAndClear();
+      internalSpeechState.setSpeaking(false);
       setAgentState("idle");
     },
     clearTranscription: () => stt.clearTranscript(),
@@ -479,12 +733,7 @@ export function createSpeechToSpeechControls(
     },
     destroy: () => {
       conversationActive = false;
-      bargeHold = false;
-      bargeTranscriptBaseline = "";
-      bargeAgentQueueLength = 0;
-      holdPlaybackUntilFinal = false;
-      micPaused = false;
-      resumeWebSpeech = false;
+      resetSessionFlags();
       stt.cancelPendingFillers();
       suppressFinalTranscript = true;
       if (stt.isListeningActive()) {
@@ -503,5 +752,12 @@ export function createSpeechToSpeechControls(
     stopSpeaking: () => player.stop(),
     resumeSpeaking: () => player.resume(),
     clearSpeaking: () => player.stopAndClear(),
+    isTranscriptionActive: () => {
+      if (!conversationActive) return false;
+      if (manualMode) {
+        return manualTranscriptionOpen && !micPaused;
+      }
+      return vadListeningActive || stt.isListeningActive();
+    },
   };
 }

@@ -7,7 +7,7 @@ export function InfoPanel() {
         <li>
           <code>useSpeechToText(handlers?)</code> —{" "}
           <code>listening</code>, <code>transcript</code>,{" "}
-          <code>startTranscript</code> / <code>stopTranscript</code>
+          <code>startTranscription</code> / <code>stopTranscription</code>
         </li>
         <li>
           <code>useTextToSpeech()</code> — <code>initialize(config)</code>,{" "}

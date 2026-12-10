@@ -31,6 +31,11 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
     useState<SpeechToSpeechAgentState>("idle");
   const [interimTranscript, setInterimTranscript] = useState("");
   const [micPaused, setMicPaused] = useState(false);
+  const [transcriptionActive, setTranscriptionActive] = useState(false);
+
+  const syncTranscriptionActive = useCallback(() => {
+    setTranscriptionActive(stsRef.current?.isTranscriptionActive() ?? false);
+  }, []);
 
   const buildHandlers = useCallback((): SpeechToSpeechHandlers => {
     return {
@@ -54,6 +59,7 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
       onMicrophonePauseChange: (paused) => {
         setMicPaused(paused);
         handlersRef.current.onMicrophonePauseChange?.(paused);
+        setTranscriptionActive(stsRef.current?.isTranscriptionActive() ?? false);
       },
       ...(handlersRef.current.getConversationHistory
         ? {
@@ -105,24 +111,52 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
     }
     await stsRef.current.startConversation();
     setConversationActive(true);
-  }, []);
+    syncTranscriptionActive();
+  }, [syncTranscriptionActive]);
 
   const stopConversation = useCallback(() => {
     stsRef.current?.stopConversation();
     setConversationActive(false);
     setAgentState("idle");
     setMicPaused(false);
+    setTranscriptionActive(false);
   }, []);
 
   const pauseMicrophone = useCallback(() => {
     const paused = stsRef.current?.pauseMicrophone() ?? false;
-    if (paused) setMicPaused(true);
-  }, []);
+    if (paused) {
+      setMicPaused(true);
+      syncTranscriptionActive();
+    }
+  }, [syncTranscriptionActive]);
 
   const resumeMicrophone = useCallback(async () => {
     const resumed = (await stsRef.current?.resumeMicrophone()) ?? false;
     if (resumed) setMicPaused(false);
-  }, []);
+    syncTranscriptionActive();
+  }, [syncTranscriptionActive]);
+
+  const startTranscription = useCallback(async () => {
+    const ok = (await stsRef.current?.startTranscription()) ?? false;
+    syncTranscriptionActive();
+    return ok;
+  }, [syncTranscriptionActive]);
+
+  const pauseTranscription = useCallback(() => {
+    const ok = stsRef.current?.pauseTranscription() ?? false;
+    syncTranscriptionActive();
+    return ok;
+  }, [syncTranscriptionActive]);
+
+  const resumeTranscription = useCallback(() => {
+    const ok = stsRef.current?.resumeTranscription() ?? false;
+    syncTranscriptionActive();
+    return ok;
+  }, [syncTranscriptionActive]);
+  const stopTranscription = useCallback(
+    () => stsRef.current?.stopTranscription() ?? false,
+    [],
+  );
 
   const speak = useCallback(async (text: string) => {
     const tts = ttsRef.current;
@@ -154,6 +188,12 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
     setMicPaused(false);
   }, []);
 
+  useEffect(() => {
+    if (!conversationActive) return;
+    const id = window.setInterval(() => syncTranscriptionActive(), 400);
+    return () => window.clearInterval(id);
+  }, [conversationActive, syncTranscriptionActive]);
+
   useEffect(
     () => () => {
       stsRef.current?.destroy();
@@ -175,8 +215,13 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
     startConversation,
     stopConversation,
     micPaused,
+    transcriptionActive,
     pauseMicrophone,
     resumeMicrophone,
+    startTranscription,
+    pauseTranscription,
+    resumeTranscription,
+    stopTranscription,
     clearTranscription: () => stsRef.current?.clearTranscription(),
     setConversationHistory: (turns: SpeechConversationTurn[]) =>
       stsRef.current?.setConversationHistory(turns),

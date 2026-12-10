@@ -41,7 +41,7 @@ Peer dependencies (install in your app):
 1. Add `speechAssetsPlugin` and COOP/COEP headers (see [Vite configuration](#vite-configuration-required)).
 2. For **TTS** or **STS**, add `speechAssetsPlugin` and COOP/COEP headers (see [Vite configuration](#vite-configuration-required)).
 3. **React:** import hooks from `speech-to-speech` in Client Components (`"use client"` in Next.js App Router).
-4. **STS:** `await sts.initialize(config)` then `await sts.startConversation()` when the user is ready to talk.
+4. **STS:** `await sts.initialize(config)` → `await sts.startConversation()` (session) → `await sts.startTranscription()` when the user should speak (mic / VAD or manual Web Speech).
 
 Demos in this repo:
 
@@ -85,16 +85,16 @@ import {
 
 No VAD, no TTS. Best for note-taking or forms where the user explicitly starts/stops listening.
 
-**Configure** when starting (or pass the same options on every `startTranscript`):
+**Configure** when starting (or pass the same options on every `startTranscription`):
 
 | Option                      | Default | Meaning                                                                                                      |
 | --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
-| `continueOnSilence`         | `true`  | `true` → final text when you call `stopTranscript()`. `false` → final after `silenceThresholdMs` of silence. |
+| `continueOnSilence`         | `true`  | `true` → final text when you call `stopTranscription()`. `false` → final after `silenceThresholdMs` of silence. |
 | `silenceThresholdMs`        | `1500`  | Used when `continueOnSilence` is `false`.                                                                    |
 | `language`                  | `en-US` | Web Speech BCP-47 tag.                                                                                       |
-| `preserveTranscriptOnStart` | `false` | Keep prior text when restarting.                                                                             |
+| `preserveTranscriptOnStart` | `false` | On a **new** `startTranscription()` on the same hook instance, keep text from prior `stopTranscription()` and append. Set via `initializeSpeechToText()` once; avoid passing a new `init` on every start (that recreates the STT instance). |
 
-**Returns:** `listening`, `transcript`, `words`, `startTranscript(init?)`, `stopTranscript()`, `pauseMicrophone()`, `resumeMicrophone()`, `clearTranscription()`, `destroyTranscription()`.
+**Returns:** `listening`, `transcript`, `words`, `startTranscription(init?)`, `stopTranscription()`, `pauseMicrophone()`, `resumeMicrophone()`, `clearTranscription()`, `destroyTranscription()`.
 
 `pauseMicrophone` / `resumeMicrophone` stop and restart Web Speech without a final transcript (transcript kept). Used for STT-only flows; STS exposes the same on `useSpeechToSpeech`.
 
@@ -105,10 +105,10 @@ const stt = useSpeechToText({
   onFinalTranscript: (text) => saveTurn(text),
 });
 
-<button onClick={() => stt.startTranscript({ continueOnSilence: true })}>
+<button onClick={() => stt.startTranscription({ continueOnSilence: true })}>
   Listen
 </button>
-<button onClick={() => stt.stopTranscript()}>Stop</button>
+<button onClick={() => stt.stopTranscription()}>Stop</button>
 // On unmount the hook calls destroyTranscription(); or call stt.destroyTranscription() explicitly.
 ```
 
@@ -164,13 +164,14 @@ player.getQueueSize();
 
 One hook owns **neural VAD**, **Web Speech** (per utterance), **Piper TTS**, **shared queue** (`autoPlay`), optional **filler heuristics**, and **agent state**. You still own the **main LLM** in `onFinalTranscript`.
 
-**Pipeline**
+**Pipeline (session vs listening)**
 
-1. `await sts.initialize({ stt, tts, bargeIn?, smartBargeIn? })` — loads VAD + Piper; stores heuristics.
-2. `await sts.startConversation()` — mic + VAD only; Web Speech starts after validated speech.
-3. While the user speaks → `onInterimTranscript` / `sts.interimTranscript`; optional fillers (LLM → TTS → **enqueue**, playback paused until final).
-4. VAD end → Web Speech `stop()` → **`onFinalTranscript(text)` once** (immediate) → SDK opens playback so queued fillers play; your agent TTS appends on the **same queue** via `speakSentences`.
-5. `sts.stopConversation()` or `sts.destroy()` on teardown.
+1. `await sts.initialize({ stt, tts, bargeIn?, smartBargeIn? })` — loads models, VAD (when `stt.mode` is `"vad"`), Piper; stores heuristics.
+2. `await sts.startConversation()` — **session only** (agent state, optional intro TTS). **No mic** until step 3.
+3. `await sts.startTranscription()` — **`vad`:** neural VAD mic; Web Speech starts after validated speech. **`manual`:** Web Speech + fillers immediately; you end turns with `pauseTranscription()` (or `stopTranscription()`).
+4. While the user speaks → `onInterimTranscript` / `sts.interimTranscript`; optional fillers (LLM → TTS → **enqueue**, playback paused until final).
+5. **Final text:** **`vad`** — VAD speech end → Web Speech `stop()` → **`onFinalTranscript(text)`** once. **`manual`** — `pauseTranscription()` / `stopTranscription()` → final. SDK opens playback so queued fillers play; your agent TTS appends on the **same queue** via `speakSentences`.
+6. `sts.stopConversation()` or `sts.destroy()` on teardown.
 
 **`bargeIn`** (default `true`): speech during assistant playback can interrupt. **`false`**: ignore VAD speech starts until playback finishes (half-duplex).
 
@@ -192,6 +193,7 @@ One hook owns **neural VAD**, **Web Speech** (per utterance), **Piper TTS**, **s
 ```typescript
 await sts.initialize({
   stt: {
+    mode: "vad", // or "manual" — manual: no VAD; consumer drives utterances via pauseTranscription()
     language: "en-US",
     preserveTranscriptOnStart: false,
     vad: {
@@ -240,12 +242,13 @@ await sts.initialize({
 | Field / method                                                                               | Purpose                                    |
 | -------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `ready`, `initializing`                                                                      | After `initialize()`                       |
-| `conversationActive`, `micPaused`                                                            | After `startConversation()` / mic pause    |
+| `conversationActive`, `transcriptionActive`, `micPaused`                                     | Session / listening / mic hold             |
 | `interimTranscript`, `agentState`, `isPlaying`                                               | UI state                                   |
 | `player`                                                                                     | Shared queue (`getQueueSize()`, etc.)      |
 | `initialize(config)`                                                                         | Load models + wire STS                     |
-| `startConversation()` / `stopConversation()`                                                 | Mic session                                |
-| `pauseMicrophone()` / `resumeMicrophone()`                                                   | Hold Web Speech while VAD stays open       |
+| `startConversation()` / `stopConversation()`                                                 | Open / close conversation session          |
+| `startTranscription()` / `pauseTranscription()` / `resumeTranscription()` / `stopTranscription()` | Start mic pipeline; **manual** turn boundaries |
+| `pauseMicrophone()` / `resumeMicrophone()`                                                   | Hold Web Speech without final (VAD can stay on in `vad` mode) |
 | `speak` / `speakSentences`                                                                   | Agent (or prompt) TTS                      |
 | `stopAgentSpeech()`                                                                          | Stop agent TTS only                        |
 | `clearTranscription`, `setConversationHistory`, `appendConversationTurn`                     | Transcript / history                       |
@@ -272,6 +275,8 @@ const sts = useSpeechToSpeech({
 
 await sts.initialize(/* config above */);
 await sts.startConversation();
+await sts.startTranscription(); // when the user should speak
+// manual mode: sts.pauseTranscription() ends the utterance → onFinalTranscript
 // sts.destroy() in useEffect cleanup
 ```
 
@@ -393,11 +398,11 @@ Advanced: pass `completeFiller` on `heuristics`, or `createFillerCompletionFromS
 
 ### Advanced: non-React / imperative helpers
 
-The package also exports **`initializeSpeechToText`**, **`initializeTextToSpeech`**, **`initializeSpeechToSpeech`**, and **`createSpeechToSpeechControls`** / **`createTextToSpeechControls`** for vanilla TS or custom frameworks. React apps should prefer the hooks above; they wrap the same runtime.
+The package exports **`initializeSpeechToText`**, **`initializeTextToSpeech`**, **`initializeSpeechToSpeech`**, and **`prefetchTextToSpeechAssets`** for vanilla TS or custom frameworks. Imperative `createSpeechTo*Controls` helpers exist in source for hooks but are **not** on the main package export — React apps should use the hooks.
 
 | React hook          | Imperative preload (optional)                                  |
 | ------------------- | -------------------------------------------------------------- |
-| `useSpeechToText`   | `initializeSpeechToText` (usually via `startTranscript(init)`) |
+| `useSpeechToText`   | `initializeSpeechToText` (usually via `startTranscription(init)`) |
 | `useTextToSpeech`   | `initializeTextToSpeech` inside `tts.initialize()`             |
 | `useSpeechToSpeech` | `initializeSpeechToSpeech` inside `sts.initialize()`           |
 
@@ -408,8 +413,8 @@ The package also exports **`initializeSpeechToText`**, **`initializeTextToSpeech
 |                                | STT                          | TTS                        | STS                                |
 | ------------------------------ | ---------------------------- | -------------------------- | ---------------------------------- |
 | **Hook**                       | `useSpeechToText(handlers?)` | `useTextToSpeech()`        | `useSpeechToSpeech(handlers?)`     |
-| **Load**                       | `startTranscript(init?)`     | `await initialize(config)` | `await initialize(config)`         |
-| **Run**                        | `stopTranscript()`           | `speak` / `speakSentences` | `await startConversation()`        |
+| **Load**                       | `startTranscription(init?)`     | `await initialize(config)` | `await initialize(config)`         |
+| **Run**                        | `stopTranscription()`           | `speak` / `speakSentences` | `startConversation()` then `startTranscription()` |
 | **Stop**                       | `destroyTranscription()`     | `stopSpeaking()`           | `stopConversation()` / `destroy()` |
 | **Needs Vite `/ort` + `/vad`** | No                           | Yes                        | Yes                                |
 | **Needs mic**                  | Yes                          | No                         | Yes                                |
@@ -420,7 +425,8 @@ See [Quick Start](#quick-start) for config fields, handlers, and examples.
 
 | Field        | Description                                                                                                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vad`        | Neural VAD tuning (`minSpeechMs`, `minSilenceMs`, `assetPaths` → `/vad/` + `/ort/`). Always on for STS.                                                                                                                         |
+| `mode`       | **`"vad"`** (default): neural VAD utterance boundaries + mic on `startTranscription()`. **`"manual"`**: Web Speech on `startTranscription()`; final on `pauseTranscription()` / `stopTranscription()` (no VAD gating).          |
+| `vad`        | Neural VAD tuning (`minSpeechMs`, `minSilenceMs`, `assetPaths` → `/vad/` + `/ort/`). Used when `mode: "vad"`.                                                                                                                   |
 | `heuristics` | Filler LLM: **`apiEndpoint`**, **`apiKey`**, **`model`**, `shortFillerWords`, `longFillerWords`, delays, `fillerRequestTimeoutMs`, prompts, `maxHistoryTurns`. Optional `completeFiller`. Alias: `llmEndpoint` → `apiEndpoint`. |
 | `language`   | Web Speech BCP-47 tag (default `en-US`).                                                                                                                                                                                        |
 
@@ -672,8 +678,8 @@ Detailed walkthrough: [Quick Start](#quick-start). Types: import from `speech-to
 | `listening`              | React state while Web Speech is active       |
 | `transcript`             | Latest interim/final text (mirrors handlers) |
 | `words`                  | Heard words from `onWordsUpdate`             |
-| `startTranscript(init?)` | Start; optional `SpeechToTextInitConfig`     |
-| `stopTranscript()`       | Stop; returns transcript string              |
+| `startTranscription(init?)` | Start; optional `SpeechToTextInitConfig`     |
+| `stopTranscription()`       | Stop; returns transcript string              |
 | `clearTranscription()`   | Clear text                                   |
 | `destroyTranscription()` | Tear down (also on unmount)                  |
 
@@ -687,9 +693,9 @@ const stt = useSpeechToText({
   onFinalTranscript: (final) => saveNote(final),
 });
 
-stt.startTranscript({ continueOnSilence: true });
+stt.startTranscription({ continueOnSilence: true });
 // user speaks…
-stt.stopTranscript();
+stt.stopTranscription();
 ```
 
 **Example — silence-triggered final (`continueOnSilence: false`):**
@@ -699,7 +705,7 @@ const stt = useSpeechToText({
   onFinalTranscript: (final) => sendToBackend(final),
 });
 
-stt.startTranscript({ continueOnSilence: false, silenceThresholdMs: 1500 });
+stt.startTranscription({ continueOnSilence: false, silenceThresholdMs: 1500 });
 ```
 
 ### `useTextToSpeech`
@@ -799,7 +805,7 @@ const stt = useSpeechToText({
   onInterimTranscript: (liveText) => setCaption(liveText),
 });
 
-stt.startTranscript({ continueOnSilence: true });
+stt.startTranscription({ continueOnSilence: true });
 ```
 
 For STS, use `sts.interimTranscript` or `onInterimTranscript` on `useSpeechToSpeech`.
@@ -930,9 +936,9 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 | Issue                              | Solution                                                                                                                                                   |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | "Speech Recognition not supported" | Use Chrome, Safari, or Edge. Firefox doesn't support Web Speech API.                                                                                       |
-| No transcript                      | Check microphone permissions. Call `startTranscript()` (STT) or `startConversation()` (STS).                                                               |
-| Transcript stops (STT hook)        | With `continueOnSilence: true`, Web Speech may rotate silently — use `onInterimTranscript` for live UI; final needs `stopTranscript()`.                    |
-| `onFinalTranscript` never fires    | STT: with `continueOnSilence: true` (default), call `stopTranscript()`. With `false`, wait for `silenceThresholdMs`. STS: wait for VAD end of utterance.   |
+| No transcript                      | Check microphone permissions. **STT:** `startTranscription()`. **STS:** `startConversation()` **and** `startTranscription()`.                               |
+| Transcript stops (STT hook)        | With `continueOnSilence: true`, Web Speech may rotate silently — use `onInterimTranscript` for live UI; final needs `stopTranscription()`.                    |
+| `onFinalTranscript` never fires    | **STT:** `continueOnSilence: true` → call `stopTranscription()`; `false` → speak first, then wait `silenceThresholdMs` after last result. **STS `vad`:** VAD end of utterance. **STS `manual`:** call `pauseTranscription()` or `stopTranscription()`. |
 | Duplicated words in final          | Fixed in v0.1.5. If you still see duplicates, ensure you are on ≥ 0.1.5 — the old `sessionDurationMs` / `interimSaveIntervalMs` timer path no longer runs. |
 
 ### VAD / speech-to-speech
@@ -941,7 +947,7 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Stuck on “Loading VAD…”         | Ensure `speechAssetsPlugin` is registered and `/ort/` + `/vad/` return 200 in Network tab.                 |
 | 404 on `/ort/*` or `/vad/*`     | Run `npm install onnxruntime-web` in the app; reinstall so the plugin can resolve `node_modules`.          |
-| Mic never starts                | Call `await startConversation()` (not only `initializeSpeechToSpeech`). Grant mic permission.              |
+| Mic never starts                | Call `await startConversation()` then `await startTranscription()` (not only `initialize`). Grant mic permission. |
 | Fillers never play              | Ensure `tts.autoPlay: true`; do not `clearSpeaking` on `onFinalTranscript`; wait for VAD end → final.      |
 | Agent talks over fillers        | Enqueue agent only in `onFinalTranscript` (after SDK opens playback), not on interim.                      |
 | Barge-in kills filler audio     | Use default **`smartBargeIn: true`** (agent-only discard); instant barge (`false`) clears the whole queue. |
@@ -986,10 +992,21 @@ npm run clean   # Remove dist/
 
 ## Changelog
 
+### v1.0.9
+
+- **`useSpeechToText`:** `startTranscript` / `stopTranscript` renamed to **`startTranscription`** / **`stopTranscription`** (aligned with STS). Hook reuses one STT instance across starts so **`preserveTranscriptOnStart`** works when config is set via **`initializeSpeechToText`** (not a fresh `init` every start).
+- **STS:** **`startConversation()`** = session only; **`startTranscription()`** starts mic (VAD or manual Web Speech). **`stt.mode: "vad" | "manual"`**. Manual turn end: **`pauseTranscription()`** / **`stopTranscription()`**.
+- **Docs:** README updated for session vs listening, manual mode, STT naming, and troubleshooting.
+
+### v1.0.8
+
+- **Filler LLM:** no requests on empty or silent partials; short/long filler timers defer until **`partialTranscriptHasSpeech`** (no placeholder “no transcript yet” payload or silence fallback).
+- **Filler prompts:** default short/long system prompts are **conversation-agnostic** (any voice UI). Override via **`shortFillerSystemPrompt`** / **`longFillerSystemPrompt`** on heuristics.
+- **Exports:** **`partialTranscriptHasSpeech`**, **`buildFillerLlmUserMessage`**, **`DEFAULT_SHORT_FILLER_SYSTEM_PROMPT`**, **`DEFAULT_LONG_FILLER_SYSTEM_PROMPT`** from the package root.
+
 ### v1.0.7
 
-- **Filler LLM default prompts:** short/long system prompts are **conversation-agnostic** (any voice UI), not interview-specific. **Short** = brief listening cues; **long** = paraphrase of the partial utterance without answering yet.
-- **Docs:** filler heuristics section covers default behavior, **`getConversationHistory`** for prior-turn context, and when to override **`shortFillerSystemPrompt` / `longFillerSystemPrompt`**.
+- **Docs:** filler heuristics section covers default behavior, **`getConversationHistory`** for prior-turn context, and when to override system prompts.
 
 ### v1.0.6
 
