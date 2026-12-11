@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSharedAudioPlayer as getSharedAudioPlayer } from "../shared-audio-player.js";
+import { addSynthesisChangeListener } from "../synthesis-state.js";
 import type { SharedAudioPlayer, SharedAudioPlayerConfig } from "../types.js";
 
 export type UseSharedAudioPlayerOptions = SharedAudioPlayerConfig;
@@ -9,6 +10,8 @@ export type UseSharedAudioPlayerOptions = SharedAudioPlayerConfig;
 export interface UseSharedAudioPlayerResult {
   player: SharedAudioPlayer;
   isPlaying: boolean;
+  queueSize: number;
+  isSynthesizing: boolean;
 }
 
 /**
@@ -24,6 +27,8 @@ export function useSharedAudioPlayer(
   const player = playerRef.current;
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [queueSize, setQueueSize] = useState(0);
+  const [isSynthesizing, setIsSynthesizing] = useState(false);
 
   useEffect(() => {
     if (config) {
@@ -33,9 +38,15 @@ export function useSharedAudioPlayer(
 
   useEffect(() => {
     setIsPlaying(player.isPlaying());
-    return player.addPlayingChangeListener((playing) => {
-      setIsPlaying(playing);
-    });
+    setQueueSize(player.getQueueSize());
+    const unsubPlay = player.addPlayingChangeListener(setIsPlaying);
+    const unsubQueue = player.addQueueChangeListener(setQueueSize);
+    const unsubSynth = addSynthesisChangeListener(setIsSynthesizing);
+    return () => {
+      unsubPlay();
+      unsubQueue();
+      unsubSynth();
+    };
   }, [player]);
 
   useEffect(
@@ -45,5 +56,5 @@ export function useSharedAudioPlayer(
     [player],
   );
 
-  return { player, isPlaying };
+  return { player, isPlaying, queueSize, isSynthesizing };
 }

@@ -7,6 +7,7 @@ import { STTLogic } from "../stt/stt-logic.js";
 import { VADController } from "../stt/vad-controller.js";
 import { internalSpeechState } from "../internal/speech-state.js";
 import { speechRuntime } from "./runtime.js";
+import { trackSynthesis } from "./synthesis-state.js";
 import { initializeSpeechToText } from "./speech-to-text.js";
 import {
   createTextToSpeechControls,
@@ -265,7 +266,9 @@ export function createSpeechToSpeechControls(
       synthesize:
         fillersEnabled && speechRuntime.tts
           ? async (text) => {
-              const result = await speechRuntime.tts!.synthesize(text);
+              const result = await trackSynthesis(() =>
+                speechRuntime.tts!.synthesize(text),
+              );
               return { audio: result.audio, sampleRate: result.sampleRate };
             }
           : undefined,

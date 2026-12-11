@@ -13,7 +13,8 @@ import type {
 import { useSharedAudioPlayer } from "./use-shared-audio-player.js";
 
 export function useTextToSpeech() {
-  const { player, isPlaying } = useSharedAudioPlayer();
+  const { player, isPlaying, queueSize, isSynthesizing } =
+    useSharedAudioPlayer();
   const ttsRef = useRef<TextToSpeechControls | null>(null);
 
   const [ready, setReady] = useState(false);
@@ -87,6 +88,8 @@ export function useTextToSpeech() {
     ready,
     initializing,
     isPlaying,
+    queueSize,
+    isSynthesizing,
     player,
     initialize,
     prefetchAssets,

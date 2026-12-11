@@ -42,6 +42,7 @@ function wrapPlayer(player: AudioPlayer): SharedAudioPlayer {
     setStatusCallback: (cb) => player.setStatusCallback(cb),
     setPlayingChangeCallback: (cb) => player.setPlayingChangeCallback(cb),
     addPlayingChangeListener: (cb) => player.addPlayingChangeListener(cb),
+    addQueueChangeListener: (cb) => player.addQueueChangeListener(cb),
     getQueueSize: () => player.getQueueSize(),
     isPlaying: () => player.isAudioPlaying(),
   } satisfies SharedAudioPlayer;
@@ -71,6 +72,8 @@ const sharedSingletonWrapper: SharedAudioPlayer = {
     sharedAudioPlayer.setPlayingChangeCallback(cb),
   addPlayingChangeListener: (cb) =>
     sharedAudioPlayer.addPlayingChangeListener(cb),
+  addQueueChangeListener: (cb) =>
+    sharedAudioPlayer.addQueueChangeListener(cb),
   getQueueSize: () => sharedAudioPlayer.getQueueSize(),
   isPlaying: () => sharedAudioPlayer.isAudioPlaying(),
 } satisfies SharedAudioPlayer;

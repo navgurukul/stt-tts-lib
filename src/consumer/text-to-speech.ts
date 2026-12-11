@@ -6,6 +6,7 @@
 import { TTSLogic } from "../tts/piper-synthesizer.js";
 import { ensureWasmCached } from "../tts/wasm-cache.js";
 import { speechRuntime } from "./runtime.js";
+import { trackSynthesis } from "./synthesis-state.js";
 import { useSharedAudioPlayer } from "./shared-audio-player.js";
 import type {
   SharedAudioPlayer,
@@ -102,7 +103,7 @@ export function createTextToSpeechControls(options?: {
     isReady: () => speechRuntime.ttsReady,
     speak: async (text: string) => {
       const tts = requireTts();
-      const result = await tts.synthesize(text);
+      const result = await trackSynthesis(() => tts.synthesize(text));
       player.enqueue(result.audio, result.sampleRate);
     },
     speakSentences: async (text: string, signal?: AbortSignal) => {
@@ -112,7 +113,7 @@ export function createTextToSpeechControls(options?: {
       for (const sentence of chunks) {
         if (signal?.aborted) return;
         if (!sentence) continue;
-        const result = await tts.synthesize(sentence);
+        const result = await trackSynthesis(() => tts.synthesize(sentence));
         if (signal?.aborted) return;
         player.enqueue(result.audio, result.sampleRate);
       }

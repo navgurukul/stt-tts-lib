@@ -6,6 +6,7 @@
 import type { STTLogic } from "../stt/stt-logic.js";
 import type { VADController } from "../stt/vad-controller.js";
 import type { TTSLogic } from "../tts/piper-synthesizer.js";
+import { resetSynthesisState } from "./synthesis-state.js";
 import type {
   SpeechToSpeechInitConfig,
   SpeechToTextInitConfig,
@@ -48,4 +49,5 @@ export function resetSpeechRuntime(): void {
   speechRuntime.sttInit = null;
   speechRuntime.ttsInit = null;
   speechRuntime.stsInit = null;
+  resetSynthesisState();
 }

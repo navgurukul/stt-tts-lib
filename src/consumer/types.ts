@@ -297,6 +297,16 @@ export interface SpeechToSpeechControls {
 
 export type SharedAudioPlayerConfig = AudioPlayerConfig;
 
+/** Live TTS playback + Piper synthesis snapshot (shared queue). */
+export interface SpeechAudioState {
+  /** A clip is currently outputting from the shared queue. */
+  isPlaying: boolean;
+  /** Clips waiting to play (active clip is not counted). */
+  queueSize: number;
+  /** At least one `synthesize` (agent, filler, or `speak*`) is in flight. */
+  isSynthesizing: boolean;
+}
+
 export interface SharedAudioPlayer {
   configure: (config: SharedAudioPlayerConfig) => void;
   enqueue: (audio: Float32Array, sampleRate?: number) => void;
@@ -315,6 +325,8 @@ export interface SharedAudioPlayer {
   setPlayingChangeCallback: (cb: (playing: boolean) => void) => void;
   /** Subscribe without clobbering {@link setPlayingChangeCallback} (React hooks). */
   addPlayingChangeListener: (cb: (playing: boolean) => void) => () => void;
+  /** Fires when {@link getQueueSize} changes (enqueue, dequeue, clear). */
+  addQueueChangeListener: (cb: (queueSize: number) => void) => () => void;
   getQueueSize: () => number;
   isPlaying: () => boolean;
 }

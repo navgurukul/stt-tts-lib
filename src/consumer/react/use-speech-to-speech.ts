@@ -19,7 +19,8 @@ import { useSharedAudioPlayer } from "./use-shared-audio-player.js";
 
 export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
   const handlersRef = useLatestRef(handlers);
-  const { player, isPlaying } = useSharedAudioPlayer();
+  const { player, isPlaying, queueSize, isSynthesizing } =
+    useSharedAudioPlayer();
 
   const stsRef = useRef<SpeechToSpeechControls | null>(null);
   const ttsRef = useRef<TextToSpeechControls | null>(null);
@@ -210,6 +211,8 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
     agentState,
     interimTranscript,
     isPlaying,
+    queueSize,
+    isSynthesizing,
     player,
     initialize,
     startConversation,

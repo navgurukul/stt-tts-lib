@@ -37,6 +37,11 @@ export {
 
 export { getCompatibilityInfo } from "./stt/stt-logic.js";
 
+export {
+  getSpeechAudioState,
+  addSpeechAudioStateListener,
+} from "./consumer/speech-audio-state.js";
+
 export type {
   LogLevel,
   SpeechLogHandler,
@@ -58,6 +63,7 @@ export type {
   FillerLlmMessage,
   SharedAudioPlayer,
   SharedAudioPlayerConfig,
+  SpeechAudioState,
 } from "./consumer/types.js";
 
 export type { CompatibilityInfo } from "./stt/stt-logic.js";

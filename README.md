@@ -118,7 +118,9 @@ const stt = useSpeechToText({
 
 **Flow:** `await tts.initialize({ voiceId, autoPlay?, wasmPaths?, enableWasmCache? })` → `await tts.speak(text)` or `speakSentences(text)`.
 
-**Returns:** `ready`, `initializing`, `isPlaying`, `player`, `initialize`, `prefetchAssets`, `speak`, `speakSentences`, `stopSpeaking`, `isReady()`.
+**Returns:** `ready`, `initializing`, `isPlaying`, `queueSize`, `isSynthesizing`, `player`, `initialize`, `prefetchAssets`, `speak`, `speakSentences`, `stopSpeaking`, `isReady()`.
+
+`isPlaying` / `queueSize` / `isSynthesizing` update in real time on the shared queue (including STS filler synthesis).
 
 The hook wires the **shared audio player** with `autoPlay` from your config so synthesized audio drains the queue automatically.
 
@@ -145,7 +147,7 @@ Optional: `await tts.prefetchAssets({ wasmPaths })` before `initialize` to warm 
 Singleton queue used by `useTextToSpeech` and `useSpeechToSpeech` internally. Use directly only if you enqueue raw `Float32Array` audio or need `player.configure()` before other hooks.
 
 ```tsx
-const { player, isPlaying } = useSharedAudioPlayer({
+const { player, isPlaying, queueSize, isSynthesizing } = useSharedAudioPlayer({
   autoPlay: true,
   volume: 1,
 });
@@ -155,7 +157,9 @@ player.stopAndClear();
 player.getQueueSize();
 ```
 
-- **`isPlaying`** (React state) updates via `addPlayingChangeListener` (safe alongside STS agent callbacks).
+- **`isPlaying`**, **`queueSize`**, **`isSynthesizing`** (React state) stay in sync with the shared queue and in-flight Piper work.
+- Vanilla apps: **`getSpeechAudioState()`** and **`addSpeechAudioStateListener()`** from `speech-to-speech`.
+- **`isPlaying`** also updates via `addPlayingChangeListener` (safe alongside STS agent callbacks).
 - **`setPlayingChangeCallback`** replaces a single callback — prefer listeners if multiple subsystems subscribe.
 
 ---
@@ -243,7 +247,7 @@ await sts.initialize({
 | -------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `ready`, `initializing`                                                                      | After `initialize()`                       |
 | `conversationActive`, `transcriptionActive`, `micPaused`                                     | Session / listening / mic hold             |
-| `interimTranscript`, `agentState`, `isPlaying`                                               | UI state                                   |
+| `interimTranscript`, `agentState`, `isPlaying`, `queueSize`, `isSynthesizing`                  | UI state (shared queue + synthesis)        |
 | `player`                                                                                     | Shared queue (`getQueueSize()`, etc.)      |
 | `initialize(config)`                                                                         | Load models + wire STS                     |
 | `startConversation()` / `stopConversation()`                                                 | Open / close conversation session          |
@@ -656,6 +660,8 @@ import {
   prefetchTextToSpeechAssets,
   createSharedAudioPlayer,
   getCompatibilityInfo,
+  getSpeechAudioState,
+  addSpeechAudioStateListener,
 } from "speech-to-speech";
 
 // Vite dev/build plugin (vite.config.ts only — Node)
@@ -716,7 +722,7 @@ stt.startTranscription({ continueOnSilence: false, silenceThresholdMs: 1500 });
 | `speak` / `speakSentences`                                  | Synthesize and enqueue                           |
 | `stopSpeaking()`                                            | Stop agent playback                              |
 | `prefetchAssets()`                                          | Warm WASM cache                                  |
-| `ready`, `initializing`, `isPlaying`, `player`, `isReady()` | State + queue access                             |
+| `ready`, `initializing`, `isPlaying`, `queueSize`, `isSynthesizing`, `player`, `isReady()` | State + queue access                             |
 
 `autoPlay: true` (recommended) drains the shared queue after each enqueue.
 
@@ -731,7 +737,7 @@ Combines STS controls + TTS speak helpers + shared `player` + `isPlaying`. See [
 | Return      | Description                                                                                                                                                    |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `player`    | `enqueue`, `stopAndClear`, `waitUntilIdle`, `discardQueuedBefore` (low-level; STS uses internally for smart barge), `configure`, `addPlayingChangeListener`, … |
-| `isPlaying` | React state synced from the player                                                                                                                             |
+| `isPlaying`, `queueSize`, `isSynthesizing` | React state synced from the shared player + synthesis tracker                                                                                                  |
 
 Singleton: one queue for the whole app unless you use `createSharedAudioPlayer()` for a separate instance.
 
@@ -991,6 +997,11 @@ npm run clean   # Remove dist/
 - **[Web Audio API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Audio_API)** - Audio processing
 
 ## Changelog
+
+### v1.0.10
+
+- **TTS audio state (realtime):** hooks expose **`queueSize`** and **`isSynthesizing`** alongside existing **`isPlaying`**. Imperative **`getSpeechAudioState()`** / **`addSpeechAudioStateListener()`**; **`player.addQueueChangeListener()`** for queue depth only.
+- Synthesis tracking covers **`speak` / `speakSentences`** and STS filler Piper calls.
 
 ### v1.0.9
 

@@ -41,6 +41,7 @@ export interface QueuedAudio {
 
 export type AudioPlayerStatusCallback = (status: string) => void;
 export type PlayingStateCallback = (playing: boolean) => void;
+export type QueueSizeChangeCallback = (queueSize: number) => void;
 
 const DEFAULT_SAMPLE_RATE = 22050;
 const DEFAULT_VOLUME = 1.0;
@@ -117,6 +118,7 @@ export class AudioPlayer {
   private onStatusCallback?: AudioPlayerStatusCallback;
   private onPlayingChangeCallback?: PlayingStateCallback;
   private playingChangeListeners = new Set<PlayingStateCallback>();
+  private queueChangeListeners = new Set<QueueSizeChangeCallback>();
 
   // Speech-aware playback: pause queue while user is speaking
   private userSpeaking = false;
@@ -213,6 +215,18 @@ export class AudioPlayer {
   }
 
   /**
+   * Subscribe to queue length changes (enqueue, dequeue, clear).
+   * @returns unsubscribe function
+   */
+  addQueueChangeListener(listener: QueueSizeChangeCallback): () => void {
+    this.queueChangeListeners.add(listener);
+    listener(this.audioQueue.length);
+    return () => {
+      this.queueChangeListeners.delete(listener);
+    };
+  }
+
+  /**
    * Check if audio is currently playing
    */
   isAudioPlaying(): boolean {
@@ -284,6 +298,7 @@ export class AudioPlayer {
       sampleRate: rate,
     };
     this.audioQueue.push(audio);
+    this.notifyQueueChange();
     this.log(
       `[AudioPlayer] Added audio to queue (samples: ${audioData.length}, queue size: ${this.audioQueue.length}, userSpeaking: ${this.userSpeaking})`,
     );
@@ -351,6 +366,7 @@ export class AudioPlayer {
 
         const audio = this.audioQueue.shift();
         if (audio) {
+          this.notifyQueueChange();
           this.setPlayingState(true);
           await this.play(audio.audioData, audio.sampleRate);
         }
@@ -440,6 +456,7 @@ export class AudioPlayer {
           audioData: new Float32Array(rest),
           sampleRate: clip.sampleRate,
         });
+        this.notifyQueueChange();
       }
     }
     this.activeClip = null;
@@ -496,6 +513,7 @@ export class AudioPlayer {
     const drop = Math.max(0, Math.min(count, this.audioQueue.length));
     if (drop > 0) {
       this.audioQueue = this.audioQueue.slice(drop);
+      this.notifyQueueChange();
       this.log(
         `[AudioPlayer] Barge-in: removed ${drop} agent clip(s), ${this.audioQueue.length} remaining in queue`,
       );
@@ -508,6 +526,7 @@ export class AudioPlayer {
    */
   clearQueue(): void {
     this.audioQueue = [];
+    this.notifyQueueChange();
     this.log("[AudioPlayer] Queue cleared");
   }
 
@@ -568,6 +587,17 @@ export class AudioPlayer {
       this.onPlayingChangeCallback?.(playing);
       for (const listener of this.playingChangeListeners) {
         listener(playing);
+      }
+    }
+  }
+
+  private notifyQueueChange(): void {
+    const size = this.audioQueue.length;
+    for (const listener of this.queueChangeListeners) {
+      try {
+        listener(size);
+      } catch {
+        /* ignore */
       }
     }
   }
@@ -665,6 +695,9 @@ export const sharedAudioPlayer = {
   /** Add playing state listener (does not replace STS / other callbacks) */
   addPlayingChangeListener: (listener: PlayingStateCallback) =>
     AudioPlayer.getInstance().addPlayingChangeListener(listener),
+
+  addQueueChangeListener: (listener: QueueSizeChangeCallback) =>
+    AudioPlayer.getInstance().addQueueChangeListener(listener),
 
   // Speech-aware playback (automatically managed by STTLogic)
   /** Check if user is speaking */
