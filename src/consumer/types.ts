@@ -75,6 +75,23 @@ export interface SpeechToSpeechSttConfig {
   /** See {@link SpeechToTextInitConfig.transcriptDedupe}. Default `"boundary"`. */
   transcriptDedupe?: TranscriptDedupeMode;
   vad?: SpeechToSpeechVadConfig;
+  /**
+   * `vad` mode: keep the recogniser open while the conversation waits for
+   * the user, so that it has already heard the first words when the VAD
+   * reports speech. Without it the recogniser opens only after the VAD has
+   * heard `minSpeechMs` of speech, and the start of every turn is lost.
+   *
+   * The VAD still decides when a turn starts and ends. The recogniser is
+   * closed while the assistant speaks, and after two minutes with no turn.
+   *
+   * With the browser's online recogniser this sends microphone audio to
+   * its speech service whenever the conversation is waiting for the user,
+   * not only once speech is detected (as `manual` mode and
+   * `useSpeechToText` already do).
+   *
+   * @default true on desktop browsers, false on Android and iOS
+   */
+  listenAhead?: boolean;
   heuristics?: SpeechToSpeechHeuristics;
 }
 

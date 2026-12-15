@@ -44,6 +44,8 @@ If you measure any of these on a real browser, change the default and say how yo
 
 | Scenario | What happens | Scores |
 | --- | --- | --- |
+| `answer` | The user answers about 0.3 s and about 0.9 s after the assistant stops. | delivered or not, words lost at the start |
+| `stray` | A far voice, too faint for the detector, speaks shortly before the user. | whether its words were delivered as the user's |
 | `turn` | The user says a sentence or a one-word answer while the assistant is silent. | delivered or not, words lost at the start, total words lost, delay from end of speech to `onFinalTranscript` |
 | `pause` | A sentence with a thinking pause of 700, 1000 or 1500 ms in the middle. | cut off (a final transcript arrived during the pause) |
 | `stop-word` | "Stop", "wait", "no", "hold on", "pause" 1.5 s into the assistant's reply. | assistant went quiet, after how long; interruption confirmed; did it start talking again |

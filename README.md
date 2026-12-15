@@ -452,7 +452,23 @@ See [Quick Start](#quick-start) for config fields, handlers, and examples.
 | `heuristics` | Filler LLM: **`apiEndpoint`**, **`apiKey`**, **`model`**, `shortFillerWords`, `longFillerWords`, delays, `fillerRequestTimeoutMs`, prompts, `maxHistoryTurns`. Optional `completeFiller`. Alias: `llmEndpoint` → `apiEndpoint`. |
 | `language`   | Web Speech BCP-47 tag (default `en-US`).                                                                                                                                                                                        |
 
+| `listenAhead` | `vad` mode. Keep Web Speech open while the conversation waits for the user, so the first words of a turn are heard. Default **`true`** on desktop, `false` on Android and iOS. See below. |
+
 `continueOnSilence` / `silenceThresholdMs` apply to **`useSpeechToText` only**, not STS (VAD defines utterance ends).
+
+#### `listenAhead`: hearing the first words
+
+In `vad` mode the VAD reports speech only after it has heard `minSpeechMs` of it (250 ms), and the browser then needs a few hundred milliseconds more before Web Speech captures audio. If Web Speech is opened only then, it never hears the start of the turn: "My name is Ravi" arrives as "Ravi", and a lone "yes" may not arrive at all.
+
+With `listenAhead` Web Speech is already open while the conversation waits for the user. The VAD still decides when a turn starts and ends, and nothing else about turns changes:
+
+- Text is shown to the app (`onInterimTranscript`) only once the VAD has reported speech.
+- Words that Web Speech reported before the user began to speak (someone else in the room) are left out of the turn.
+- Web Speech is closed while the assistant speaks, and opens again when its reply is over. An answer that starts within about half a second of the assistant's last sound can still lose its first word.
+- After two minutes with no turn Web Speech is closed until the user next speaks.
+- If Web Speech fails while only waiting, nothing is reported: it is tried again when the user speaks, and a failure then reaches `onError` as before.
+
+**Privacy and cost.** With the browser's online recogniser, microphone audio now goes to its speech service whenever the conversation is waiting for the user, not only once speech has been detected. `manual` mode and `useSpeechToText` already work that way. Set `listenAhead: false` to open Web Speech only on detected speech, as before.
 
 ### Deprecated
 
@@ -1114,6 +1130,7 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 | Repeated words are kept ("no no no" stays "no no no"). | Nothing, unless you relied on the old collapsing: `transcriptDedupe: "aggressive"`. |
 | A denied or missing microphone, an unsupported language, or repeated browser failures stop listening and call `onError`. Before, the library restarted silently for ever. | Handle `onError` and show the user why listening stopped. |
 | The console shows only warnings and errors. | `setSpeechLogLevel("debug")` for the old output. |
+| Speech-to-speech in `vad` mode on desktop keeps Web Speech open while waiting for the user (`listenAhead`), so the first words of a turn are heard. Microphone audio therefore reaches the browser's speech service while waiting, not only after speech is detected. | Nothing, or `stt: { listenAhead: false }` for the old behaviour. |
 | `wasmPaths.onnxWasm` is used when you pass it (it was ignored before). | Check that the URL serves the WASM files of the `onnxruntime-web` version you have installed. |
 
 - **Transcripts keep repeated words.** "no no no" is no longer turned into "no". Only text repeated across a browser recognition restart is removed. New option **`transcriptDedupe`** (`"boundary"` default, `"aggressive"` for the old behaviour, `"off"`).

@@ -742,8 +742,11 @@ export class ResetSTTLogic {
     this.recognition.addEventListener("end", this.endHandler);
 
     this.startHandler = () => {
+      // The `start` of a session we have since asked to stop (it was opened
+      // and closed within a few milliseconds). Its results are not wanted,
+      // and it is not running as far as we are concerned.
+      if (this.ignoreStaleResults) return;
       this.isRecognitionRunning = true;
-      this.ignoreStaleResults = false;
       const rid = this.awaitingRestartFirstResultId;
       if (rid != null && this.restartMetrics[rid]) {
         if (!this.restartMetrics[rid].startedAt) {

@@ -281,4 +281,21 @@ describe("STTLogic errors", () => {
     recognition.emitResults([{ text: "second try", final: true }]);
     expect(stt.getFullTranscript()).toBe("second try");
   });
+
+  it("ignores the start event of a session that was stopped before it began", () => {
+    const { stt, recognition } = createStt();
+    stt.start();
+    stt.stop(); // stopped within a few milliseconds
+    stt.start(); // waits for the old session to end
+
+    // The old session reports that it started, and then some results.
+    recognition.emitStart();
+    recognition.emitResults([{ text: "from the old session", final: true }]);
+    expect(stt.getFullTranscript()).toBe("");
+
+    recognition.emitEnd();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "from the new one", final: true }]);
+    expect(stt.getFullTranscript()).toBe("from the new one");
+  });
 });

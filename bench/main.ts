@@ -212,12 +212,14 @@ async function loadClips(): Promise<void> {
 const spoken: Array<{ text: string; start: number; end: number; who: "user" | "agent" }> = [];
 
 /** Plays a clip into the microphone. Returns when its speech starts and ends. */
-function say(id: string, inMs = 0): { start: number; end: number; words: string[] } {
+function say(id: string, inMs = 0, gainDb = 0): { start: number; end: number; words: string[] } {
   const clip = clips.get(id);
   if (!clip) throw new Error(`No clip ${id}`);
   const src = micCtx.createBufferSource();
   src.buffer = clip.buffer;
-  src.connect(micBus);
+  const level = micCtx.createGain();
+  level.gain.value = 10 ** (gainDb / 20);
+  src.connect(level).connect(micBus);
   const when = micCtx.currentTime + 0.05 + inMs / 1000;
   src.start(when);
   const base = now() + (when - micCtx.currentTime) * 1000;
@@ -539,6 +541,78 @@ async function turns(): Promise<void> {
   }
 }
 
+/**
+ * The user answers soon after the assistant's voice stops: about 300 ms
+ * (an ordinary gap between speakers) and about 900 ms.
+ */
+async function answers(): Promise<void> {
+  for (const gapMs of [300, 900])
+  for (const id of clipIds("turn")) {
+    const session = await openConversation();
+    session.speak(["a1_f"]).catch((error) => note(`speak failed: ${error}`));
+    if ((await waitForAgent()) === null) {
+      rows.push({ scenario: "answer", clip: id, error: "assistant never audible" });
+      session.close();
+      continue;
+    }
+    let quietMs = 0;
+    while (quietMs < 100) {
+      await sleep(20);
+      quietMs = agentSoundedBetween(now() - 60, now()) ? 0 : quietMs + 20;
+    }
+    const quietSince = now() - quietMs;
+    const said = say(id, gapMs - 150);
+    await sleep(said.end - now() + 4000);
+    const heard = session.finals.map((f) => f.text).join(" ");
+    const { leadLost, missing } = compare(said.words, heard);
+    rows.push({
+      scenario: "answer",
+      clip: id,
+      gapMs: Math.round(said.start - quietSince),
+      playerBusyAtStart: session.pauses.some((t) => t >= said.start - 50),
+      words: said.words.length,
+      delivered: session.finals.length > 0,
+      leadWordsLost: leadLost,
+      wordsLost: missing,
+      heard,
+    });
+    session.close();
+    await sleep(300);
+  }
+}
+
+/** A far voice, too faint for the detector, speaks shortly before the user does. */
+async function stray(): Promise<void> {
+  const farId = clipIds("interrupt")[0];
+  for (const id of clipIds("turn").slice(0, 4)) {
+    const session = await openConversation();
+    const far = say(farId, 0, -45);
+    await sleep(far.end - now() + 900);
+    const said = say(id);
+    await sleep(said.end - now() + 4000);
+    const heard = session.finals.map((f) => f.text).join(" ");
+    const { leadLost, missing } = compare(said.words, textFrom(heard, said.words));
+    rows.push({
+      scenario: "stray",
+      clip: id,
+      strayDelivered: normalise(heard).join(" ").includes(far.words.slice(0, 3).join(" ")),
+      finals: session.finals.length,
+      leadWordsLost: leadLost,
+      wordsLost: missing,
+      heard,
+    });
+    session.close();
+    await sleep(300);
+  }
+}
+
+/** `heard` from the first place the user's own first word appears. */
+function textFrom(heard: string, reference: string[]): string {
+  const words = normalise(heard);
+  const at = words.indexOf(reference[0]);
+  return at < 0 ? heard : words.slice(at).join(" ");
+}
+
 async function pauses(): Promise<void> {
   const pairs = ["p1", "p2", "p3"];
   for (const gap of [700, 1000, 1500]) {
@@ -649,6 +723,15 @@ function summarise() {
     "words lost across turns": `${turnRows.reduce((a, r) => a + Number(r.wordsLost), 0)} of ${turnRows.reduce((a, r) => a + Number(r.words), 0)}`,
     "end of turn, median ms after speech": median(turnRows.map((r) => Number(r.endOfTurnMs ?? NaN))),
   };
+  const answerRows = of("answer");
+  for (const [name, list] of [
+    ["under 600 ms", answerRows.filter((r) => Number(r.gapMs) < 600)],
+    ["over 600 ms", answerRows.filter((r) => Number(r.gapMs) >= 600)],
+  ] as const) {
+    summary[`answers ${name} after the assistant: delivered`] = share(list, (r) => r.delivered === true);
+    summary[`answers ${name} after the assistant: lost their first word`] = share(list, (r) => Number(r.leadWordsLost) > 0);
+  }
+  summary["a far voice delivered as the user's words"] = share(of("stray"), (r) => r.strayDelivered === true);
   for (const gap of [700, 1000, 1500]) {
     summary[`cut off during a ${gap} ms pause`] = share(
       of("pause").filter((r) => r.pauseMs === gap),
@@ -676,6 +759,8 @@ async function run() {
   await loadClips();
   note(`${clips.size} clips loaded`);
   if (wanted("turn")) await turns();
+  if (wanted("answer")) await answers();
+  if (wanted("stray")) await stray();
   if (wanted("pause")) await pauses();
   if (wanted("stop-word")) for (const id of clipIds("stop")) await overAssistant("stop-word", id, () => say(id));
   if (wanted("interrupt")) for (const id of clipIds("interrupt")) await overAssistant("interrupt", id, () => say(id));
