@@ -547,7 +547,28 @@ export function createSpeechToSpeechControls(
         micVad = new VADController(stsConfig.stt.vad);
         speechRuntime.vad = micVad;
       }
+      // `endOfTurn: "smart"`: let the VAD see how long the recogniser has
+      // been quiet, so it does not end a turn while words are still arriving.
+      micVad.setTranscriptProbe(() => stt.msSinceLastResult());
       vadUnsubs.push(
+        micVad.onTurnCheck((event) => {
+          if (event.type === "check") {
+            const answer =
+              event.probability === null
+                ? "no answer"
+                : `${Math.round(event.probability * 100)}% finished`;
+            log(
+              `[SmartTurn] ${answer} (${Math.round(event.checkMs)}ms, ${Math.round(event.audioMs)}ms of audio)`,
+              "info",
+            );
+          } else {
+            log(
+              `[SmartTurn] Turn ended: ${event.reason} after ${Math.round(event.silenceMs)}ms of silence`,
+              "info",
+            );
+          }
+          handlers.onTurnCheck?.(event);
+        }),
         micVad.onVoiceStart(onMicVadVoiceStart),
         micVad.onVoiceStop(onMicVadVoiceStop),
         micVad.onVoiceMisfire(() => {

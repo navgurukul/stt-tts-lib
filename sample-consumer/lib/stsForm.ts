@@ -18,6 +18,8 @@ export type StsInitForm = {
   model: string;
   /** STS `stt.mode` — default vad in the form mapper when omitted. */
   sttMode?: "vad" | "manual";
+  /** STS `stt.vad.endOfTurn` — "silence" when omitted. */
+  endOfTurn?: "silence" | "smart";
   heuristics: StsHeuristicsForm;
   wasm: WasmFormConfig;
 };
@@ -33,6 +35,7 @@ export function toSpeechToSpeechInitConfig(
       vad: {
         minSpeechMs: 200,
         minSilenceMs: 1500,
+        endOfTurn: form.endOfTurn ?? "silence",
       },
       heuristics: {
         apiEndpoint,
