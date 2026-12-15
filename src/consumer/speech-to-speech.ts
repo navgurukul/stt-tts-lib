@@ -4,7 +4,11 @@
  */
 
 import { STTLogic } from "../stt/stt-logic.js";
-import { VADController } from "../stt/vad-controller.js";
+import {
+  VADController,
+  describeVadFailure,
+  type VadFailure,
+} from "../stt/vad-controller.js";
 import { internalSpeechState } from "../internal/speech-state.js";
 import { speechRuntime } from "./runtime.js";
 import { trackSynthesis } from "./synthesis-state.js";
@@ -141,6 +145,8 @@ export function createSpeechToSpeechControls(
   const sdkHistory: SpeechConversationTurn[] = [];
 
   let micVad: VADController | null = speechRuntime.vad;
+  /** Why there is no VAD, when creating it failed. */
+  let vadUnavailable: VadFailure | null = null;
   const vadUnsubs: Array<() => void> = [];
 
   const setAgentState = (state: SpeechToSpeechAgentState) => {
@@ -569,10 +575,29 @@ export function createSpeechToSpeechControls(
             stt.clearTranscript();
           }
         }),
+        micVad.onError((failure) => {
+          // The microphone went away and could not be brought back. Nothing
+          // would ever end the turn now, so stop listening and say so. What
+          // was heard so far stays in the transcript, as for other errors.
+          log(`[VAD] ${failure.message}`, "error");
+          vadListeningActive = false;
+          bargeHold = false;
+          holdPlaybackUntilFinal = false;
+          stt.cancelPendingFillers();
+          if (stt.isListeningActive()) {
+            suppressFinalTranscript = true;
+            stt.stop();
+            suppressFinalTranscript = false;
+          }
+          internalSpeechState.setSpeaking(false);
+          handlers.onSpeakingChange?.(false);
+          if (agentState === "listening") setAgentState("idle");
+          handlers.onError?.(failure);
+        }),
       );
     } catch (error) {
-      const message = error instanceof Error ? error.message : "VAD init failed";
-      log(message, "error");
+      vadUnavailable = describeVadFailure(error);
+      log(vadUnavailable.message, "error");
       micVad = null;
     }
   } else {
@@ -638,12 +663,25 @@ export function createSpeechToSpeechControls(
           "Speech-to-speech VAD is not available. Call initializeSpeechToSpeech() first.",
           "error",
         );
+        handlers.onError?.(
+          vadUnavailable ?? {
+            code: "vad-failed",
+            message: "Voice detection is not available.",
+          },
+        );
         return false;
       }
       if (vadListeningActive) return false;
+      const vad = micVad;
       try {
         log("[VAD] Requesting microphone…", "info");
-        await micVad.start();
+        await vad.start();
+        if (!conversationActive || micVad !== vad || !vad.isActive()) {
+          // Stopped or destroyed while the browser was asking for the mic.
+          if (micVad === vad && !conversationActive) vad.stop();
+          log("[VAD] Start cancelled — the conversation was stopped", "info");
+          return false;
+        }
         vadListeningActive = true;
         setAgentState("listening");
         log(
@@ -652,9 +690,9 @@ export function createSpeechToSpeechControls(
         );
         return true;
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "VAD start failed";
-        log(message, "error");
+        const failure = describeVadFailure(error);
+        log(`[VAD] ${failure.message}`, "error");
+        handlers.onError?.(failure);
         return false;
       }
     },
