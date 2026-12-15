@@ -1,6 +1,6 @@
 {
   "name": "speech-to-speech",
-  "version": "1.0.10",
+  "version": "1.1.0",
   "description": "Speech-to-Text, VAD, and Text-to-Speech utilities for TypeScript projects.",
   "license": "AGPL-3.0-or-later",
   "author": "Navgurukul",

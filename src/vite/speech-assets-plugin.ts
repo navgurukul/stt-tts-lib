@@ -39,7 +39,11 @@ function contentTypeFor(fileName: string): string {
 
 function setCorpHeaders(res: ServerResponse): void {
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-  res.setHeader("Cache-Control", "public, max-age=31536000");
+  // These URLs carry no version, and the files behind them change whenever
+  // onnxruntime-web or the VAD package is upgraded. A long cache lifetime left
+  // the browser running the old runtime's JavaScript against the new one, and
+  // the voice detector then failed with "no available backend found".
+  res.setHeader("Cache-Control", "no-cache");
 }
 
 function pathnameFromUrl(url: string | undefined): string {
@@ -112,7 +116,8 @@ function resolveAssetDirs(projectRoot: string): {
   };
 }
 
-function createSpeechAssetsMiddleware(
+/** Exported for tests; not part of the public API. */
+export function createSpeechAssetsMiddleware(
   projectRoot: string,
   ortDist: string | null,
   vadDist: string | null,
