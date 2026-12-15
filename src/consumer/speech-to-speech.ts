@@ -25,10 +25,70 @@ import type {
   SpeechToSpeechHandlers,
   SpeechToSpeechInitConfig,
   SpeechToSpeechUseOptions,
+  SpeechToSpeechVadConfig,
 } from "./types.js";
 
 const DEFAULT_MAX_HISTORY_TURNS = 10;
-const INTERRUPT_WORDS = new Set(["stop", "wait", "no", "hey", "hold"]);
+/**
+ * Single words that interrupt the assistant on their own. English, and the
+ * Hindi equivalents in Devanagari and as the recogniser spells them in
+ * Latin letters.
+ */
+const INTERRUPT_WORDS = [
+  "stop",
+  "wait",
+  "no",
+  "hey",
+  "hold",
+  "pause",
+  "रुको",
+  "रुकिए",
+  "रुक",
+  "बस",
+  "नहीं",
+  "ruko",
+  "rukiye",
+  "ruk",
+  "bas",
+  "nahi",
+  "nahin",
+];
+
+/**
+ * How much speech the VAD must hear before it reports that the user is
+ * speaking, in a conversation. The VAD's own default of 400 ms never
+ * reports a lone "no", "stop" or "wait" (200 to 350 ms of speech), so such
+ * a word could neither interrupt the assistant nor start a turn.
+ */
+const CONVERSATION_MIN_SPEECH_MS = 250;
+
+/** The app's VAD options, with the conversation default filled in. */
+export function conversationVadOptions(
+  vad: SpeechToSpeechVadConfig | undefined,
+): SpeechToSpeechVadConfig {
+  return {
+    ...vad,
+    minSpeechMs: vad?.minSpeechMs ?? CONVERSATION_MIN_SPEECH_MS,
+  };
+}
+
+/**
+ * The words of a transcript, lower-cased, without punctuation. Letters,
+ * combining marks and digits of every script are kept: Devanagari words
+ * are words too.
+ */
+function spokenWords(transcript: string): string[] {
+  return transcript
+    .trim()
+    .split(/\s+/)
+    .map((word) =>
+      word
+        .normalize("NFC")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{M}\p{N}']/gu, ""),
+    )
+    .filter(Boolean);
+}
 
 function trimHistory(
   turns: SpeechConversationTurn[],
@@ -63,7 +123,7 @@ export async function initializeSpeechToSpeech(
   speechRuntime.vad?.destroy();
   speechRuntime.vad = null;
   if (sttMode === "vad") {
-    speechRuntime.vad = new VADController(vadOptions);
+    speechRuntime.vad = new VADController(conversationVadOptions(vadOptions));
     await speechRuntime.vad.prepare();
   }
 }
@@ -131,8 +191,12 @@ export function createSpeechToSpeechControls(
   let bargeHold = false;
   /** Full transcript when smart barge-in started — only count new words as interrupt. */
   let bargeTranscriptBaseline = "";
-  /** Queue length right after pausing agent audio; older clips are dropped on confirmed barge. */
-  let bargeAgentQueueLength = 0;
+  /**
+   * Clips queued when the interruption began (the paused reply, and any
+   * filler left from the turn before). All of them go on a confirmed
+   * interrupt; fillers queued after this point are for the new turn.
+   */
+  let bargeQueuedBefore = 0;
   /** VAD ended but final not yet emitted — keep filler queue paused; suppress playback barge. */
   let holdPlaybackUntilFinal = false;
   /** Consumer paused Web Speech; VAD stays open. */
@@ -327,14 +391,16 @@ export function createSpeechToSpeechControls(
     return true;
   };
 
+  const interruptWords = new Set(
+    [...INTERRUPT_WORDS, ...(stsConfig.interruptWords ?? [])].flatMap((word) =>
+      spokenWords(word),
+    ),
+  );
+
   const isRealInterrupt = (transcript: string): boolean => {
-    const words = transcript
-      .trim()
-      .split(/\s+/)
-      .map((word) => word.toLowerCase().replace(/[^a-z']/g, ""))
-      .filter(Boolean);
+    const words = spokenWords(transcript);
     if (words.length >= 2) return true;
-    return words.length === 1 && INTERRUPT_WORDS.has(words[0]);
+    return words.length === 1 && interruptWords.has(words[0]);
   };
 
   const resumeAfterFalseBarge = () => {
@@ -345,7 +411,9 @@ export function createSpeechToSpeechControls(
     handlers.onInterimTranscript?.("");
     bargeHold = false;
     bargeTranscriptBaseline = "";
-    bargeAgentQueueLength = 0;
+    bargeQueuedBefore = 0;
+    // No filler for a turn that did not happen.
+    stt.cancelPendingFillers();
     internalSpeechState.setSpeaking(false);
     handlers.onSpeakingChange?.(false);
     log("[Barge-in] Not enough speech — resuming audio", "info");
@@ -354,8 +422,10 @@ export function createSpeechToSpeechControls(
   const confirmBarge = () => {
     bargeHold = false;
     bargeTranscriptBaseline = "";
-    player.discardQueuedBefore(bargeAgentQueueLength);
-    bargeAgentQueueLength = 0;
+    // Everything the assistant had queued is now out of date, including
+    // what was synthesised while the user was interrupting.
+    player.discardAgentAudio(bargeQueuedBefore);
+    bargeQueuedBefore = 0;
     handlers.onBargeIn?.();
     log(
       "[Barge-in] Interrupt confirmed — agent audio removed, filler queue kept",
@@ -387,11 +457,10 @@ export function createSpeechToSpeechControls(
       player.pauseKeepingPosition();
       bargeHold = true;
       bargeTranscriptBaseline = stt.getFullTranscript().trim();
-      bargeAgentQueueLength = player.getQueueSize();
+      bargeQueuedBefore = player.getQueueSize();
       log("[Barge-in] Paused audio — listening for a real interrupt", "info");
     } else if (duringPlayback) {
       player.stopAndClear();
-      bargeAgentQueueLength = 0;
       handlers.onBargeIn?.();
       log("[Barge-in] Stopped audio", "info");
     }
@@ -532,6 +601,35 @@ export function createSpeechToSpeechControls(
       return;
     }
 
+    if (
+      bargeIn &&
+      conversationActive &&
+      stt.isListeningActive() &&
+      player.getAgentQueueSize() > 0
+    ) {
+      // The assistant was between two sentences when the user began, so
+      // nothing was sounding and no interrupt was started. Its next audio
+      // arrived while the user spoke. Judge it as any other interruption.
+      if (smartBargeIn && !isRealInterrupt(stt.getFullTranscript())) {
+        log("[Barge-in] Not enough speech — the assistant carries on", "info");
+        stt.cancelPendingFillers();
+        suppressFinalTranscript = true;
+        stt.stop();
+        suppressFinalTranscript = false;
+        stt.clearTranscript();
+        handlers.onInterimTranscript?.("");
+        internalSpeechState.setSpeaking(false);
+        handlers.onSpeakingChange?.(false);
+        return;
+      }
+      player.discardAgentAudio();
+      handlers.onBargeIn?.();
+      log(
+        "[Barge-in] Spoke over a reply in progress — its remaining audio removed",
+        "info",
+      );
+    }
+
     holdPlaybackUntilFinal = true;
     handlers.onSpeakingChange?.(false);
     if (!conversationActive || !stt.isListeningActive()) return;
@@ -544,7 +642,7 @@ export function createSpeechToSpeechControls(
   if (!manualMode) {
     try {
       if (!micVad) {
-        micVad = new VADController(stsConfig.stt.vad);
+        micVad = new VADController(conversationVadOptions(stsConfig.stt.vad));
         speechRuntime.vad = micVad;
       }
       vadUnsubs.push(
@@ -588,8 +686,8 @@ export function createSpeechToSpeechControls(
 
   const resetSessionFlags = () => {
     bargeHold = false;
+    bargeQueuedBefore = 0;
     bargeTranscriptBaseline = "";
-    bargeAgentQueueLength = 0;
     holdPlaybackUntilFinal = false;
     micPaused = false;
     resumeWebSpeech = false;
@@ -671,7 +769,7 @@ export function createSpeechToSpeechControls(
         manualTranscriptionOpen && stt.isListeningActive();
       manualTranscriptionOpen = false;
       bargeHold = false;
-      bargeAgentQueueLength = 0;
+      bargeQueuedBefore = 0;
       manualBargeListen = false;
       if (stt.isListeningActive()) {
         stt.pauseMicrophone();

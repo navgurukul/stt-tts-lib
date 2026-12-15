@@ -232,6 +232,13 @@ export interface SpeechToSpeechInitConfig {
    * immediately.
    */
   smartBargeIn?: boolean;
+  /**
+   * Extra single words that count as an interruption on their own, in any
+   * language or script, for example `["basta", "arrête"]`. Added to the
+   * built-in list (stop, wait, no, hey, hold, pause, and the Hindi रुको,
+   * रुकिए, बस, नहीं, ruko, rukiye, bas, nahi).
+   */
+  interruptWords?: string[];
 }
 
 /** Second argument to `useSpeechToSpeech`. */
@@ -351,8 +358,17 @@ export interface SharedAudioPlayer {
   resume: () => void;
   clearQueue: () => void;
   stopAndClear: () => void;
-  /** Drop the first N clips; used after confirmed smart barge-in (keep fillers). */
+  /** Drop the first N clips. */
   discardQueuedBefore: (count: number) => void;
+  /**
+   * Stop what is sounding and drop every queued clip of the assistant's
+   * reply; fillers stay. Used when the user interrupts. The first
+   * `queuedBefore` clips (those queued when the interruption began) are
+   * dropped whatever they are.
+   */
+  discardAgentAudio: (queuedBefore?: number) => void;
+  /** Queued clips of the assistant's reply (fillers not counted). */
+  getAgentQueueSize: () => number;
   waitUntilIdle: () => Promise<void>;
   setVolume: (volume: number) => void;
   setStatusCallback: (cb: (status: string) => void) => void;
