@@ -236,7 +236,9 @@ export interface SpeechToSpeechInitConfig {
    * Extra single words that count as an interruption on their own, in any
    * language or script, for example `["basta", "arrête"]`. Added to the
    * built-in list (stop, wait, no, hey, hold, pause, and the Hindi रुको,
-   * रुकिए, बस, नहीं, ruko, rukiye, bas, nahi).
+   * रुकिए, रुक, बस, नहीं, ruko, rukiye, ruk, bas, nahi, nahin). Each entry
+   * is one word; an entry of several words is ignored, because two or
+   * more words interrupt anyway.
    */
   interruptWords?: string[];
 }
@@ -367,6 +369,8 @@ export interface SharedAudioPlayer {
    * dropped whatever they are.
    */
   discardAgentAudio: (queuedBefore?: number) => void;
+  /** Drop the fillers queued after the first `queuedBefore` clips. */
+  discardFillers: (queuedBefore?: number) => void;
   /** Queued clips of the assistant's reply (fillers not counted). */
   getAgentQueueSize: () => number;
   waitUntilIdle: () => Promise<void>;

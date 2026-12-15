@@ -39,6 +39,8 @@ function wrapPlayer(player: AudioPlayer): SharedAudioPlayer {
     discardQueuedBefore: (count: number) => player.discardQueuedBefore(count),
     discardAgentAudio: (queuedBefore?: number) =>
       player.discardAgentAudio(queuedBefore),
+    discardFillers: (queuedBefore?: number) =>
+      player.discardFillers(queuedBefore),
     getAgentQueueSize: () => player.getAgentQueueSize(),
     waitUntilIdle: () => player.waitForQueueCompletion(),
     setVolume: (volume) => player.setVolume(volume),
@@ -70,6 +72,8 @@ const sharedSingletonWrapper: SharedAudioPlayer = {
     AudioPlayer.getInstance().discardQueuedBefore(count),
   discardAgentAudio: (queuedBefore?: number) =>
     AudioPlayer.getInstance().discardAgentAudio(queuedBefore),
+  discardFillers: (queuedBefore?: number) =>
+    AudioPlayer.getInstance().discardFillers(queuedBefore),
   getAgentQueueSize: () => AudioPlayer.getInstance().getAgentQueueSize(),
   waitUntilIdle: () => sharedAudioPlayer.waitForQueueCompletion(),
   setVolume: (volume) => sharedAudioPlayer.setVolume(volume),

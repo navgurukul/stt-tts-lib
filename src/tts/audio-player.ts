@@ -407,7 +407,7 @@ export class AudioPlayer {
         if (audio) {
           this.notifyQueueChange();
           this.setPlayingState(true);
-          await this.play(audio.audioData, audio.sampleRate);
+          await this.play(audio.audioData, audio.sampleRate, audio.kind);
         }
       }
     } catch (error) {
@@ -422,7 +422,11 @@ export class AudioPlayer {
   /**
    * Play audio data directly
    */
-  async play(audioData: Float32Array, sampleRate: number): Promise<void> {
+  async play(
+    audioData: Float32Array,
+    sampleRate: number,
+    kind?: QueuedAudioKind,
+  ): Promise<void> {
     const ctx = this.getAudioContext();
 
     if (ctx.state === "suspended") {
@@ -462,6 +466,7 @@ export class AudioPlayer {
     gainNode.connect(ctx.destination);
 
     this.activeClip = { audioData, sampleRate: rate };
+    if (kind) this.activeClip.kind = kind;
     this.activeClipStartedAt = ctx.currentTime;
     this.currentSource = source;
     source.start(0);
@@ -560,6 +565,19 @@ export class AudioPlayer {
       );
     }
     this.queuePlaybackHalted = false;
+  }
+
+  /**
+   * A false alarm: drop the fillers queued after the first `queuedBefore`
+   * clips. They were made for a turn that did not happen.
+   */
+  discardFillers(queuedBefore = 0): void {
+    const keep = Number.isFinite(queuedBefore) ? Math.max(0, queuedBefore) : 0;
+    const before = this.audioQueue.length;
+    this.audioQueue = this.audioQueue.filter(
+      (clip, index) => index < keep || clip.kind !== "filler",
+    );
+    if (this.audioQueue.length !== before) this.notifyQueueChange();
   }
 
   /** How many queued clips belong to the assistant's reply (not fillers). */
@@ -759,6 +777,10 @@ export const sharedAudioPlayer = {
   /** Drop every queued clip of the assistant's reply; keep fillers */
   discardAgentAudio: (queuedBefore?: number) =>
     AudioPlayer.getInstance().discardAgentAudio(queuedBefore),
+
+  /** Drop fillers queued after the first `queuedBefore` clips */
+  discardFillers: (queuedBefore?: number) =>
+    AudioPlayer.getInstance().discardFillers(queuedBefore),
 
   /** Queued clips of the assistant's reply (fillers not counted) */
   getAgentQueueSize: () => AudioPlayer.getInstance().getAgentQueueSize(),

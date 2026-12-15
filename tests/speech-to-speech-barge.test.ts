@@ -23,6 +23,7 @@ import {
 import { speechRuntime } from "../src/consumer/runtime";
 import { internalSpeechState } from "../src/internal/speech-state";
 import { STTLogic } from "../src/stt/stt-logic";
+import { createTextToSpeechControls } from "../src/consumer/text-to-speech";
 import type { VADController } from "../src/stt/vad-controller";
 import type { SpeechToSpeechInitConfig } from "../src/consumer/types";
 
@@ -61,6 +62,11 @@ function fakePlayer() {
       player.current = null;
       player.queue = player.queue.filter(
         (clip, index) => index >= queuedBefore && clip.kind === "filler",
+      );
+    },
+    discardFillers: (queuedBefore = 0) => {
+      player.queue = player.queue.filter(
+        (clip, index) => index < queuedBefore || clip.kind !== "filler",
       );
     },
     stopAndClear: () => {
@@ -114,6 +120,7 @@ async function setup(config: Partial<SpeechToSpeechInitConfig> = {}) {
     tts: {},
     ...config,
   } as SpeechToSpeechInitConfig;
+  speechRuntime.stt = null;
   speechRuntime.vad = mic.vad;
   const finals: string[] = [];
   const events: string[] = [];
@@ -163,6 +170,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  speechRuntime.tts = null;
+  speechRuntime.ttsReady = false;
   speechRuntime.stsInit = null;
   speechRuntime.vad = null;
   speechRuntime.stt = null;
@@ -236,11 +245,14 @@ describe("interrupting the assistant", () => {
     expect(t.player.ids()).toEqual(["new"]);
   });
 
-  it("makes no filler for a false alarm", async () => {
+  it("makes no filler for a false alarm, and removes one already queued for it", async () => {
     const cancel = vi.spyOn(STTLogic.prototype, "cancelPendingFillers");
     const t = await setup();
-    t.assistantSpeaks(2);
+    t.controls.enqueueAudioIntoPlayer(new Float32Array([1]));
+    t.player.filler("earlier"); // queued before the false alarm: stays
+    t.player.play();
     t.mic.voiceStart();
+    t.player.filler("for the false alarm");
     t.hears("okay");
     cancel.mockClear();
 
@@ -248,7 +260,73 @@ describe("interrupting the assistant", () => {
 
     expect(cancel).toHaveBeenCalled();
     expect(t.events).toEqual([]);
+    expect(t.player.ids()).toEqual(["a1", "earlier"]);
     cancel.mockRestore();
+  });
+
+  it("stops a reply that is still being synthesised, even if the app does not", async () => {
+    const t = await setup();
+    const waiting: Array<() => void> = [];
+    speechRuntime.tts = {
+      synthesize: () =>
+        new Promise((resolve) =>
+          waiting.push(() =>
+            resolve({ audio: new Float32Array([waiting.length]), sampleRate: 22050 }),
+          ),
+        ),
+    } as never;
+    speechRuntime.ttsReady = true;
+    const tts = createTextToSpeechControls({ player: t.player as any });
+    // No abort signal: the app relies on the library.
+    const speaking = tts.speakSentences("One. Two. Three.");
+    await vi.waitFor(() => expect(waiting.length).toBe(1));
+    waiting[0]();
+    await vi.waitFor(() => expect(t.player.ids().length).toBe(1));
+    t.player.play();
+
+    t.mic.voiceStart();
+    t.hears("stop that is enough");
+    t.mic.voiceStop();
+    waiting[1](); // sentence two finishes after the interruption
+    await speaking;
+
+    expect(t.events).toEqual(["bargeIn", "final:stop that is enough"]);
+    expect(t.player.ids()).toEqual([]);
+    expect(waiting.length).toBe(2); // sentence three was never started
+  });
+
+  it("does not queue a single spoken line that finishes after the interruption", async () => {
+    const t = await setup();
+    let finish: () => void = () => {};
+    speechRuntime.tts = {
+      synthesize: () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({ audio: new Float32Array([9]), sampleRate: 22050 });
+        }),
+    } as never;
+    speechRuntime.ttsReady = true;
+    const tts = createTextToSpeechControls({ player: t.player as any });
+    t.assistantSpeaks(1);
+    const speaking = tts.speak("And another thing.");
+
+    t.userSays("stop that is enough");
+    finish();
+    await speaking;
+
+    expect(t.player.ids()).toEqual([]);
+  });
+
+  it("carries on speaking a reply when nobody interrupts", async () => {
+    const t = await setup();
+    speechRuntime.tts = {
+      synthesize: async () => ({ audio: new Float32Array([7]), sampleRate: 22050 }),
+    } as never;
+    speechRuntime.ttsReady = true;
+    const tts = createTextToSpeechControls({ player: t.player as any });
+    await tts.speakSentences("One. Two. Three.");
+    await tts.speak("Four.");
+    expect(t.player.ids().length).toBe(4);
   });
 
   it("carries on after a noise with no words", async () => {
@@ -278,12 +356,26 @@ describe("interrupting the assistant", () => {
     ["one Hindi stop word", "रुको"],
     ["one Hindi stop word in Latin letters", "ruko"],
     ["a number and a word", "option 2"],
+    ["Chinese, which has no spaces", "不要这样做"],
+    ["Japanese, which has no spaces", "やめてください"],
+    ["Thai, which has no spaces", "หยุดก่อน"],
   ])("takes %s as an interruption", async (_name, words) => {
     const t = await setup();
     t.assistantSpeaks(2);
     t.userSays(words);
     expect(t.events).toEqual(["bargeIn", `final:${words}`]);
   });
+
+  it.each(["uh-huh", "mm-hmm", "okay...", "'kay"])(
+    "carries on after the murmur %s",
+    async (murmur) => {
+      const t = await setup();
+      t.assistantSpeaks(2);
+      t.userSays(murmur);
+      expect(t.events).toEqual([]);
+      expect(t.player.ids()).toEqual(["a1", "a2"]);
+    },
+  );
 
   it("carries on after one ordinary Hindi word", async () => {
     const t = await setup();
@@ -298,6 +390,41 @@ describe("interrupting the assistant", () => {
     t.assistantSpeaks(2);
     t.userSays("basta");
     expect(t.events).toEqual(["bargeIn", "final:basta"]);
+  });
+
+  it("takes each of the app's words as one word, and ignores what is not a word", async () => {
+    const t = await setup({
+      interruptWords: ["hold on", 42, null, "", "Écoute!"],
+    } as any);
+    t.assistantSpeaks(2);
+    t.userSays("on"); // "hold on" does not make "on" an interruption
+    expect(t.events).toEqual([]);
+    t.player.play();
+    t.userSays("écoute");
+    expect(t.events).toEqual(["bargeIn", "final:écoute"]);
+  });
+
+  it("ignores interruptWords that is not a list", async () => {
+    const t = await setup({ interruptWords: "basta" } as any);
+    t.assistantSpeaks(2);
+    t.userSays("a"); // one of the letters of "basta"
+    expect(t.events).toEqual([]);
+  });
+
+  it("works with a player that lacks the newer methods", async () => {
+    const t = await setup();
+    const old = t.player as any;
+    delete old.discardAgentAudio;
+    delete old.getAgentQueueSize;
+    delete old.discardFillers;
+    t.assistantSpeaks(2);
+    t.userSays("okay");
+    t.player.play();
+    t.userSays("wait I have a question");
+    expect(t.events).toEqual(["bargeIn", "final:wait I have a question"]);
+    expect(t.player.ids()).toEqual([]);
+    t.userSays("yes");
+    expect(t.events.at(-1)).toBe("final:yes");
   });
 
   it("can be interrupted again after a false alarm", async () => {
@@ -320,6 +447,19 @@ describe("interrupting the assistant", () => {
 
     expect(t.events).toEqual(["bargeIn"]);
     expect(t.player.calls).toEqual(["clear"]);
+    expect(t.player.ids()).toEqual([]);
+  });
+
+  it("with smart barge-in off, also drops what arrives late, and says so once", async () => {
+    const t = await setup({ smartBargeIn: false });
+    t.assistantSpeaks(2);
+
+    t.mic.voiceStart();
+    t.controls.enqueueAudioIntoPlayer(new Float32Array([3]));
+    t.hears("stop");
+    t.mic.voiceStop();
+
+    expect(t.events).toEqual(["bargeIn", "final:stop"]);
     expect(t.player.ids()).toEqual([]);
   });
 
@@ -386,16 +526,50 @@ describe("speaking while the assistant is between two sentences", () => {
     expect(t.player.ids()).toEqual(["f1"]);
   });
 
-  it("lets the assistant carry on after one ordinary word", async () => {
+  it("keeps a one-word answer as a turn and leaves the reply alone", async () => {
+    // The assistant asked a question; its next sentence is still on the way.
     const t = await setup();
     t.mic.voiceStart();
     t.controls.enqueueAudioIntoPlayer(new Float32Array([1]));
-    t.hears("okay");
+    t.hears("five");
     t.mic.voiceStop();
 
-    expect(t.events).toEqual([]);
+    expect(t.events).toEqual(["final:five"]);
     expect(t.player.ids()).toEqual(["a1"]);
-    expect(internalSpeechState.isSpeaking()).toBe(false);
+  });
+
+  it("does nothing for a noise with no words", async () => {
+    for (const smartBargeIn of [true, false]) {
+      const t = await setup({ smartBargeIn });
+      t.mic.voiceStart();
+      t.controls.enqueueAudioIntoPlayer(new Float32Array([1]));
+      t.mic.voiceStop();
+
+      expect(t.events).toEqual([]);
+      expect(t.player.ids()).toEqual(["a1"]);
+    }
+  });
+
+  it("with smart barge-in off, any word is an interruption", async () => {
+    const t = await setup({ smartBargeIn: false });
+    t.mic.voiceStart();
+    t.controls.enqueueAudioIntoPlayer(new Float32Array([1]));
+    t.hears("five");
+    t.mic.voiceStop();
+
+    expect(t.events).toEqual(["bargeIn", "final:five"]);
+    expect(t.player.ids()).toEqual([]);
+  });
+
+  it("leaves alone audio that was already waiting before the user spoke", async () => {
+    // For example after stopSpeaking(), or with autoPlay off.
+    const t = await setup();
+    t.controls.enqueueAudioIntoPlayer(new Float32Array([1]));
+
+    t.userSays("tell me about something else");
+
+    expect(t.events).toEqual(["final:tell me about something else"]);
+    expect(t.player.ids()).toEqual(["a1"]);
   });
 
   it("delivers an ordinary turn untouched when the assistant is silent", async () => {

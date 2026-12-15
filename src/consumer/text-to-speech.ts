@@ -113,18 +113,26 @@ export function createTextToSpeechControls(options?: {
     isReady: () => speechRuntime.ttsReady,
     speak: async (text: string) => {
       const tts = requireTts();
+      const epoch = speechRuntime.bargeEpoch;
       const result = await trackSynthesis(() => tts.synthesize(text));
+      // The user interrupted while this was being synthesised.
+      if (speechRuntime.bargeEpoch !== epoch) return;
       player.enqueue(result.audio, result.sampleRate);
     },
     speakSentences: async (text: string, signal?: AbortSignal) => {
       const tts = requireTts();
       const sentences = splitIntoSentences(text);
       const chunks = sentences.length > 0 ? sentences : [text.trim()];
+      // An interruption ends this reply even if the app passed no signal,
+      // or does not abort it in onBargeIn.
+      const epoch = speechRuntime.bargeEpoch;
+      const interrupted = () =>
+        signal?.aborted || speechRuntime.bargeEpoch !== epoch;
       for (const sentence of chunks) {
-        if (signal?.aborted) return;
+        if (interrupted()) return;
         if (!sentence) continue;
         const result = await trackSynthesis(() => tts.synthesize(sentence));
-        if (signal?.aborted) return;
+        if (interrupted()) return;
         player.enqueue(result.audio, result.sampleRate);
       }
     },

@@ -180,11 +180,13 @@ One hook owns **neural VAD**, **Web Speech** (per utterance), **Piper TTS**, **s
 
 **`bargeIn`** (default `true`): speech during assistant playback can interrupt. **`false`**: ignore VAD speech starts until playback finishes (half-duplex).
 
-**`smartBargeIn`** (default `true`, requires `bargeIn`): pause agent audio and open the mic. When the user stops, **two or more words** in any language or script (or one of stop / wait / no / hey / hold / pause, the Hindi रुको / रुकिए / बस / नहीं, or a word from **`interruptWords`**) **confirms** the interrupt: **`onBargeIn`** fires (abort your in-flight agent LLM), **every queued clip of the reply is removed**, including sentences synthesised while the user was interrupting (fillers for the new turn are kept), then **`onFinalTranscript`** carries that utterance. Shorter noise **resumes** agent playback from the paused position and drops the barge transcript. **`smartBargeIn: false`**: clear the whole queue as soon as speech starts (instant barge).
+**`smartBargeIn`** (default `true`, requires `bargeIn`): pause agent audio and open the mic. When the user stops, **two or more words** in any language (or one of stop / wait / no / hey / hold / pause, the Hindi रुको / रुकिए / बस / नहीं, or a word from **`interruptWords`**) **confirms** the interrupt: **`onBargeIn`** fires (abort your in-flight agent LLM), **every queued clip of the reply is removed**, including sentences synthesised while the user was interrupting (fillers for the new turn are kept), then **`onFinalTranscript`** carries that utterance. Shorter noise **resumes** agent playback from the paused position and drops the barge transcript. **`smartBargeIn: false`**: clear the whole queue as soon as speech starts (instant barge).
 
-**Speaking in a gap.** If the user starts speaking while the assistant is between two sentences (nothing sounding, the next sentence still being synthesised), and reply audio arrives before the user has finished, it is judged the same way: a real interruption removes that audio and fires **`onBargeIn`**; a single ordinary word is dropped and the reply carries on.
+**Speaking in a gap** (`vad` mode). If the user starts speaking while the assistant is between two sentences (nothing sounding, the next sentence still being synthesised) and more of the reply arrives before the user has finished, two or more words (or a stop word) count as an interruption: that audio is removed and **`onBargeIn`** fires. One ordinary word is more likely an answer ("yes", "five") than a murmur, so it stays a turn of its own and the reply is left alone.
 
-**How fast it reacts.** In a conversation the VAD reports speech after 250 ms of it (`vad.minSpeechMs`; the VAD's own default of 400 ms never reported a lone "no", "stop" or "wait"). Measured in Chrome on a laptop with synthetic voices: the assistant goes quiet 250 to 550 ms after the user starts speaking. Whether it was a real interruption is decided when the user stops (`vad.minSilenceMs`, default 1200 ms, after the last word), so after a lone "okay" the assistant is silent for about two seconds before it carries on. Raise `vad.minSpeechMs` if room noise pauses the assistant too often.
+**After an interruption** `speak` and `speakSentences` queue nothing more from a reply that was still being synthesised, even without an abort signal. Audio your app queues itself with `enqueueAudioIntoPlayer`, and replies it starts later, are still yours to stop in **`onBargeIn`**.
+
+**How fast it reacts.** In a conversation the VAD reports speech after 250 ms of it (`vad.minSpeechMs`; with the VAD's own default of 400 ms a lone "no", "stop" or "wait" was never reported). Measured in Chrome on a laptop with synthetic voices: the assistant goes quiet 250 to 550 ms after the user starts speaking. Whether it was a real interruption is decided when the user stops (`vad.minSilenceMs`, default 1200 ms, after the last word), so after a lone "okay" the assistant is silent for about two seconds before it carries on. The recogniser opens only once the VAD has reported speech, so the start of a very short word can be missed by it; this has not been measured with a real microphone. Raise `vad.minSpeechMs` if room noise or the assistant's own voice pauses it too often.
 
 **Integration checklist (no extra SDK steps)**
 
@@ -193,7 +195,7 @@ One hook owns **neural VAD**, **Web Speech** (per utterance), **Piper TTS**, **s
 | Call your LLM in **`onFinalTranscript`** and **`await sts.speakSentences(reply)`**                                                      | Call **`clearSpeaking` / `stopAndClear`** in `onFinalTranscript` unless you intend to skip fillers            |
 | Abort in-flight agent fetch in **`onBargeIn`** (`AbortController`, etc.)                                                                | Run a separate audio player for fillers — they use the shared queue                                           |
 | Use **`getConversationHistory`** when fillers are enabled                                                                               | Assume **`onSpeakingChange(false)`** equals final text — UI can go idle on VAD end before `onFinalTranscript` |
-| Optional: **`pauseMicrophone` / `resumeMicrophone`** for AI-spoken intros (VAD stays on; filler timers pause/resume; queued audio kept) | Call **`discardQueuedBefore`** from app code unless you manage the queue yourself outside STS                 |
+| Optional: **`pauseMicrophone` / `resumeMicrophone`** for AI-spoken intros (VAD stays on; filler timers pause/resume; queued audio kept) | Call **`discardQueuedBefore`** / **`discardAgentAudio`** from app code unless you manage the queue yourself outside STS                 |
 
 **Microphone pause / resume** (STS only): `sts.pauseMicrophone()` stops Web Speech without emitting a final transcript; transcript text is kept. VAD keeps listening. **`resumeMicrophone()`** continues the same utterance. Filler LLM timers pause on mic pause and resume with remaining delay; audio already in the queue is not removed. See `sample-consumer` interview intro (`runInterviewStart` + pause/resume around `speakSentences`).
 
@@ -816,7 +818,7 @@ Combines STS controls + TTS speak helpers + shared `player` + `isPlaying`. See [
 
 | Return      | Description                                                                                                                                                    |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `player`    | `enqueue`, `stopAndClear`, `waitUntilIdle`, `discardQueuedBefore` (low-level; STS uses internally for smart barge), `configure`, `addPlayingChangeListener`, … |
+| `player`    | `enqueue`, `stopAndClear`, `waitUntilIdle`, `discardAgentAudio`, `discardFillers`, `getAgentQueueSize`, `discardQueuedBefore` (low-level; STS uses the first two for smart barge), `configure`, `addPlayingChangeListener`, … |
 | `isPlaying`, `queueSize`, `isSynthesizing` | React state synced from the shared player + synthesis tracker                                                                                                  |
 
 Singleton: one queue for the whole app unless you use `createSharedAudioPlayer()` for a separate instance.
@@ -1093,10 +1095,11 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 - **Interrupting the assistant (smart barge-in):**
   - Interruptions in Hindi and other non-Latin scripts are now recognised. Words were counted with Latin letters only, so "नहीं मुझे यह नहीं चाहिए" counted as zero words and the assistant carried on. Numbers count as words too.
   - After a confirmed interruption the rest of the old reply no longer plays. Sentences synthesised while the user was interrupting used to stay in the queue.
-  - Speaking while the assistant is between two sentences is treated as an interruption (see `smartBargeIn`). Before, the rest of the old reply played after the user's new turn, and a lone "okay" was sent as a full turn.
-  - A false alarm no longer leaves a filler to be spoken.
+  - Speaking while the assistant is between two sentences, with two or more words, is treated as an interruption (see `smartBargeIn`). Before, the rest of the old reply played after the user's new turn.
+  - `speak` and `speakSentences` stop queuing a reply once the user has interrupted it, with or without an abort signal.
+  - A false alarm cancels fillers not yet made and removes those already queued for it. (One being synthesised at that moment can still play.)
   - A lone short word ("no", "stop", "wait") is now heard, as an interruption and as an ordinary answer. In a conversation `vad.minSpeechMs` defaults to 250 instead of 400; set it to 400 for the old behaviour.
-  - New: `interruptWords` (extra single words that interrupt), Hindi stop words built in, `player.discardAgentAudio()` and `player.getAgentQueueSize()`.
+  - New: `interruptWords` (extra single words that interrupt), Hindi stop words built in, `player.discardAgentAudio()`, `player.discardFillers()` and `player.getAgentQueueSize()`. Chinese, Japanese and Thai, written without spaces, are split into words where the browser has `Intl.Segmenter`.
 - **`speech-to-speech/core`**: the same API without the hooks, for apps that do not use React. The main entry is unchanged.
 - All entry points (`speech-to-speech`, `/core`, `/react`, `/stt`, `/tts`, ESM and CJS) now share one audio queue, runtime and speech state. Previously each had its own copy.
 - **`setSpeechLogLevel`**: the console now shows only warnings and errors by default, and never the transcript. Use `"debug"` for the previous output.
