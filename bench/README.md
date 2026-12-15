@@ -1,0 +1,67 @@
+# Conversation bench
+
+A repeatable test of a spoken conversation in `stt.mode: "vad"`: voice clips are played into a stand-in microphone and the bench scores what the library does with them. It exists so that "the conversation feels right" has numbers that can be compared before and after a change.
+
+```bash
+powershell -File bench/make-clips.ps1   # once, Windows: makes the voice clips
+npm run bench                           # about 10 minutes, headless Chrome
+npm run bench -- --only=turn,pause      # some scenarios
+npm run bench -- --stt='{"vad":{"minSilenceMs":800}}' --label=short-silence
+```
+
+Needs Node 22 or newer and Google Chrome (`CHROME_PATH` if it is not in the usual place). Results go to `bench/results/<label>.json`.
+
+## What is real and what is a stand-in
+
+| Part | In the bench |
+| --- | --- |
+| Voice detector (Silero through `vad-web`) | Real |
+| Conversation layer, interruptions, the audio player | Real |
+| Microphone | Stand-in: a Web Audio graph. No real microphone is opened. |
+| Recogniser | Stand-in: scripted from each clip's word timings. Nothing is sent to a speech service. |
+| The assistant's voice | Stand-in: recorded clips returned in place of Piper. |
+| The user's voice | Computer voices, unless you add recordings (below). |
+
+So the bench tells you what the library does given a recogniser that behaves as modelled. It does not tell you what Chrome's recogniser returns for real speech, or what a real room or real loudspeakers do. Those need a person: see the wiki's "Open questions".
+
+## The recogniser model
+
+`model` in `main.ts`, overridable with `--model='{"audioStartMs":0}'`:
+
+| Setting | Default | Meaning | Where the number comes from |
+| --- | --- | --- | --- |
+| `audioStartMs` | 300 | Time from `start()` until audio is captured. Words said earlier are not heard. | `audiostart` fired 260 and 404 ms after `start()` in two runs, Chrome 159 on Windows. Two runs on one machine. |
+| `minHeardFraction` | 0.6 | Share of a word that must be captured for it to be recognised. | Assumed. |
+| `resultLagMs` | 300 | Delay before a word appears as an interim result. | Assumed. |
+| `finalAfterMs` | 800 | A pause this long makes the words so far final. | Assumed. |
+| `stopFlushMs` | 150 | Time from `stop()` to the last result and `end`. | Assumed. |
+| `idleEndMs` | 8000 | A session that hears nothing ends by itself. | Assumed. |
+| `hearsAssistant` | false | The recogniser also hears the assistant's voice, in full. Worst case for loudspeakers. | A switch, not a measurement. |
+
+If you measure any of these on a real browser, change the default and say how you measured it.
+
+## Scenarios and scores
+
+| Scenario | What happens | Scores |
+| --- | --- | --- |
+| `turn` | The user says a sentence or a one-word answer while the assistant is silent. | delivered or not, words lost at the start, total words lost, delay from end of speech to `onFinalTranscript` |
+| `pause` | A sentence with a thinking pause of 700, 1000 or 1500 ms in the middle. | cut off (a final transcript arrived during the pause) |
+| `stop-word` | "Stop", "wait", "no", "hold on", "pause" 1.5 s into the assistant's reply. | assistant went quiet, after how long; interruption confirmed; did it start talking again |
+| `interrupt` | A full sentence over the reply. | same |
+| `backchannel` | "Okay", "right" over the reply. | should pause and carry on, not count as an interruption |
+| `noise` | A burst, claps, a tone, key clicks, a hum over the reply. | should neither pause nor stop the assistant |
+| `echo` | The assistant's own voice fed back into the microphone at -6, -12, -20, -30 and -40 dB with nobody speaking, and no echo cancellation. | times it paused itself, times it interrupted itself |
+
+The echo scenario is harsher than a laptop, where the browser cancels most of the echo, and it is not the same as one.
+
+## Using recordings of real people
+
+Put 16 kHz mono WAV files in `bench/clips/` and list them in `bench/clips/meta.json`:
+
+```json
+[{ "id": "t1_asha", "file": "t1_asha.wav", "kind": "turn", "voice": "asha", "text": "My name is Asha." }]
+```
+
+`kind` is one of `turn`, `pre`, `post` (the two halves of a `pause` pair, ids ending `a_<voice>` and `b_<voice>`), `stop`, `interrupt`, `backchannel`, `agent`. Leave `words` out: the bench then spreads the words across the speech by their length. Run with `--voices=asha`. The assistant's reply clips (`kind: "agent"`, voice `f`) must stay.
+
+The clips are not committed to the repository.

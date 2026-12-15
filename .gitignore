@@ -13,3 +13,7 @@ copilot-instructions.md
 server
 # Prompt log is kept in a private repo, never here
 prompts-for-learning.md
+
+# Bench: generated voice clips and results
+bench/clips/
+bench/results/
