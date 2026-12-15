@@ -22,6 +22,12 @@ export interface SpeechRuntime {
   tts: TTSLogic | null;
   ttsReady: boolean;
   vad: VADController | null;
+  /**
+   * Counts confirmed interruptions. `speak` and `speakSentences` note it
+   * when they start and queue nothing once it has moved on: a reply that
+   * was still being synthesised when the user interrupted is out of date.
+   */
+  bargeEpoch: number;
 }
 
 export const speechRuntime: SpeechRuntime = globalSingleton<SpeechRuntime>(
@@ -34,6 +40,7 @@ export const speechRuntime: SpeechRuntime = globalSingleton<SpeechRuntime>(
     tts: null,
     ttsReady: false,
     vad: null,
+    bargeEpoch: 0,
   }),
 );
 
