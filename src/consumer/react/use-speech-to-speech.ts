@@ -63,6 +63,8 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
       },
       onRecognitionSetup: (setup) =>
         handlersRef.current.onRecognitionSetup?.(setup),
+      onListeningReady: (info) =>
+        handlersRef.current.onListeningReady?.(info),
       onMicrophonePauseChange: (paused) => {
         setMicPaused(paused);
         handlersRef.current.onMicrophonePauseChange?.(paused);

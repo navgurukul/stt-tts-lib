@@ -8,6 +8,7 @@ import type { VoiceDownloadProgress } from "../tts/piper-synthesizer.js";
 import type { AudioPlayerConfig } from "../tts/audio-player.js";
 import type { VADControllerOptions } from "../stt/vad-controller.js";
 import type {
+  ListeningReadyInfo,
   RecognitionMicrophone,
   RecognitionSetup,
   SpeechRecognitionFailure,
@@ -20,6 +21,7 @@ import type {
 import type { TranscriptDedupeMode } from "../stt/transcript-merge.js";
 
 export type {
+  ListeningReadyInfo,
   OnDeviceRecognitionMode,
   OnDeviceRecognitionQuality,
   OnDeviceRecognitionStatus,
@@ -64,6 +66,12 @@ export interface SpeechToTextInitConfig {
   onDeviceRecognition?: OnDeviceRecognitionMode;
   /** Passed to the browser when checking for and installing the language pack. */
   onDeviceQuality?: OnDeviceRecognitionQuality;
+  /**
+   * With `"prefer"`: how long `start` waits for the language pack before
+   * this session uses the browser's default recogniser. Default 1500;
+   * `0` never waits. Ignored by `"require"`, which always waits.
+   */
+  onDevicePackWaitMs?: number;
   /**
    * Experimental. `"managed"`: the library opens the microphone with echo
    * cancellation and gives that feed to recognition. Only takes effect
@@ -117,6 +125,12 @@ export interface SpeechToSpeechSttConfig {
   /** Passed to the browser when checking for and installing the language pack. */
   onDeviceQuality?: OnDeviceRecognitionQuality;
   /**
+   * With `"prefer"`: how long `start` waits for the language pack before
+   * this session uses the browser's default recogniser. Default 1500;
+   * `0` never waits. Ignored by `"require"`, which always waits.
+   */
+  onDevicePackWaitMs?: number;
+  /**
    * Experimental. `"managed"`: the library opens the microphone with echo
    * cancellation and gives that feed to recognition. Only takes effect
    * when the session is on-device (see `onDeviceRecognition`) on desktop
@@ -148,6 +162,13 @@ export interface SpeechToTextHandlers {
    * microphone feed. Fires once when first known, then only on a change.
    */
   onRecognitionSetup?: (setup: RecognitionSetup) => void;
+  /**
+   * The browser has actually started listening: after a start, a resume,
+   * and each silent restart. Starting returns before this, and the browser
+   * can take seconds to get there (on-device recognition especially), so
+   * show "listening" from here. `delayMs` is how long it took.
+   */
+  onListeningReady?: (info: ListeningReadyInfo) => void;
 }
 
 export interface SpeechToTextControls {
@@ -327,6 +348,12 @@ export interface SpeechToSpeechHandlers {
   onError?: (error: SpeechRecognitionFailure) => void;
   /** See {@link SpeechToTextHandlers.onRecognitionSetup}. */
   onRecognitionSetup?: (setup: RecognitionSetup) => void;
+  /**
+   * See {@link SpeechToTextHandlers.onListeningReady}. In `vad` mode
+   * recognition opens when the voice detector hears speech, so this fires
+   * once per utterance and `delayMs` is how much of its start was missed.
+   */
+  onListeningReady?: (info: ListeningReadyInfo) => void;
   /**
    * Prefer consumer-owned chat history for filler LLM context.
    * When omitted, the SDK keeps the last `maxHistoryTurns` turns internally.

@@ -77,6 +77,7 @@ export type {
   OnDeviceRecognitionStatus,
   RecognitionMicrophone,
   RecognitionSetup,
+  ListeningReadyInfo,
 } from "./consumer/types.js";
 
 export type { CompatibilityInfo } from "./stt/stt-logic.js";

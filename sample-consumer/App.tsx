@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  getOnDeviceRecognitionStatus,
   useSpeechToSpeech,
   useSpeechToText,
   useTextToSpeech,
@@ -53,6 +54,20 @@ function DemoApp() {
   const [sttOnDevice, setSttOnDevice] = useState<"off" | "prefer" | "require">("off");
   const [sttMicrophone, setSttMicrophone] = useState<"browser" | "managed">("browser");
   const [sttSetup, setSttSetup] = useState("");
+  const [sttLanguage, setSttLanguage] = useState("en-US");
+  const [sttPackStatus, setSttPackStatus] = useState("");
+
+  // Language packs differ by browser and operating system, so ask this one.
+  useEffect(() => {
+    let cancelled = false;
+    setSttPackStatus("");
+    void getOnDeviceRecognitionStatus(sttLanguage).then((status) => {
+      if (!cancelled) setSttPackStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sttLanguage]);
 
   const stt = useSpeechToText({
     onLog: (msg, level) => log(`[STT] ${msg}`, level || "info"),
@@ -65,6 +80,14 @@ function DemoApp() {
         ? "on this device"
         : `browser default (language pack: ${setup.onDeviceStatus})`;
       setSttSetup(`Processing: ${where} · Microphone: ${setup.microphone}`);
+    },
+    onListeningReady: (info) => {
+      log(
+        `[STT] Browser is listening: ${info.delayMs} ms after ${
+          info.restart ? "a silent restart" : "start"
+        }${info.onDevice ? " (on-device)" : ""}`,
+        "success",
+      );
     },
   });
 
@@ -270,11 +293,12 @@ function DemoApp() {
       continueOnSilence: true,
       silenceThresholdMs: 5000,
       preserveTranscriptOnStart: false,
+      language: sttLanguage,
       onDeviceRecognition: sttOnDevice,
       microphone: sttMicrophone,
     });
-    log("✓ Listening started", "success");
-  }, [log, stt.startTranscription, sttOnDevice, sttMicrophone]);
+    log(`Start asked for (${sttLanguage}); waiting for the browser`, "info");
+  }, [log, stt.startTranscription, sttLanguage, sttOnDevice, sttMicrophone]);
 
   const stopStt = useCallback(() => {
     stt.stopTranscription();
@@ -425,6 +449,10 @@ function DemoApp() {
       {tab === "stt" && (
         <SttPanel
           listening={stt.listening}
+          ready={stt.listeningReady}
+          language={sttLanguage}
+          packStatus={sttPackStatus}
+          onLanguageChange={setSttLanguage}
           transcript={stt.transcript}
           heardWords={stt.words}
           onDevice={sttOnDevice}

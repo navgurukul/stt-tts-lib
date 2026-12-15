@@ -46,6 +46,7 @@ export type {
   SpeechRecognitionFailure,
   RecognitionMicrophone,
   RecognitionSetup,
+  ListeningReadyInfo,
 } from "./stt-logic.js";
 export {
   supportsOnDeviceRecognition,
