@@ -14,6 +14,8 @@ server
 # Prompt log is kept in a private repo, never here
 prompts-for-learning.md
 
-# Bench: generated voice clips and results
+# Bench: generated voice clips, results, and runtime files the dev plugin copies in
 bench/clips/
 bench/results/
+bench/public/
+bench/dist-demo/
