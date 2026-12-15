@@ -463,10 +463,10 @@ In `vad` mode the VAD reports speech only after it has heard `minSpeechMs` of it
 With `listenAhead` Web Speech is already open while the conversation waits for the user. The VAD still decides when a turn starts and ends, and nothing else about turns changes:
 
 - Text is shown to the app (`onInterimTranscript`) only once the VAD has reported speech.
-- Words that Web Speech reported before the user began to speak (someone else in the room) are left out of the turn.
+- Words that Web Speech reported before the user began to speak (someone else in the room) are left out of the turn. If Web Speech has rewritten those words in the meantime, some of them can remain.
 - Web Speech is closed while the assistant speaks, and opens again when its reply is over. An answer that starts within about half a second of the assistant's last sound can still lose its first word.
 - After two minutes with no turn Web Speech is closed until the user next speaks.
-- If Web Speech fails while only waiting, nothing is reported: it is tried again when the user speaks, and a failure then reaches `onError` as before.
+- If Web Speech fails while only waiting, nothing is reported at that moment: it is tried again when the user speaks. `onError` is called if it fails again then, or if that turn comes out empty.
 
 `listenAhead: "always"` also keeps Web Speech open while the assistant speaks. A single word said over the assistant ("stop", "wait") is then heard, where otherwise Web Speech opens too late for it, and an answer given the moment the assistant finishes keeps its first word. Use it with headphones, or after checking on your devices that Web Speech does not pick up the loudspeaker: there is no filter yet for the assistant's own words, and words of its that Web Speech reports while the user is speaking can be taken for the user's.
 
