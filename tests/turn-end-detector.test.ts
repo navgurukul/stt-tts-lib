@@ -75,12 +75,18 @@ function setup(options: Partial<TurnEndDetectorOptions> = {}) {
     forMs(SPEECH, speechMs - 416);
   };
 
+  /** Frames that arrive all at once: the backlog after a check. */
+  const burst = (probability: number, count: number) => {
+    for (let i = 0; i < count; i++) {
+      detector.frame(probability, new Float32Array(FRAME_SAMPLES).fill(probability));
+    }
+  };
   /** Time passes with no audio processed (the model is running). */
   const block = (ms: number) => {
     now += ms;
   };
 
-  return { detector, log, events, checks, transcript, frames, forMs, flush, answer, startTurn, block };
+  return { detector, log, events, checks, transcript, frames, forMs, flush, answer, startTurn, block, burst };
 }
 
 describe("TurnEndDetector", () => {
@@ -219,10 +225,38 @@ describe("TurnEndDetector", () => {
     // The check holds the main thread for 320 ms: ten frames are not seen.
     t.block(320);
     await t.answer({ probability: 0.99, ms: 320 });
-    t.frames(SILENCE, 12);
+    t.burst(SILENCE, 12);
+    expect(t.log).toEqual(["start"]);
+    t.burst(SILENCE, 1);
+    expect(t.log).toEqual(["start", "reason:model", "end"]);
+  });
+
+  it("does not wait for missed frames for ever if the browser dropped them", async () => {
+    const t = setup();
+    t.startTurn();
+    t.forMs(SILENCE, 300);
+    // A slow phone: the check took a second, and those frames never arrive.
+    t.block(1000);
+    await t.answer({ probability: 0.99, ms: 1000 });
+    t.frames(SILENCE, 9);
     expect(t.log).toEqual(["start"]);
     t.frames(SILENCE, 1);
     expect(t.log).toEqual(["start", "reason:model", "end"]);
+  });
+
+  it("still opens a new turn after an early end when the silence timer is tiny", async () => {
+    const t = setup({ fallbackSilenceMs: 32 });
+    t.startTurn();
+    t.forMs(SILENCE, 300);
+    await t.answer({ probability: 0.95, ms: 400 });
+    t.frames(SILENCE, 3);
+    expect(t.log).toEqual(["start", "reason:model", "end"]);
+    // Words with ordinary gaps between them.
+    for (let i = 0; i < 4; i++) {
+      t.forMs(SPEECH, 130);
+      t.forMs(SILENCE, 100);
+    }
+    expect(t.log).toEqual(["start", "reason:model", "end", "start"]);
   });
 
   it("hears speech that resumed while the model was running", async () => {
@@ -232,8 +266,9 @@ describe("TurnEndDetector", () => {
     t.block(320);
     await t.answer({ probability: 0.99, ms: 320 });
     // The backlog: a little more silence, then the speaker carrying on.
-    t.frames(SILENCE, 4);
-    t.forMs(SPEECH, 400);
+    t.burst(SILENCE, 4);
+    t.burst(SPEECH, 6);
+    t.forMs(SPEECH, 200);
     t.forMs(SILENCE, 150);
     expect(t.log).toEqual(["start"]);
   });

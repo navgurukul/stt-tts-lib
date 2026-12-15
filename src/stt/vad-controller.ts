@@ -69,6 +69,16 @@ const DEFAULT_SMART_PAUSE_MS = 200;
 const DEFAULT_SMART_MAX_WAIT_MS = 3000;
 /** Length of one frame of the v5 VAD model (512 samples at 16 kHz). */
 const VAD_FRAME_MS = 32;
+/** The VAD's window must outlast the pause, the check and its confirmation. */
+const SMART_MIN_WAIT_AFTER_PAUSE_MS = 1000;
+
+/** A usable number of milliseconds, or the default. */
+function msOr(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : fallback;
+}
+
 /** With no recogniser to wait for, the transcript counts as long settled. */
 const TRANSCRIPT_NOT_WATCHED = Number.POSITIVE_INFINITY;
 
@@ -126,9 +136,20 @@ export class VADController {
     negativeSpeechThreshold: number,
   ): { detector: TurnEndDetector; maxWaitMs: number } {
     const smart = this.options?.smartTurn ?? {};
-    const pauseMs = Math.max(VAD_FRAME_MS, smart.pauseMs ?? DEFAULT_SMART_PAUSE_MS);
-    const maxWaitMs = Math.max(pauseMs, smart.maxWaitMs ?? DEFAULT_SMART_MAX_WAIT_MS);
-    const threshold = Math.min(1, Math.max(0, smart.threshold ?? 0.5));
+    const pauseMs = Math.max(
+      VAD_FRAME_MS,
+      msOr(smart.pauseMs, DEFAULT_SMART_PAUSE_MS),
+    );
+    // Shorter than this and the VAD would close the turn before the model
+    // has been asked and its answer confirmed.
+    const maxWaitMs = Math.max(
+      pauseMs + SMART_MIN_WAIT_AFTER_PAUSE_MS,
+      msOr(smart.maxWaitMs, DEFAULT_SMART_MAX_WAIT_MS),
+    );
+    const rawThreshold = smart.threshold ?? 0.5;
+    const threshold = Number.isFinite(rawThreshold)
+      ? Math.min(1, Math.max(0, rawThreshold))
+      : 0.5;
 
     // Set-up can run again after a failed VAD load: drop the earlier model.
     this.turnModel?.dispose();
@@ -258,6 +279,8 @@ export class VADController {
 
   public async start(): Promise<void> {
     const vad = await this.getOrCreateVad();
+    // If the model could not be downloaded earlier, try again now.
+    void this.turnModel?.load();
     if (vad.listening) {
       this.running = true;
       return;

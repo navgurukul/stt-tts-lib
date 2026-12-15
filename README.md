@@ -734,7 +734,7 @@ In `"vad"` mode the library decides that the user has finished speaking when the
 
 - **Finished** → the turn ends straight away. In a laptop test this was about 0.7 seconds after the last word, against 1.3 with the default timer.
 - **Not finished** → the library keeps listening, for up to `maxWaitMs` of silence (3 seconds by default).
-- **Model not available** (download blocked, out of memory) → the plain silence timer is used, exactly as without this option.
+- **Model not available** (download blocked, out of memory) → the plain silence timer is used, about as without this option. The download is tried again the next time listening starts.
 
 ```typescript
 await sts.initialize({
@@ -768,7 +768,7 @@ What to know before you turn it on:
 
 - **It has not been tested with real voices yet.** On 24 computer-generated English phrases, 10 of 12 complete sentences ended early and correctly; the other 2 were judged "not finished" and would have waited the full 3 seconds. Of 12 phrases cut off mid-sentence, 9 were held open and 3 were ended early. Results moved between runs. Test with your own users before relying on it.
 - The model's answer is wrong sometimes, in both directions. A wrong "finished" ends the turn sooner than the silence timer would have. A wrong "not finished" makes the user wait `maxWaitMs`. Raise `threshold` to be cut off less often; lower `maxWaitMs` to wait less.
-- Each check takes about 0.2 seconds on a laptop and runs on the main thread, so the page does not respond during it. Expect longer on phones. `onTurnCheck` reports the time of every check.
+- Each check takes about 0.2 seconds on a laptop and runs on the main thread, so the page does not respond during it. Expect longer on phones. `onTurnCheck` reports the time of each check whose answer was used.
 - After the model says "finished", the library waits until speech recognition has gone quiet (up to 0.9 seconds), so the last words are not lost.
 - When the model wrongly ends a turn and the speaker carries on, the rest is a new turn; the model judges it without the first part.
 - It works in `useSpeechToSpeech` with `mode: "vad"` only.

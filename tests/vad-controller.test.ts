@@ -285,14 +285,59 @@ describe("VADController, smart end of turn", () => {
     expect(checks).toEqual([]);
   });
 
-  it("clamps out-of-range settings", async () => {
+  it("keeps the VAD window long enough for the model to be asked and answer", async () => {
+    modelAnswers(0.95);
+    const controller = new VADController({
+      endOfTurn: "smart",
+      smartTurn: { pauseMs: 600, maxWaitMs: 100, threshold: 7 },
+    });
+    const { log, checks } = listen(controller);
+    await controller.prepare();
+    await settle();
+    const options = mocks.vadOptions[0];
+    expect(options.redemptionMs).toBe(1600);
+
+    // A threshold above 1 is treated as 1: 0.95 is not enough to end the turn.
+    feed(options, 0.9, 420);
+    options.onSpeechRealStart();
+    feed(options, 0.01, 640);
+    await settle();
+    feed(options, 0.01, 200);
+    expect(checks[0]).toMatchObject({ type: "check", probability: 0.95, complete: false });
+    expect(log).toEqual(["start"]);
+  });
+
+  it("falls back to the defaults for settings that are not numbers", async () => {
     modelAnswers(0.5);
     const controller = new VADController({
       endOfTurn: "smart",
-      smartTurn: { pauseMs: 5000, maxWaitMs: 1000, threshold: 7 },
+      smartTurn: { pauseMs: Number.NaN, maxWaitMs: Number.NaN, threshold: Number.NaN },
     });
     await controller.prepare();
-    // The VAD window is never shorter than the pause that triggers a check.
-    expect(mocks.vadOptions[0].redemptionMs).toBe(5000);
+    expect(mocks.vadOptions[0].redemptionMs).toBe(3000);
+  });
+
+  it("tries the model download again the next time listening starts", async () => {
+    vi.stubGlobal("caches", undefined);
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue(new Response(new Uint8Array(1_200_000)));
+    vi.stubGlobal("fetch", fetchMock);
+    mocks.createSession.mockResolvedValue({
+      inputNames: ["input_features"],
+      outputNames: ["logits"],
+      run: vi.fn(async () => ({ logits: { data: [0.9] } })),
+      release: vi.fn(async () => {}),
+    });
+    const controller = new VADController({ endOfTurn: "smart" });
+    await controller.prepare();
+    await settle();
+    expect(mocks.createSession).not.toHaveBeenCalled();
+
+    await controller.start();
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mocks.createSession).toHaveBeenCalledTimes(1);
   });
 });

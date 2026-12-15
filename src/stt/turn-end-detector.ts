@@ -74,6 +74,14 @@ const CONFIRM_FRAMES = 3;
 const TRANSCRIPT_QUIET_MS = 350;
 /** ...but never longer than this after the model's answer. */
 const SETTLE_CAP_MS = 900;
+/**
+ * Frames that built up during a check arrive within a few milliseconds. If
+ * this long has passed since the answer, they have all arrived (or the
+ * browser dropped them), so stop waiting for their number.
+ */
+const BACKLOG_WAIT_MS = 300;
+/** A pause this long between noises starts the count towards a new turn again. */
+const MIN_NOISE_RESET_MS = 500;
 /** Audio kept from before the moment a turn is recognised as started. */
 const PRE_TURN_MS = 300;
 
@@ -167,7 +175,10 @@ export class TurnEndDetector {
         // Scattered noises must not add up to a turn: after a silence as
         // long as the plain timer's, start counting again.
         this.closedQuietMs += frameMs;
-        if (this.closedQuietMs >= this.options.fallbackSilenceMs) {
+        if (
+          this.closedQuietMs >=
+          Math.max(this.options.fallbackSilenceMs, MIN_NOISE_RESET_MS)
+        ) {
           this.closedSpeechMs = 0;
         }
       }
@@ -188,10 +199,11 @@ export class TurnEndDetector {
 
     if (this.state === "settling") {
       this.settleFrames++;
-      if (
-        this.settleFrames >= this.settleFramesNeeded &&
-        this.transcriptSettled()
-      ) {
+      const backlogHeard =
+        this.settleFrames >= this.settleFramesNeeded ||
+        (this.settleFrames >= CONFIRM_FRAMES &&
+          this.deps.now() - this.settleStartedAt >= BACKLOG_WAIT_MS);
+      if (backlogHeard && this.transcriptSettled()) {
         this.toClosed();
         this.endTurn("model", this.silenceMs);
       }
