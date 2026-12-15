@@ -32,6 +32,7 @@ npm install speech-to-speech onnxruntime-web
 Peer dependencies (install in your app):
 
 - **`onnxruntime-web`** — Piper TTS and VAD inference in the browser
+- **`react`** (optional) — only for the hooks. Apps without React import from `speech-to-speech/core` (see [non-React helpers](#advanced-non-react--imperative-helpers))
 - **`vite`** (optional) — only if you import `speech-to-speech/vite`
 
 `@ricky0123/vad-web` is bundled as a dependency of `speech-to-speech` for neural VAD; the Vite plugin copies its `dist` assets to `/vad/` at dev/build time. You do **not** need to vendor VAD source into your repo.
@@ -158,7 +159,7 @@ player.getQueueSize();
 ```
 
 - **`isPlaying`**, **`queueSize`**, **`isSynthesizing`** (React state) stay in sync with the shared queue and in-flight Piper work.
-- Vanilla apps: **`getSpeechAudioState()`** and **`addSpeechAudioStateListener()`** from `speech-to-speech`.
+- Vanilla apps: **`getSpeechAudioState()`** and **`addSpeechAudioStateListener()`** from `speech-to-speech/core`.
 - **`isPlaying`** also updates via `addPlayingChangeListener` (safe alongside STS agent callbacks).
 - **`setPlayingChangeCallback`** replaces a single callback — prefer listeners if multiple subsystems subscribe.
 
@@ -402,7 +403,18 @@ Advanced: pass `completeFiller` on `heuristics`, or `createFillerCompletionFromS
 
 ### Advanced: non-React / imperative helpers
 
-The package exports **`initializeSpeechToText`**, **`initializeTextToSpeech`**, **`initializeSpeechToSpeech`**, and **`prefetchTextToSpeechAssets`** for vanilla TS or custom frameworks. Imperative `createSpeechTo*Controls` helpers exist in source for hooks but are **not** on the main package export — React apps should use the hooks.
+The package exports **`initializeSpeechToText`**, **`initializeTextToSpeech`**, **`initializeSpeechToSpeech`**, and **`prefetchTextToSpeechAssets`** for vanilla TS or custom frameworks.
+
+**Apps without React** (vanilla, Vue, Svelte, …) import these from **`speech-to-speech/core`**. That entry has everything the main entry has except the hooks, and does not need `react` installed. The main `speech-to-speech` entry includes the hooks and therefore needs React. Both entries share one audio queue and one runtime, so a page can use either.
+
+```ts
+import {
+  initializeTextToSpeech,
+  getSpeechAudioState,
+  setSpeechLogLevel,
+} from "speech-to-speech/core";
+```
+ Imperative `createSpeechTo*Controls` helpers exist in source for hooks but are **not** on the main package export — React apps should use the hooks.
 
 | React hook          | Imperative preload (optional)                                  |
 | ------------------- | -------------------------------------------------------------- |
@@ -664,6 +676,9 @@ import {
   addSpeechAudioStateListener,
 } from "speech-to-speech";
 
+// Same helpers without the hooks, for apps that do not use React
+import { initializeTextToSpeech } from "speech-to-speech/core";
+
 // Vite dev/build plugin (vite.config.ts only — Node)
 import { speechAssetsPlugin } from "speech-to-speech/vite";
 ```
@@ -672,6 +687,67 @@ Optional utilities (not hooks): `cleanTextForTTS` from `speech-to-speech/tts`.
 `createSpeechService` is deprecated on the main export.
 
 The `speech-to-speech/stt` and `speech-to-speech/tts` subpaths expose low-level classes used internally by the hooks; they are not documented for app integration.
+
+## Errors, repeated words, and logging
+
+### Recognition errors — `onError`
+
+When speech recognition cannot continue, listening stops and `onError` is called with `{ code, message }`. This happens when the microphone is denied (`not-allowed`) or missing (`audio-capture`), the language is unsupported (`language-not-supported`), the browser blocks the service (`service-not-allowed`), or the browser fails five times in a row straight after starting (for example `network` while offline). Ordinary silence (`no-speech`) and the browser's routine session restarts are still handled silently.
+
+```tsx
+const stt = useSpeechToText({
+  onError: ({ code, message }) => {
+    // listening is already false here
+    showBanner(code === "not-allowed" ? "Please allow the microphone." : message);
+  },
+});
+```
+
+`onFinalTranscript` is not called for an error. What was heard before it is still in `transcript` (hook) / `getTranscript()` (imperative). `useSpeechToSpeech` accepts the same `onError` handler.
+
+### Repeated words — `transcriptDedupe`
+
+| Value                  | Behaviour                                                                                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"boundary"` (default) | Keeps what the speaker said, including deliberate repeats ("no no no", "very very good"). Only text repeated where the browser restarted a recognition session is removed. |
+| `"aggressive"`         | Behaviour up to 1.0.10: every repeated word or phrase is collapsed, including deliberate ones. Use this if you see duplicated text on a device.   |
+| `"off"`                | Text is joined exactly as the browser delivered it.                                                                                               |
+
+Set it on `startTranscription({ transcriptDedupe })` / `initializeSpeechToText`, or on `stt` in the speech-to-speech config.
+
+### Voice download progress — `onDownloadProgress`
+
+The first use of a voice downloads its model (tens of megabytes). Pass `onDownloadProgress` in the TTS config to show progress; it receives `{ loaded, total, percent }` and is not called once the voice is stored in the browser.
+
+```ts
+await tts.initialize({
+  voiceId: "en_US-hfc_female-medium",
+  onDownloadProgress: ({ percent }) => setProgress(percent ?? 0),
+});
+```
+
+### Console logging — `setSpeechLogLevel`
+
+The library prints only warnings and errors to the console by default, and never the transcript. To see the detailed trace while debugging:
+
+```ts
+import { setSpeechLogLevel } from "speech-to-speech";
+
+setSpeechLogLevel("debug"); // "silent" | "error" | "warn" (default) | "info" | "debug"
+```
+
+The `onLog` handlers are not affected and still receive every message.
+
+### Where assets come from
+
+| Asset                          | Default source                                   | Self-hosting                                                                                  |
+| ------------------------------ | ------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| ONNX Runtime WASM, VAD model (speech-to-speech) | Your own app (`/ort/`, `/vad/` via the Vite plugin) | Already self-hosted.                                                              |
+| ONNX Runtime WASM (Piper TTS)  | jsDelivr CDN, for the `onnxruntime-web` version you installed | Pass `wasmPaths.onnxWasm`, for example `"/ort/"` when you use the Vite plugin.       |
+| Piper phonemizer (WASM + data) | jsDelivr CDN, then kept in the browser Cache API | Pass `wasmPaths` with your own URLs.                                                          |
+| Piper voice models             | Hugging Face, then kept in browser storage (OPFS) | Not configurable yet: the download location is fixed in `@realtimex/piper-tts-web`.           |
+
+So a first run needs the network for the phonemizer (unless self-hosted) and for the voice; later runs work from the browser's stored copies.
 
 ## API Reference (hooks)
 
@@ -945,7 +1021,9 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 | No transcript                      | Check microphone permissions. **STT:** `startTranscription()`. **STS:** `startConversation()` **and** `startTranscription()`.                               |
 | Transcript stops (STT hook)        | With `continueOnSilence: true`, Web Speech may rotate silently — use `onInterimTranscript` for live UI; final needs `stopTranscription()`.                    |
 | `onFinalTranscript` never fires    | **STT:** `continueOnSilence: true` → call `stopTranscription()`; `false` → speak first, then wait `silenceThresholdMs` after last result. **STS `vad`:** VAD end of utterance. **STS `manual`:** call `pauseTranscription()` or `stopTranscription()`. |
-| Duplicated words in final          | Fixed in v0.1.5. If you still see duplicates, ensure you are on ≥ 0.1.5 — the old `sessionDurationMs` / `interimSaveIntervalMs` timer path no longer runs. |
+| Duplicated words in final          | Fixed in v0.1.5. If you still see duplicates on a device, set `transcriptDedupe: "aggressive"` (see [Repeated words](#repeated-words--transcriptdedupe)) and report the browser. |
+| Repeated words are missing         | Versions up to 1.0.10 collapsed every repeat ("no no no" → "no"). Later versions keep them by default (`transcriptDedupe: "boundary"`).                    |
+| Listening stops with no transcript | Handle `onError` — the microphone was denied or missing, or the browser kept failing (see [Recognition errors](#recognition-errors--onerror)).             |
 
 ### VAD / speech-to-speech
 
@@ -982,10 +1060,14 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 ## Build & Scripts
 
 ```bash
-npm run build   # Bundle with tsup (ESM/CJS + d.ts) into dist/
-npm run lint    # Type-check with tsc --noEmit
-npm run clean   # Remove dist/
+npm run build        # Bundle with tsup (ESM/CJS + d.ts) into dist/
+npm run lint         # Type-check with tsc --noEmit
+npm test             # Unit tests (Vitest + jsdom)
+npm run check:dist   # After a build: verify entry points and that /core has no React import
+npm run clean        # Remove dist/
 ```
+
+Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`).
 
 ## Built With
 
@@ -997,6 +1079,23 @@ npm run clean   # Remove dist/
 - **[Web Audio API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Audio_API)** - Audio processing
 
 ## Changelog
+
+### Unreleased
+
+- **Transcripts keep repeated words.** "no no no" is no longer turned into "no". Only text repeated across a browser recognition restart is removed. New option **`transcriptDedupe`** (`"boundary"` default, `"aggressive"` for the old behaviour, `"off"`).
+- **`onError`** on `useSpeechToText` / `useSpeechToSpeech`: microphone denied or missing, unsupported language, and repeated browser failures now stop listening and are reported, instead of restarting silently for ever. The STT hook's `listening` goes back to `false`.
+- Recognition no longer stays dead when a restarted session fails straight away, or when `start` follows `stop` before the browser has closed the previous session.
+- Results that the browser delivers after a session was stopped are no longer counted twice.
+- **`speech-to-speech/core`**: the same API without the hooks, for apps that do not use React. The main entry is unchanged.
+- All entry points (`speech-to-speech`, `/core`, `/react`, `/stt`, `/tts`, ESM and CJS) now share one audio queue, runtime and speech state. Previously each had its own copy.
+- **`setSpeechLogLevel`**: the console now shows only warnings and errors by default, and never the transcript. Use `"debug"` for the previous output.
+- **TTS could not start on a fresh install** ("No graph was found in the protobuf"): Piper always loaded ONNX Runtime's WASM for one fixed version from a CDN, whatever `onnxruntime-web` version the app had installed. The WASM is now loaded for the installed version, and `wasmPaths.onnxWasm` is honoured when you pass it (it was ignored before). A failed `initialize()` can also be retried without reloading the page.
+- **`onDownloadProgress`** in the TTS config for the first-time voice download.
+- TTS audio is read straight from Piper's WAV output instead of creating an `AudioContext` per sentence. `sampleRate` in synthesis results is now the voice's own rate (22050 for most voices) rather than the output device's.
+- WASM cache: results are kept per URL, a failed download is retried on the next call, and self-hosted `wasmPaths` are no longer copied into memory.
+- Packaging: `onnxruntime-web` is declared as the peer dependency it always was (the old `@onnxruntime/web` / `@onnxruntime/node` entries named packages that do not exist); CommonJS consumers get their own type declarations.
+- `createOrtEnvironment` / `ensureOrtReady` are marked deprecated: they never configured ONNX Runtime.
+- Unit tests and a GitHub Actions check for type-check, tests and build.
 
 ### v1.0.10
 
