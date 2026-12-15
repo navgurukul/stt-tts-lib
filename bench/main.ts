@@ -669,7 +669,9 @@ async function overAssistant(
   // A pause is the conversation layer telling the player to pause, not a
   // silence: the assistant is also silent between two sentences.
   const quietAt = session.pauses.find((t) => t >= said.start - 50) ?? null;
-  const confirmedAt = session.bargeIns[0] ?? null;
+  // An interruption confirmed before the user's clip began was not theirs.
+  const confirmedAt = session.bargeIns.find((t) => t >= said.start - 50) ?? null;
+  const selfInterrupted = session.bargeIns.some((t) => t < said.start - 50);
   // "Resumed" means the assistant was heard again after it was paused.
   const resumed = quietAt !== null && agentSoundedBetween(quietAt + QUIET_MS, watchUntil);
   const final = session.finals[0];
@@ -679,6 +681,7 @@ async function overAssistant(
     paused: quietAt !== null,
     quietAfterMs: quietAt !== null ? Math.round(quietAt - said.start) : null,
     confirmed: confirmedAt !== null,
+    selfInterrupted,
     confirmedAfterMs: confirmedAt !== null ? Math.round(confirmedAt - said.start) : null,
     resumed,
     heard: final?.text ?? "",

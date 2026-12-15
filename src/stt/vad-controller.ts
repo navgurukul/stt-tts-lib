@@ -463,9 +463,10 @@ export class VADController {
 
   /**
    * How loud the microphone has been over the last `windowMs` (RMS, full
-   * scale 1). 0 when no frames arrived in that time.
+   * scale 1). `null` when no frames arrived in that time: the microphone
+   * is not open, or has stalled. That is not the same as silence.
    */
-  public getInputLevel(windowMs = 100): number {
+  public getInputLevel(windowMs = 100): number | null {
     const since = Date.now() - windowMs;
     let sum = 0;
     let count = 0;
@@ -474,7 +475,7 @@ export class VADController {
       sum += frame.rms * frame.rms;
       count += 1;
     }
-    return count === 0 ? 0 : Math.sqrt(sum / count);
+    return count === 0 ? null : Math.sqrt(sum / count);
   }
 
   /** Milliseconds of speech the detector has heard since `time` (at most the last second). */

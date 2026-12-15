@@ -762,7 +762,9 @@ initialize({ stt, tts, echoGuard: false });           // off
 - If the user starts to answer before the detector has let go of the echo, the guard starts the turn itself once the room is quiet.
 - The first time the assistant speaks, the guard needs about a tenth of a second of its voice before it has an opinion; until then speech is taken as the user's, as before.
 - Where there is an echo, a loud noise during a reply can pause the assistant for a moment (it carries on, as after any sound with no words). Without the guard the echo itself would do that all the time.
-- A player of your own needs `getOutputLevel()` for the guard to work; without it the guard is off.
+- The guard finds a delay between loudspeaker and microphone of up to 0.8 s. With a slower loudspeaker (some wireless ones) it is of little use; turn it off there.
+- It compares loudness, nothing else. It has been measured only on a simulated echo with no echo cancellation; how it behaves with a real room and the browser's echo cancellation is not yet known.
+- A player of your own needs `getOutputLevel()` for the guard to work, and `addPlayingChangeListener()` if your app also sets `setPlayingChangeCallback`; without them the guard is off.
 
 ### Repeated words — `transcriptDedupe`
 

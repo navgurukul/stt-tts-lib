@@ -32,8 +32,8 @@ export const OUTPUT_SILENT = 0.002;
  * measured, this many samples (150 ms) is assumed.
  */
 const DEFAULT_LAG = 3;
-/** The longest delay looked for (400 ms). */
-const MAX_LAG = 8;
+/** The longest delay looked for (800 ms: wireless loudspeakers are slow). */
+const MAX_LAG = 16;
 
 /** Power of the `WINDOW` samples ending at `end`; samples before the stretch count as silence. */
 function power(levels: number[], end: number): number {
@@ -55,7 +55,8 @@ export class EchoGuard {
 
   /** @param marginDb how much louder than the echo the microphone must be. */
   constructor(marginDb = 6) {
-    this.margin = 10 ** (marginDb / 20);
+    const db = Number.isFinite(marginDb) && marginDb >= 0 ? marginDb : 6;
+    this.margin = 10 ** (db / 20);
   }
 
   /**
@@ -71,7 +72,7 @@ export class EchoGuard {
       this.mic.shift();
       this.out.shift();
     }
-    if (this.mic.length >= 10 && this.mic.length % 5 === 0) this.measureLag();
+    if (this.mic.length % 5 === 0) this.measureLag();
     const ratio = this.ratioNow();
     if (ratio !== null) {
       this.ratios.push(ratio);
@@ -101,24 +102,27 @@ export class EchoGuard {
    */
   private measureLag(): void {
     const n = this.mic.length;
+    // Early in a stretch only short delays can be judged: each needs at
+    // least 12 pairs (600 ms) to be compared over.
+    const maxLag = Math.min(MAX_LAG, n - 12);
+    if (maxLag < 0) return;
     let best = -1;
     let bestAt = this.lag;
-    for (let lag = 0; lag <= MAX_LAG; lag++) {
+    for (let lag = 0; lag <= maxLag; lag++) {
       let sumA = 0;
       let sumB = 0;
       let count = 0;
-      for (let i = MAX_LAG; i < n; i++) {
+      for (let i = maxLag; i < n; i++) {
         sumA += this.mic[i];
         sumB += this.out[i - lag];
         count += 1;
       }
-      if (count < 8) return;
       const meanA = sumA / count;
       const meanB = sumB / count;
       let cov = 0;
       let varA = 0;
       let varB = 0;
-      for (let i = MAX_LAG; i < n; i++) {
+      for (let i = maxLag; i < n; i++) {
         const a = this.mic[i] - meanA;
         const b = this.out[i - lag] - meanB;
         cov += a * b;
@@ -132,7 +136,13 @@ export class EchoGuard {
         bestAt = lag;
       }
     }
-    if (best >= 0.6) this.lag = bestAt;
+    if (best >= 0.6 && bestAt !== this.lag) {
+      this.lag = bestAt;
+      // Ratios taken with the wrong delay compare the microphone with the
+      // wrong moment: at the start of a sentence they say "no echo".
+      this.ratios = [];
+      this.louderFor = 0;
+    }
   }
 
   /**
