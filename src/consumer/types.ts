@@ -7,10 +7,24 @@ import type { WasmPaths } from "../tts/wasm-cache.js";
 import type { VoiceDownloadProgress } from "../tts/piper-synthesizer.js";
 import type { AudioPlayerConfig } from "../tts/audio-player.js";
 import type { VADControllerOptions } from "../stt/vad-controller.js";
-import type { SpeechRecognitionFailure } from "../stt/stt-logic.js";
+import type {
+  RecognitionMicrophone,
+  RecognitionSetup,
+  SpeechRecognitionFailure,
+} from "../stt/stt-logic.js";
+import type {
+  OnDeviceRecognitionMode,
+  OnDeviceRecognitionQuality,
+  OnDeviceRecognitionStatus,
+} from "../stt/recognition-capabilities.js";
 import type { TranscriptDedupeMode } from "../stt/transcript-merge.js";
 
 export type {
+  OnDeviceRecognitionMode,
+  OnDeviceRecognitionQuality,
+  OnDeviceRecognitionStatus,
+  RecognitionMicrophone,
+  RecognitionSetup,
   SpeechRecognitionFailure,
   TranscriptDedupeMode,
   VoiceDownloadProgress,
@@ -41,6 +55,25 @@ export interface SpeechToTextInitConfig {
   transcriptDedupe?: TranscriptDedupeMode;
   /** BCP-47 language tag for Web Speech (default: `en-US`). */
   language?: string;
+  /**
+   * Where the browser turns speech into text. Default `"off"`: the browser
+   * decides (a web service in Chrome). `"prefer"`: on the device when the
+   * browser and language allow it. `"require"`: on the device only, and
+   * listening fails with `on-device-unavailable` otherwise.
+   */
+  onDeviceRecognition?: OnDeviceRecognitionMode;
+  /** Passed to the browser when checking for and installing the language pack. */
+  onDeviceQuality?: OnDeviceRecognitionQuality;
+  /**
+   * Experimental. `"managed"`: the library opens the microphone with echo
+   * cancellation and gives that feed to recognition (desktop Chrome / Edge
+   * 135+; elsewhere same as the default). If the browser returns no text
+   * for that feed, the library switches back to the browser's own.
+   * Default `"browser"`: the browser's own feed.
+   */
+  microphone?: "browser" | "managed";
+  /** Overrides the audio constraints used by `microphone: "managed"`. */
+  microphoneConstraints?: MediaTrackConstraints;
   /**
    * When `true`, a new {@link SpeechToTextControls.startTranscription} keeps
    * text from prior stops on the same STT instance; only the in-flight session
@@ -74,6 +107,25 @@ export interface SpeechToSpeechSttConfig {
   preserveTranscriptOnStart?: boolean;
   /** See {@link SpeechToTextInitConfig.transcriptDedupe}. Default `"boundary"`. */
   transcriptDedupe?: TranscriptDedupeMode;
+  /**
+   * Where the browser turns speech into text. Default `"off"`: the browser
+   * decides (a web service in Chrome). `"prefer"`: on the device when the
+   * browser and language allow it. `"require"`: on the device only, and
+   * listening fails with `on-device-unavailable` otherwise.
+   */
+  onDeviceRecognition?: OnDeviceRecognitionMode;
+  /** Passed to the browser when checking for and installing the language pack. */
+  onDeviceQuality?: OnDeviceRecognitionQuality;
+  /**
+   * Experimental. `"managed"`: the library opens the microphone with echo
+   * cancellation and gives that feed to recognition (desktop Chrome / Edge
+   * 135+; elsewhere same as the default). If the browser returns no text
+   * for that feed, the library switches back to the browser's own.
+   * Default `"browser"`: the browser's own feed.
+   */
+  microphone?: "browser" | "managed";
+  /** Overrides the audio constraints used by `microphone: "managed"`. */
+  microphoneConstraints?: MediaTrackConstraints;
   vad?: SpeechToSpeechVadConfig;
   heuristics?: SpeechToSpeechHeuristics;
 }
@@ -91,6 +143,11 @@ export interface SpeechToTextHandlers {
    * already stopped; `onFinalTranscript` is not called.
    */
   onError?: (error: SpeechRecognitionFailure) => void;
+  /**
+   * What listening is actually using: on-device or not, and which
+   * microphone feed. Fires once when first known, then only on a change.
+   */
+  onRecognitionSetup?: (setup: RecognitionSetup) => void;
 }
 
 export interface SpeechToTextControls {
@@ -268,6 +325,8 @@ export interface SpeechToSpeechHandlers {
    * missing, unsupported language, repeated browser failures).
    */
   onError?: (error: SpeechRecognitionFailure) => void;
+  /** See {@link SpeechToTextHandlers.onRecognitionSetup}. */
+  onRecognitionSetup?: (setup: RecognitionSetup) => void;
   /**
    * Prefer consumer-owned chat history for filler LLM context.
    * When omitted, the SDK keeps the last `maxHistoryTurns` turns internally.

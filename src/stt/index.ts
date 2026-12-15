@@ -44,5 +44,18 @@ export {
 export type {
   CompatibilityInfo,
   SpeechRecognitionFailure,
+  RecognitionMicrophone,
+  RecognitionSetup,
 } from "./stt-logic.js";
+export {
+  supportsOnDeviceRecognition,
+  getOnDeviceRecognitionStatus,
+  installOnDeviceRecognition,
+  supportsRecognitionAudioTrack,
+} from "./recognition-capabilities.js";
+export type {
+  OnDeviceRecognitionMode,
+  OnDeviceRecognitionQuality,
+  OnDeviceRecognitionStatus,
+} from "./recognition-capabilities.js";
 export type { TranscriptDedupeMode } from "./transcript-merge.js";

@@ -20,7 +20,19 @@ export class FakeSpeechRecognition {
     return instance;
   }
 
+  /**
+   * On-device language packs, as the static `available()` / `install()`
+   * report them. Left undefined, the browser has no on-device recognition.
+   */
+  static packStatus: string | undefined;
+  /** What `install()` resolves with; a promise models a slow download. */
+  static installResult: boolean | Promise<boolean> = true;
+  static installCalls = 0;
+
   lang = "";
+  processLocally = false;
+  /** The track (or null) each `start()` was given, and its on-device flag. */
+  starts: { track: unknown; processLocally: boolean }[] = [];
   interimResults = false;
   continuous = false;
   maxAlternatives = 1;
@@ -45,12 +57,16 @@ export class FakeSpeechRecognition {
     this.listeners.get(type)?.delete(listener);
   }
 
-  start(): void {
+  start(track?: unknown): void {
     this.startCalls++;
     if (this.open) {
       throw new DOMException("recognition has already started", "InvalidStateError");
     }
     this.open = true;
+    this.starts.push({
+      track: track ?? null,
+      processLocally: this.processLocally,
+    });
   }
 
   stop(): void {
@@ -96,6 +112,32 @@ export class FakeSpeechRecognition {
 
 export function installFakeSpeechRecognition(): void {
   FakeSpeechRecognition.instances = [];
+  FakeSpeechRecognition.packStatus = undefined;
+  FakeSpeechRecognition.installResult = true;
+  FakeSpeechRecognition.installCalls = 0;
+  const ctor = FakeSpeechRecognition as unknown as Record<string, unknown>;
+  delete ctor.available;
+  delete ctor.install;
   (window as unknown as Record<string, unknown>).SpeechRecognition =
     FakeSpeechRecognition;
+}
+
+/**
+ * Give the fake browser on-device recognition. `status` is what
+ * `available()` reports; a successful `install()` turns it into "available".
+ */
+export function enableFakeOnDeviceRecognition(
+  status: "available" | "downloadable" | "downloading" | "unavailable",
+  installResult: boolean | Promise<boolean> = true,
+): void {
+  FakeSpeechRecognition.packStatus = status;
+  FakeSpeechRecognition.installResult = installResult;
+  const ctor = FakeSpeechRecognition as unknown as Record<string, unknown>;
+  ctor.available = async () => FakeSpeechRecognition.packStatus;
+  ctor.install = async () => {
+    FakeSpeechRecognition.installCalls++;
+    const ok = await FakeSpeechRecognition.installResult;
+    if (ok) FakeSpeechRecognition.packStatus = "available";
+    return ok;
+  };
 }

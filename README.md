@@ -726,6 +726,37 @@ await tts.initialize({
 });
 ```
 
+### On-device recognition — `onDeviceRecognition`
+
+By default Chrome sends the audio to a web service to turn it into text, so recognition needs the internet and speech leaves the device. Chrome and Edge 139+ can also do it on the device, once a language pack is installed.
+
+```ts
+stt.startTranscription({ language: "en-US", onDeviceRecognition: "prefer" });
+```
+
+| Value             | Behaviour                                                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `"off"` (default) | The browser decides. Same as every earlier version.                                                                                   |
+| `"prefer"`        | On the device when the browser and language allow it. Otherwise, and if on-device recognition fails mid-session, the browser default. |
+| `"require"`       | On the device only. If that is not possible, listening stops with `onError` code `on-device-unavailable`. Audio is never sent out.    |
+
+Things to know:
+
+- **First use downloads a language pack.** Browsers only start that download from a click or key press, so call `startTranscription()` from one. With `"prefer"` the library waits up to 1.5 seconds and then carries on with the browser default; the download continues and the next start uses it. With `"require"` it waits for the download.
+- **Languages are limited.** Chrome 159 on Windows offers packs for `en-US` and `en-IN` but none for `hi-IN`. Check before showing the option: `await getOnDeviceRecognitionStatus("hi-IN")` returns `"available"`, `"downloadable"`, `"downloading"`, `"unavailable"` or `"unsupported"`.
+- **`onRecognitionSetup`** tells you what a session ended up using: `{ onDevice, onDeviceStatus, microphone }`. Use it to show "works offline" or "language pack downloading".
+- Accuracy can differ from the web service. Compare on your own users' speech before making it the default.
+
+Set it on `startTranscription({ ... })` / `initializeSpeechToText`, or on `stt` in the speech-to-speech config.
+
+### Managed microphone — `microphone: "managed"` (experimental)
+
+Normally the browser opens its own microphone feed for recognition, and the page cannot configure it. With `microphone: "managed"` the library opens the microphone itself with echo cancellation, noise suppression and gain control, and hands that feed to recognition. Override the settings with `microphoneConstraints`.
+
+This needs desktop Chrome or Edge 135+. Everywhere else (including Android) it does nothing and the browser's own feed is used.
+
+**It does not work reliably yet.** In our test on Chrome 159 (Windows) the browser accepted the feed and detected speech, but returned empty text; Mozilla's own audio-track demo did the same. The library detects this (two empty results and no text at all), switches back to the browser's microphone and keeps listening, at the cost of the first one or two phrases. `onRecognitionSetup` reports the switch. Leave this off in production until it has been seen working on your target browsers.
+
 ### Console logging — `setSpeechLogLevel`
 
 The library prints only warnings and errors to the console by default, and never the transcript. To see the detailed trace while debugging:
@@ -1022,6 +1053,7 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 | Transcript stops (STT hook)        | With `continueOnSilence: true`, Web Speech may rotate silently — use `onInterimTranscript` for live UI; final needs `stopTranscription()`.                    |
 | `onFinalTranscript` never fires    | **STT:** `continueOnSilence: true` → call `stopTranscription()`; `false` → speak first, then wait `silenceThresholdMs` after last result. **STS `vad`:** VAD end of utterance. **STS `manual`:** call `pauseTranscription()` or `stopTranscription()`. |
 | Duplicated words in final          | Fixed in v0.1.5. If you still see duplicates on a device, set `transcriptDedupe: "aggressive"` (see [Repeated words](#repeated-words--transcriptdedupe)) and report the browser. |
+| Works only with internet           | Chrome's default recognition is a web service. Try `onDeviceRecognition: "prefer"` (see [On-device recognition](#on-device-recognition--ondevicerecognition)); it needs Chrome / Edge 139+ and a language pack for the language. |
 | Repeated words are missing         | Versions up to 1.0.10 collapsed every repeat ("no no no" → "no"). Later versions keep them by default (`transcriptDedupe: "boundary"`).                    |
 | Listening stops with no transcript | Handle `onError` — the microphone was denied or missing, or the browser kept failing (see [Recognition errors](#recognition-errors--onerror)).             |
 
@@ -1086,6 +1118,8 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 - **`onError`** on `useSpeechToText` / `useSpeechToSpeech`: microphone denied or missing, unsupported language, and repeated browser failures now stop listening and are reported, instead of restarting silently for ever. The STT hook's `listening` goes back to `false`.
 - Recognition no longer stays dead when a restarted session fails straight away, or when `start` follows `stop` before the browser has closed the previous session.
 - Results that the browser delivers after a session was stopped are no longer counted twice.
+- **`onDeviceRecognition`** (`"off"` default, `"prefer"`, `"require"`): process speech on the device in Chrome / Edge 139+ instead of a web service. `getOnDeviceRecognitionStatus()` and `installOnDeviceRecognition()` check and install the language pack. New `onRecognitionSetup` handler reports what a session is using. New `onError` code `on-device-unavailable`.
+- **`microphone: "managed"`** (experimental): recognise from an echo-cancelled feed the library opens. Falls back to the browser's own microphone where the browser cannot use the feed or returns no text for it.
 - **`speech-to-speech/core`**: the same API without the hooks, for apps that do not use React. The main entry is unchanged.
 - All entry points (`speech-to-speech`, `/core`, `/react`, `/stt`, `/tts`, ESM and CJS) now share one audio queue, runtime and speech state. Previously each had its own copy.
 - **`setSpeechLogLevel`**: the console now shows only warnings and errors by default, and never the transcript. Use `"debug"` for the previous output.

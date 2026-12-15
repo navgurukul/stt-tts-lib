@@ -55,6 +55,9 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
           setListening(false);
           handlersRef.current.onError?.(error);
         },
+        onRecognitionSetup: (setup) => {
+          handlersRef.current.onRecognitionSetup?.(setup);
+        },
       };
 
       if (!controlsRef.current) {

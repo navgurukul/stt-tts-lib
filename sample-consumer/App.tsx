@@ -50,8 +50,22 @@ function DemoApp() {
   const [activeSttMode, setActiveSttMode] = useState<"vad" | "manual">("vad");
   const [manualAwaitingResume, setManualAwaitingResume] = useState(false);
 
+  const [sttOnDevice, setSttOnDevice] = useState<"off" | "prefer" | "require">("off");
+  const [sttMicrophone, setSttMicrophone] = useState<"browser" | "managed">("browser");
+  const [sttSetup, setSttSetup] = useState("");
+
   const stt = useSpeechToText({
     onLog: (msg, level) => log(`[STT] ${msg}`, level || "info"),
+    onError: (error) => {
+      setSttSetup(`Stopped: ${error.message}`);
+      log(`[STT] ${error.code}: ${error.message}`, "error");
+    },
+    onRecognitionSetup: (setup) => {
+      const where = setup.onDevice
+        ? "on this device"
+        : `browser default (language pack: ${setup.onDeviceStatus})`;
+      setSttSetup(`Processing: ${where} · Microphone: ${setup.microphone}`);
+    },
   });
 
   const tts = useTextToSpeech();
@@ -251,13 +265,16 @@ function DemoApp() {
 
   const startStt = useCallback(() => {
     log("Starting Speech-to-Text...", "info");
+    setSttSetup("");
     stt.startTranscription({
       continueOnSilence: true,
       silenceThresholdMs: 5000,
       preserveTranscriptOnStart: false,
+      onDeviceRecognition: sttOnDevice,
+      microphone: sttMicrophone,
     });
     log("✓ Listening started", "success");
-  }, [log, stt.startTranscription]);
+  }, [log, stt.startTranscription, sttOnDevice, sttMicrophone]);
 
   const stopStt = useCallback(() => {
     stt.stopTranscription();
@@ -410,6 +427,11 @@ function DemoApp() {
           listening={stt.listening}
           transcript={stt.transcript}
           heardWords={stt.words}
+          onDevice={sttOnDevice}
+          microphone={sttMicrophone}
+          setup={sttSetup}
+          onOnDeviceChange={setSttOnDevice}
+          onMicrophoneChange={setSttMicrophone}
           onStart={startStt}
           onStop={stopStt}
         />
