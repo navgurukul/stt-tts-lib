@@ -300,6 +300,36 @@ describe("VADController: start and stop", () => {
     expect(controller.isActive()).toBe(false);
   });
 
+  it("closes the microphone when stop follows a start on a running detector", async () => {
+    const controller = new VADController();
+    await controller.start();
+
+    void controller.start();
+    controller.stop();
+    await flush();
+
+    expect(openMics()).toBe(0);
+    expect(controller.isActive()).toBe(false);
+  });
+
+  it("does not report a denied microphone the caller had already given up on", async () => {
+    mic.prompt = gate();
+    const controller = new VADController();
+    const starting = controller.start();
+    await flush();
+
+    controller.stop();
+    mic.error = domError("NotAllowedError");
+    mic.prompt.open();
+
+    await expect(starting).resolves.toBeUndefined();
+    expect(controller.isActive()).toBe(false);
+    mic.error = null;
+    mic.prompt = null;
+    await controller.start();
+    expect(controller.isActive()).toBe(true);
+  });
+
   it("stops while the model is still loading", async () => {
     const loading = gate();
     mocks.control.gateNew = loading.promise;
@@ -522,6 +552,83 @@ describe("VADController: a microphone that goes away", () => {
     expect(controller.isActive()).toBe(true);
   });
 
+  it("says nothing when stop arrives before a reopen fails", async () => {
+    const controller = new VADController();
+    const failures = listen(controller);
+    await controller.start();
+
+    mic.prompt = gate();
+    mic.streams[0].track.lose();
+    await flush();
+    controller.stop();
+    mic.error = domError("NotFoundError");
+    mic.prompt.open();
+    await flush();
+
+    expect(failures).toEqual([]);
+    expect(openMics()).toBe(0);
+    expect(controller.isActive()).toBe(false);
+  });
+
+  it("closes the microphone when a reopen outlives a destroy", async () => {
+    const controller = new VADController();
+    await controller.start();
+
+    const reopening = gate();
+    mic.prompt = reopening;
+    mic.streams[0].track.lose();
+    await flush();
+    controller.destroy();
+
+    // A new start and stop on the same controller, while the old request
+    // for the microphone is still open.
+    mic.prompt = null;
+    await controller.start();
+    controller.stop();
+    await flush();
+    expect(openMics()).toBe(0);
+
+    reopening.open();
+    await flush();
+    expect(openMics()).toBe(0);
+    expect(controller.isActive()).toBe(false);
+  });
+
+  it("gives up on a microphone that keeps going away", async () => {
+    const controller = new VADController();
+    const failures = listen(controller);
+    await controller.start();
+
+    for (let i = 0; i < 3; i++) {
+      mic.streams.at(-1)!.track.lose();
+      await flush();
+      expect(controller.isActive()).toBe(true);
+    }
+    expect(mic.calls).toBe(4);
+
+    mic.streams.at(-1)!.track.lose();
+    await flush();
+    expect(mic.calls).toBe(4);
+    expect(failures).toEqual([
+      { code: "audio-capture", message: "The microphone keeps going away." },
+    ]);
+    expect(openMics()).toBe(0);
+  });
+
+  it("does not blame the microphone when the page itself was held up", async () => {
+    vi.useFakeTimers();
+    const controller = new VADController();
+    await controller.start();
+    vadAt(0).frame();
+
+    // Ten seconds in which neither audio nor timers ran.
+    vi.setSystemTime(Date.now() + 10000);
+    await vi.advanceTimersByTimeAsync(4100);
+
+    expect(mic.calls).toBe(1);
+    controller.stop();
+  });
+
   it("reopens a microphone that silently stopped sending audio", async () => {
     vi.useFakeTimers();
     const controller = new VADController();
@@ -579,10 +686,16 @@ describe("VADController: a microphone that goes away", () => {
 
     expect(mic.calls).toBe(3); // the first start and two tries
     expect(failures).toEqual([
-      { code: "audio-capture", message: "The microphone stopped sending audio." },
+      { code: "audio-capture", message: "No audio is arriving from the microphone." },
     ]);
     expect(controller.isActive()).toBe(false);
     expect(openMics()).toBe(0);
+
+    // The next start does not inherit whatever broke.
+    await controller.start();
+    expect(mocks.control.instances).toHaveLength(2);
+    expect(controller.isActive()).toBe(true);
+    controller.stop();
   });
 
   it("does not judge a hidden page", async () => {

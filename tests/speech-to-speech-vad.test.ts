@@ -142,7 +142,7 @@ describe("speech-to-speech: voice detection failures reach the app", () => {
     await controls.startTranscription();
     expect(states.at(-1)).toBe("listening");
 
-    const lost = { code: "audio-capture", message: "The microphone stopped sending audio." };
+    const lost = { code: "audio-capture", message: "No audio is arriving from the microphone." };
     state.active = false;
     for (const listener of state.errorListeners) listener(lost);
 

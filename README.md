@@ -712,14 +712,14 @@ In `vad` mode the same `onError` also reports problems with voice detection, whi
 | `code`          | When                                                                                                                                         |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `not-allowed`   | The microphone permission was denied. `startTranscription()` resolves `false`; call it again after the user allows the microphone.              |
-| `audio-capture` | No working microphone, or the microphone stopped sending audio during the conversation and could not be reopened. Listening has stopped.       |
+| `audio-capture` | No working microphone, or during the conversation the microphone was lost or audio stopped arriving and could not be brought back. Listening has stopped. |
 | `vad-failed`    | Voice detection itself could not load or start (for example the `/vad/` or `/ort/` files are missing). `message` carries the reason.          |
 
 What the library now does by itself, without an error:
 
 - **Stop during the permission prompt.** If the conversation is stopped or destroyed while the browser is still asking for the microphone, the microphone is closed as soon as it opens, and `startTranscription()` resolves `false`.
-- **A lost microphone.** If the microphone is unplugged or taken by another app, it is opened again (the browser's current default device is used). `onError` fires only if that fails.
-- **Audio that stops.** If no audio arrives for about five seconds while the page is visible, the audio context is woken, then the microphone is reopened. After two failed tries, about 20 seconds in all, `onError` reports `audio-capture`. A hidden page is not judged.
+- **A lost microphone.** If the microphone is unplugged or taken by another app, it is opened again (the browser's current default device is used). `onError` fires only if that fails, or if the microphone is lost more than three times within 30 seconds.
+- **Audio that stops arriving.** If the browser stops delivering audio for about five seconds while the page is visible (for example it suspended the audio context), the audio context is woken, then the microphone is reopened. After two failed tries, about 20 seconds in all, `onError` reports `audio-capture`. A hidden page is not judged, and a muted microphone is not detected: it still delivers silence.
 - **After any failure** the next `startTranscription()` starts afresh.
 
 ### Repeated words — `transcriptDedupe`
@@ -1108,7 +1108,7 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
   - Stopping the conversation while the browser is asking for the microphone no longer leaves the microphone on.
   - After the microphone was denied once, `startTranscription()` no longer reports success while nothing is listening; the next try works.
   - A microphone that could not be opened, or voice detection that could not load, is reported through `onError` instead of only in the console.
-  - A microphone that is unplugged, or that stops sending audio, is reopened; if that fails `onError` reports `audio-capture`.
+  - A microphone that is unplugged, or audio that stops arriving, is recovered; if that fails `onError` reports `audio-capture`.
   - Destroying voice detection that never started no longer throws an unhandled error, and frees its model.
   - New exports from `speech-to-speech/stt`: `describeVadFailure`, type `VadFailure`, and `VADController.onError`.
 - **`speech-to-speech/core`**: the same API without the hooks, for apps that do not use React. The main entry is unchanged.

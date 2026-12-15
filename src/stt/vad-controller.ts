@@ -55,6 +55,9 @@ const WATCHDOG_INTERVAL_MS = 2000;
 const STALL_MS = 3000;
 /** Tries to get audio flowing again before giving up and reporting it. */
 const MAX_RECOVERIES = 2;
+/** A microphone lost this often within the window is not coming back. */
+const MAX_REOPENS = 3;
+const REOPEN_WINDOW_MS = 30000;
 
 const PERMISSION_ERRORS = new Set([
   "NotAllowedError",
@@ -98,6 +101,8 @@ type VadSession = {
   audioContext: AudioContext | null;
   /** The controller has let go of this detector; late work must stop. */
   disposed: boolean;
+  /** The microphone of this detector is being brought back. */
+  recovering: boolean;
 };
 
 function stopTracks(stream: MediaStream | null): void {
@@ -141,7 +146,6 @@ export class VADController {
   private starting: Promise<void> | null = null;
   /** A pause in flight; a new start waits for it. */
   private pausing: Promise<void> | null = null;
-  private recovering = false;
   /** What the caller last asked for. */
   private wantRunning = false;
   private running = false;
@@ -153,6 +157,9 @@ export class VADController {
   private framesSinceRecovery = false;
   private staleChecks = 0;
   private recoveries = 0;
+  private lastCheckAt = 0;
+  /** When the microphone was last reopened after going away. */
+  private reopenedAt: number[] = [];
   private voiceStartListeners = new Set<() => void>();
   private voiceStopListeners = new Set<() => void>();
   private voiceMisfireListeners = new Set<() => void>();
@@ -248,6 +255,7 @@ export class VADController {
       stream: null,
       audioContext: null,
       disposed: false,
+      recovering: false,
     };
     this.configureOrt();
     const ready = MicVAD.new(this.buildVadOptions(session)).then(
@@ -364,7 +372,12 @@ export class VADController {
     }
     const vad = session.vad;
     if (session.disposed || !vad) return; // destroyed while loading
-    if (!this.wantRunning) return; // stopped while loading
+    if (!this.wantRunning) {
+      // Stopped while loading, or straight after a start on a detector that
+      // was already listening: stop() left the pausing to this start.
+      await this.pauseDetector(session);
+      return;
+    }
     // vad-web's pause finishes a moment after it is called; starting before
     // that would leave the detector ignoring every frame.
     if (this.pausing) await this.pausing;
@@ -373,8 +386,11 @@ export class VADController {
         await vad.start();
       } catch (error) {
         if (session.disposed) return; // destroyed while the prompt was open
+        const stopped = !this.wantRunning;
         this.wantRunning = false;
         this.abandon(session);
+        // Nobody is waiting for a microphone they already gave up on.
+        if (stopped) return;
         throw error;
       }
       if (session.disposed) return;
@@ -395,6 +411,7 @@ export class VADController {
     this.framesSinceRecovery = false;
     this.staleChecks = 0;
     this.recoveries = 0;
+    this.reopenedAt = [];
     this.wakeAudioContext(session);
     this.startWatchdog();
   }
@@ -425,7 +442,7 @@ export class VADController {
     this.stopWatchdog();
     // A start or a recovery in flight pauses itself once the microphone is
     // open. Pausing here would race with it and could leave the mic on.
-    if (this.starting || this.recovering) return;
+    if (this.starting || this.session?.recovering) return;
     if (this.session) void this.pauseDetector(this.session);
   }
 
@@ -486,6 +503,19 @@ export class VADController {
   private handleTrackEnded(session: VadSession, stream: MediaStream): void {
     if (session.disposed || this.session !== session) return;
     if (session.stream !== stream || !this.running) return;
+    const now = Date.now();
+    this.reopenedAt = this.reopenedAt.filter(
+      (at) => now - at < REOPEN_WINDOW_MS,
+    );
+    if (this.reopenedAt.length >= MAX_REOPENS) {
+      // Something keeps taking it. Reopening for ever would fight it.
+      this.fail(session, {
+        code: "audio-capture",
+        message: "The microphone keeps going away.",
+      });
+      return;
+    }
+    this.reopenedAt.push(now);
     logger.warn(
       "[VAD] The microphone went away (unplugged, or taken by another app) — opening it again",
     );
@@ -498,8 +528,8 @@ export class VADController {
    */
   private async recover(session: VadSession, reopen: boolean): Promise<void> {
     const vad = session.vad;
-    if (this.recovering || !vad) return;
-    this.recovering = true;
+    if (session.recovering || !vad) return;
+    session.recovering = true;
     try {
       const woke = this.wakeAudioContext(session);
       if (woke && !reopen) return;
@@ -512,15 +542,18 @@ export class VADController {
         return;
       }
     } catch (error) {
-      this.fail(session, {
-        code:
-          describeVadFailure(error).code === "not-allowed"
-            ? "not-allowed"
-            : "audio-capture",
-        message: "The microphone stopped and could not be opened again.",
-      });
+      // After stop() there is nobody to tell; the finally below cleans up.
+      if (this.wantRunning) {
+        this.fail(session, {
+          code:
+            describeVadFailure(error).code === "not-allowed"
+              ? "not-allowed"
+              : "audio-capture",
+          message: "The microphone stopped and could not be opened again.",
+        });
+      }
     } finally {
-      this.recovering = false;
+      session.recovering = false;
       this.lastAliveAt = Date.now();
       this.framesSinceRecovery = false;
       // stop() during the recovery left the pausing to it.
@@ -530,14 +563,16 @@ export class VADController {
     }
   }
 
-  /** Stop listening and tell the app why. */
+  /**
+   * Stop listening and tell the app why. The detector is thrown away, so
+   * that the next start does not inherit whatever broke.
+   */
   private fail(session: VadSession, failure: VadFailure): void {
     if (session.disposed || this.session !== session) return;
     this.wantRunning = false;
     this.running = false;
     this.stopWatchdog();
-    void this.pauseDetector(session);
-    stopTracks(session.stream);
+    this.abandon(session);
     logger.error(`[VAD] ${failure.message}`);
     for (const listener of this.errorListeners) {
       try {
@@ -550,6 +585,7 @@ export class VADController {
 
   private startWatchdog(): void {
     if (this.watchdog !== null) return;
+    this.lastCheckAt = Date.now();
     this.watchdog = setInterval(
       () => this.checkAudioFlow(),
       WATCHDOG_INTERVAL_MS,
@@ -563,13 +599,24 @@ export class VADController {
   }
 
   /**
-   * A running detector hears a frame every 32 ms. If none arrive, the
-   * microphone or the audio context has stopped without telling anyone.
+   * A running detector processes a frame every 32 ms, silence included. If
+   * none arrive, the audio context or the audio pipeline has stopped
+   * without telling anyone. (A muted microphone still delivers frames, so
+   * it is not seen here; a lost one is reported by its track instead.)
    */
   private checkAudioFlow(): void {
     const session = this.session;
-    if (!this.running || !session || this.recovering) return;
     const now = Date.now();
+    const sinceLastCheck = now - this.lastCheckAt;
+    this.lastCheckAt = now;
+    if (!this.running || !session || session.recovering) return;
+    if (sinceLastCheck > WATCHDOG_INTERVAL_MS * 1.5) {
+      // The page itself was held up (heavy work, a sleeping laptop). The
+      // audio was held up with it; judge from now.
+      this.lastAliveAt = now;
+      this.staleChecks = 0;
+      return;
+    }
     if (
       typeof document !== "undefined" &&
       document.visibilityState === "hidden"
@@ -591,7 +638,7 @@ export class VADController {
     if (this.recoveries >= MAX_RECOVERIES) {
       this.fail(session, {
         code: "audio-capture",
-        message: "The microphone stopped sending audio.",
+        message: "No audio is arriving from the microphone.",
       });
       return;
     }
