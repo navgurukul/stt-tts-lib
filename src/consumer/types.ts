@@ -264,8 +264,10 @@ export interface SpeechToSpeechHandlers {
   /** Web Speech hold changed. Speech over playback lifts the hold. */
   onMicrophonePauseChange?: (paused: boolean) => void;
   /**
-   * Speech recognition stopped and cannot continue (microphone denied or
-   * missing, unsupported language, repeated browser failures).
+   * Listening stopped and cannot continue. Either speech recognition failed
+   * (microphone denied or missing, unsupported language, repeated browser
+   * failures), or, in VAD mode, voice detection could not start or lost the
+   * microphone: `not-allowed`, `audio-capture` or `vad-failed`.
    */
   onError?: (error: SpeechRecognitionFailure) => void;
   /**
