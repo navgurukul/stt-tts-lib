@@ -43,7 +43,33 @@ function setCorpHeaders(res: ServerResponse): void {
   // onnxruntime-web or the VAD package is upgraded. A long cache lifetime left
   // the browser running the old runtime's JavaScript against the new one, and
   // the voice detector then failed with "no available backend found".
+  // "no-cache" means "ask before reusing", not "never store": with the ETag
+  // below an unchanged file costs one small request, not a new download.
   res.setHeader("Cache-Control", "no-cache");
+}
+
+/** Changes whenever the file is replaced, for example by an upgrade. */
+function etagFor(stat: fs.Stats): string {
+  const part = (value: number) => Math.round(value).toString(16);
+  return `W/"${part(stat.size)}-${part(stat.mtimeMs)}-${part(stat.ctimeMs)}"`;
+}
+
+function sendFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  filePath: string,
+  contentType: string,
+): void {
+  const etag = etagFor(fs.statSync(filePath));
+  res.setHeader("Content-Type", contentType);
+  setCorpHeaders(res);
+  res.setHeader("ETag", etag);
+  if (req.headers?.["if-none-match"] === etag) {
+    res.statusCode = 304;
+    res.end();
+    return;
+  }
+  fs.createReadStream(filePath).pipe(res);
 }
 
 function pathnameFromUrl(url: string | undefined): string {
@@ -132,10 +158,8 @@ export function createSpeechAssetsMiddleware(
     if (pathname.startsWith("/ort/") && ortDist) {
       const fileName = path.posix.basename(pathname);
       const ortPath = path.join(ortDist, fileName);
-      if (fs.existsSync(ortPath)) {
-        res.setHeader("Content-Type", contentTypeFor(fileName));
-        setCorpHeaders(res);
-        fs.createReadStream(ortPath).pipe(res);
+      if (fs.existsSync(ortPath) && fs.statSync(ortPath).isFile()) {
+        sendFile(req, res, ortPath, contentTypeFor(fileName));
         return;
       }
     }
@@ -149,9 +173,7 @@ export function createSpeechAssetsMiddleware(
         fs.existsSync(vadPath) &&
         fs.statSync(vadPath).isFile()
       ) {
-        res.setHeader("Content-Type", contentTypeFor(path.basename(vadPath)));
-        setCorpHeaders(res);
-        fs.createReadStream(vadPath).pipe(res);
+        sendFile(req, res, vadPath, contentTypeFor(path.basename(vadPath)));
         return;
       }
     }
@@ -159,10 +181,8 @@ export function createSpeechAssetsMiddleware(
     if (pathname.endsWith(".onnx") && !pathname.startsWith("/vad/")) {
       const rel = pathname.startsWith("/") ? pathname.slice(1) : pathname;
       const modelPath = path.join(projectRoot, "public", rel);
-      if (fs.existsSync(modelPath)) {
-        res.setHeader("Content-Type", "application/octet-stream");
-        setCorpHeaders(res);
-        fs.createReadStream(modelPath).pipe(res);
+      if (fs.existsSync(modelPath) && fs.statSync(modelPath).isFile()) {
+        sendFile(req, res, modelPath, "application/octet-stream");
         return;
       }
     }
