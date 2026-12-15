@@ -66,9 +66,9 @@ export interface SpeechToTextInitConfig {
   onDeviceQuality?: OnDeviceRecognitionQuality;
   /**
    * Experimental. `"managed"`: the library opens the microphone with echo
-   * cancellation and gives that feed to recognition (desktop Chrome / Edge
-   * 135+; elsewhere same as the default). If the browser returns no text
-   * for that feed, the library switches back to the browser's own.
+   * cancellation and gives that feed to recognition. Only takes effect
+   * when the session is on-device (see `onDeviceRecognition`) on desktop
+   * Chrome / Edge 135+; otherwise the browser's own feed is used.
    * Default `"browser"`: the browser's own feed.
    */
   microphone?: "browser" | "managed";
@@ -118,9 +118,9 @@ export interface SpeechToSpeechSttConfig {
   onDeviceQuality?: OnDeviceRecognitionQuality;
   /**
    * Experimental. `"managed"`: the library opens the microphone with echo
-   * cancellation and gives that feed to recognition (desktop Chrome / Edge
-   * 135+; elsewhere same as the default). If the browser returns no text
-   * for that feed, the library switches back to the browser's own.
+   * cancellation and gives that feed to recognition. Only takes effect
+   * when the session is on-device (see `onDeviceRecognition`) on desktop
+   * Chrome / Edge 135+; otherwise the browser's own feed is used.
    * Default `"browser"`: the browser's own feed.
    */
   microphone?: "browser" | "managed";

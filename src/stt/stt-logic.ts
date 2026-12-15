@@ -266,13 +266,14 @@ export interface ResetSTTOptions {
    * `"browser"`: the browser opens its own feed, which the page cannot
    * configure. `"managed"`: the library opens the microphone with echo
    * cancellation, noise suppression and gain control, and gives that feed
-   * to recognition. Needs desktop Chrome or Edge 135+; elsewhere it behaves
-   * like `"browser"`. The feed is closed on `stop()` and kept while paused.
+   * to recognition. The feed is closed on `stop()` and kept while paused.
    *
-   * Chrome does not always return text for a supplied feed (Chrome 159 on
-   * Windows returned empty results in our test). When that happens the
-   * library switches back to the browser's own microphone on its own; the
-   * first one or two phrases are lost. `onRecognitionSetup` reports it.
+   * It only takes effect together with on-device recognition
+   * (`onDeviceRecognition: "prefer"` or `"require"`, and a session that is
+   * actually on-device) on desktop Chrome or Edge 135+. Chrome's web
+   * service returns empty text for a supplied feed (Chrome 159, Windows),
+   * so in every other case the browser's own microphone is used.
+   * `onRecognitionSetup` reports which one a session got.
    */
   microphone?: "browser" | "managed";
   /** Overrides the audio constraints used by `microphone: "managed"`. */
@@ -825,6 +826,11 @@ export class ResetSTTLogic {
         this.usingOnDevice = false;
         this.onDeviceFellBack = true;
         this.setProcessLocally(false);
+        // The managed feed only produces text on-device.
+        if (this.microphoneInUse === "managed") {
+          this.releaseManagedMicrophone();
+          this.microphoneInUse = "browser";
+        }
         this.reportSetup();
         return;
       }
@@ -1164,6 +1170,16 @@ export class ResetSTTLogic {
     stale: () => boolean,
   ): Promise<RecognitionMicrophone | null> {
     if (this.microphoneMode !== "managed" || this.managedFeedUnusable) {
+      return "browser";
+    }
+
+    // Chrome's web service returns empty text for a supplied feed; only
+    // on-device recognition turns it into words.
+    if (!this.usingOnDevice) {
+      this.onLog(
+        "The managed microphone needs on-device recognition — using the browser's own microphone",
+        "info",
+      );
       return "browser";
     }
 

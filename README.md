@@ -753,9 +753,24 @@ Set it on `startTranscription({ ... })` / `initializeSpeechToText`, or on `stt` 
 
 Normally the browser opens its own microphone feed for recognition, and the page cannot configure it. With `microphone: "managed"` the library opens the microphone itself with echo cancellation, noise suppression and gain control, and hands that feed to recognition. Override the settings with `microphoneConstraints`.
 
-This needs desktop Chrome or Edge 135+. Everywhere else (including Android) it does nothing and the browser's own feed is used.
+```ts
+stt.startTranscription({
+  language: "en-US",
+  onDeviceRecognition: "prefer",
+  microphone: "managed",
+});
+```
 
-**It does not work reliably yet.** In our test on Chrome 159 (Windows) the browser accepted the feed and detected speech, but returned empty text; Mozilla's own audio-track demo did the same. The library detects this (two empty results and no text at all), switches back to the browser's microphone and keeps listening, at the cost of the first one or two phrases. `onRecognitionSetup` reports the switch. Leave this off in production until it has been seen working on your target browsers.
+**It only takes effect together with on-device recognition**, on desktop Chrome or Edge 135+. Tested on Chrome 159 (Windows) with a recorded clip:
+
+| Session                         | A supplied feed gives                                      |
+| ------------------------------- | ---------------------------------------------------------- |
+| On-device (`en-US` pack)        | The right text.                                            |
+| Chrome's web service (default)  | Empty text. Mozilla's own audio-track demo does the same.  |
+
+So the library uses the managed feed only when the session is actually on-device. In every other case (on-device off, no language pack, Android, an older browser, or `"prefer"` falling back mid-session) it uses the browser's own microphone and does not open a second feed. `onRecognitionSetup` reports which one a session got. As a safety net, a managed feed that returns two empty results and no text at all is also dropped.
+
+It is marked experimental because it has only been tested with a recorded clip on one browser, not with a real microphone and a speaker playing at the same time, which is the case it is meant for.
 
 ### Console logging — `setSpeechLogLevel`
 
@@ -1119,7 +1134,7 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 - Recognition no longer stays dead when a restarted session fails straight away, or when `start` follows `stop` before the browser has closed the previous session.
 - Results that the browser delivers after a session was stopped are no longer counted twice.
 - **`onDeviceRecognition`** (`"off"` default, `"prefer"`, `"require"`): process speech on the device in Chrome / Edge 139+ instead of a web service. `getOnDeviceRecognitionStatus()` and `installOnDeviceRecognition()` check and install the language pack. New `onRecognitionSetup` handler reports what a session is using. New `onError` code `on-device-unavailable`.
-- **`microphone: "managed"`** (experimental): recognise from an echo-cancelled feed the library opens. Falls back to the browser's own microphone where the browser cannot use the feed or returns no text for it.
+- **`microphone: "managed"`** (experimental): recognise from an echo-cancelled feed the library opens. Used only for on-device sessions on desktop Chrome / Edge 135+, because Chrome's web service returns no text for a supplied feed; otherwise the browser's own microphone is used.
 - **`speech-to-speech/core`**: the same API without the hooks, for apps that do not use React. The main entry is unchanged.
 - All entry points (`speech-to-speech`, `/core`, `/react`, `/stt`, `/tts`, ESM and CJS) now share one audio queue, runtime and speech state. Previously each had its own copy.
 - **`setSpeechLogLevel`**: the console now shows only warnings and errors by default, and never the transcript. Use `"debug"` for the previous output.

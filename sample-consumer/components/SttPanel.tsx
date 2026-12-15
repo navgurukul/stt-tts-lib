@@ -47,7 +47,9 @@ export function SttPanel({
         }
       >
         <option value="browser">Browser's own (default)</option>
-        <option value="managed">Managed — echo cancellation on</option>
+        <option value="managed">
+          Managed — echo cancellation on (on-device only)
+        </option>
       </select>
       {setup && <p id="stt-setup">{setup}</p>}
       <div className="button-group">

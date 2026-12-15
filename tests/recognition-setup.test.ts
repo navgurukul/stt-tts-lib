@@ -84,6 +84,12 @@ function createStt(options: ConstructorParameters<typeof STTLogic>[2] = {}) {
   return { stt, finals, errors, setups, recognition: FakeSpeechRecognition.last };
 }
 
+/** Managed microphone on an on-device session, the only case it is used in. */
+function createManaged() {
+  enableFakeOnDeviceRecognition("available");
+  return createStt({ microphone: "managed", onDeviceRecognition: "prefer" });
+}
+
 /** Let the asynchronous set-up in start() run to completion. */
 async function settle(ms = 0) {
   await vi.advanceTimersByTimeAsync(ms);
@@ -318,20 +324,20 @@ describe("on-device recognition", () => {
 describe("managed microphone", () => {
   it("opens an echo-cancelled feed and recognises from it", async () => {
     const mic = installFakeMicrophone();
-    const { stt, recognition, setups } = createStt({ microphone: "managed" });
+    const { stt, recognition, setups } = createManaged();
     stt.start();
     await settle();
 
     expect(mic.getUserMedia).toHaveBeenCalledWith({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-    expect(recognition.starts).toEqual([{ track: mic.tracks[0], processLocally: false }]);
+    expect(recognition.starts).toEqual([{ track: mic.tracks[0], processLocally: true }]);
     expect(setups.at(-1)?.microphone).toBe("managed");
   });
 
   it("reuses the feed across silent restarts and closes it on stop", async () => {
     const mic = installFakeMicrophone();
-    const { stt, recognition } = createStt({ microphone: "managed" });
+    const { stt, recognition } = createManaged();
     stt.start();
     await settle();
     recognition.emitStart();
@@ -347,7 +353,7 @@ describe("managed microphone", () => {
 
   it("keeps the feed while paused", async () => {
     const mic = installFakeMicrophone();
-    const { stt, recognition } = createStt({ microphone: "managed" });
+    const { stt, recognition } = createManaged();
     stt.start();
     await settle();
     recognition.emitStart();
@@ -365,6 +371,17 @@ describe("managed microphone", () => {
   it("falls back to the browser microphone where tracks are not supported", async () => {
     setUserAgent(ANDROID_CHROME);
     const mic = installFakeMicrophone();
+    const { stt, recognition, setups } = createManaged();
+    stt.start();
+    await settle();
+
+    expect(mic.getUserMedia).not.toHaveBeenCalled();
+    expect(recognition.starts).toEqual([{ track: null, processLocally: true }]);
+    expect(setups.at(-1)?.microphone).toBe("browser");
+  });
+
+  it("is not used when the session is not on-device", async () => {
+    const mic = installFakeMicrophone();
     const { stt, recognition, setups } = createStt({ microphone: "managed" });
     stt.start();
     await settle();
@@ -374,9 +391,30 @@ describe("managed microphone", () => {
     expect(setups.at(-1)?.microphone).toBe("browser");
   });
 
+  it("is dropped when on-device recognition falls back mid-session", async () => {
+    const mic = installFakeMicrophone();
+    const { stt, recognition, setups, errors } = createManaged();
+    stt.start();
+    await settle();
+    recognition.emitStart();
+
+    recognition.emitError("service-not-allowed");
+    recognition.emitEnd();
+    await settle(200);
+
+    expect(errors).toEqual([]);
+    expect(mic.tracks[0].readyState).toBe("ended");
+    expect(recognition.starts.at(-1)).toEqual({ track: null, processLocally: false });
+    expect(setups.at(-1)).toEqual({
+      onDevice: false,
+      onDeviceStatus: "available",
+      microphone: "browser",
+    });
+  });
+
   it("reports a denied microphone instead of listening", async () => {
     installFakeMicrophone({ name: "NotAllowedError" });
-    const { stt, recognition, errors } = createStt({ microphone: "managed" });
+    const { stt, recognition, errors } = createManaged();
     stt.start();
     await settle();
 
@@ -386,7 +424,7 @@ describe("managed microphone", () => {
 
   it("carries on with the browser microphone if the feed dies", async () => {
     const mic = installFakeMicrophone();
-    const { stt, recognition, setups } = createStt({ microphone: "managed" });
+    const { stt, recognition, setups } = createManaged();
     stt.start();
     await settle();
     recognition.emitStart();
@@ -406,7 +444,7 @@ describe("managed microphone", () => {
       null,
       new Promise<void>((resolve) => (openMicrophone = resolve)),
     );
-    const { stt, recognition } = createStt({ microphone: "managed" });
+    const { stt, recognition } = createManaged();
     stt.start();
     await settle();
     expect(mic.getUserMedia).toHaveBeenCalledTimes(1);
@@ -426,7 +464,7 @@ describe("managed microphone", () => {
       null,
       new Promise<void>((resolve) => (openMicrophone = resolve)),
     );
-    const { stt, recognition } = createStt({ microphone: "managed" });
+    const { stt, recognition } = createManaged();
     stt.start();
     await settle();
     stt.stop();
@@ -436,16 +474,14 @@ describe("managed microphone", () => {
 
     const live = mic.tracks.filter((t) => t.readyState === "live");
     expect(live).toHaveLength(1);
-    expect(recognition.starts).toEqual([{ track: live[0], processLocally: false }]);
+    expect(recognition.starts).toEqual([{ track: live[0], processLocally: true }]);
   });
 });
 
 describe("managed microphone that returns no text", () => {
   it("switches back to the browser microphone and keeps listening", async () => {
     const mic = installFakeMicrophone();
-    const { stt, recognition, setups, errors, finals } = createStt({
-      microphone: "managed",
-    });
+    const { stt, recognition, setups, errors, finals } = createManaged();
     stt.start();
     await settle();
     recognition.emitStart();
@@ -473,7 +509,7 @@ describe("managed microphone that returns no text", () => {
 
   it("does not ask for the feed again after it proved unusable", async () => {
     const mic = installFakeMicrophone();
-    const { stt, recognition } = createStt({ microphone: "managed" });
+    const { stt, recognition } = createManaged();
     stt.start();
     await settle();
     recognition.emitStart();
@@ -494,7 +530,7 @@ describe("managed microphone that returns no text", () => {
 
   it("keeps the feed once it has produced text", async () => {
     installFakeMicrophone();
-    const { stt, recognition, setups } = createStt({ microphone: "managed" });
+    const { stt, recognition, setups } = createManaged();
     stt.start();
     await settle();
     recognition.emitStart();
