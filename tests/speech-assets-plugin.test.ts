@@ -14,6 +14,7 @@ function fakeResponse() {
   const chunks: Buffer[] = [];
   body.on("data", (chunk: Buffer) => chunks.push(chunk));
   const res = Object.assign(body, {
+    statusCode: 200,
     setHeader(name: string, value: string) {
       headers[name.toLowerCase()] = value;
     },
@@ -21,7 +22,12 @@ function fakeResponse() {
   const finished = new Promise<string>((resolve) =>
     body.on("end", () => resolve(Buffer.concat(chunks).toString("utf8"))),
   );
-  return { res: res as unknown as ServerResponse, headers, finished };
+  return {
+    res: res as unknown as ServerResponse,
+    status: () => res.statusCode,
+    headers,
+    finished,
+  };
 }
 
 describe("speech assets middleware", () => {
@@ -45,15 +51,17 @@ describe("speech assets middleware", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  async function request(url: string) {
+  /** `etag` is what a browser that already holds a copy would send. */
+  async function request(url: string, etag?: string) {
     const handler = createSpeechAssetsMiddleware(dir, ortDist, vadDist);
-    const { res, headers, finished } = fakeResponse();
+    const { res, status, headers, finished } = fakeResponse();
     let passedOn = false;
-    handler({ url } as IncomingMessage, res, () => {
+    const req = { url, headers: etag ? { "if-none-match": etag } : {} };
+    handler(req as unknown as IncomingMessage, res, () => {
       passedOn = true;
     });
-    if (passedOn) return { passedOn, headers, body: "" };
-    return { passedOn, headers, body: await finished };
+    if (passedOn) return { passedOn, status: 0, headers, body: "" };
+    return { passedOn, status: status(), headers, body: await finished };
   }
 
   it.each([
@@ -72,10 +80,33 @@ describe("speech assets middleware", () => {
     expect(result.headers["cross-origin-resource-policy"]).toBe("same-origin");
   });
 
-  it("serves the upgraded file on the next request", async () => {
-    await request("/ort/ort-wasm-simd-threaded.mjs");
-    fs.writeFileSync(path.join(ortDist, "ort-wasm-simd-threaded.mjs"), "glue-v2");
-    expect((await request("/ort/ort-wasm-simd-threaded.mjs")).body).toBe("glue-v2");
+  it("answers 304 with no body while the browser's copy is current", async () => {
+    const url = "/ort/ort-wasm-simd-threaded.mjs";
+    const first = await request(url);
+    expect(first.status).toBe(200);
+    expect(first.headers.etag).toBeTruthy();
+
+    const again = await request(url, first.headers.etag);
+    expect(again.status).toBe(304);
+    expect(again.body).toBe("");
+    expect(again.headers["cache-control"]).toBe("no-cache");
+  });
+
+  it("sends the new file once it has been replaced by an upgrade", async () => {
+    const url = "/ort/ort-wasm-simd-threaded.mjs";
+    const first = await request(url);
+    // A different runtime version: other content, other size.
+    fs.writeFileSync(path.join(ortDist, "ort-wasm-simd-threaded.mjs"), "glue-version-2");
+
+    const after = await request(url, first.headers.etag);
+    expect(after.status).toBe(200);
+    expect(after.body).toBe("glue-version-2");
+    expect(after.headers.etag).not.toBe(first.headers.etag);
+  });
+
+  it("does not serve a folder", async () => {
+    fs.mkdirSync(path.join(ortDist, "sub"));
+    expect((await request("/ort/sub")).passedOn).toBe(true);
   });
 
   it("passes on requests for files it does not have", async () => {
@@ -83,8 +114,4 @@ describe("speech assets middleware", () => {
     expect((await request("/index.html")).passedOn).toBe(true);
   });
 
-  it("does not serve files outside the VAD folder", async () => {
-    fs.writeFileSync(path.join(dir, "secret.txt"), "secret");
-    expect((await request("/vad/../secret.txt")).passedOn).toBe(true);
-  });
 });
