@@ -5,6 +5,8 @@
  * NOT exported to consumers - internal library use only.
  */
 
+import { globalSingleton } from "./global-singleton.js";
+
 type SpeechStateListener = (speaking: boolean) => void;
 
 class SpeechStateManager {
@@ -40,4 +42,7 @@ class SpeechStateManager {
 }
 
 // Internal singleton - not exported to consumers
-export const internalSpeechState = new SpeechStateManager();
+export const internalSpeechState = globalSingleton(
+  "speech-state",
+  () => new SpeechStateManager(),
+);

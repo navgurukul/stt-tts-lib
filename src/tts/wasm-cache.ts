@@ -47,8 +47,17 @@ export interface WasmCacheResult {
   piperWasm: string;
 }
 
-// Keep blob URLs alive for the page lifetime so they don't get revoked
-let cachedBlobUrls: WasmCacheResult | null = null;
+import { globalSingleton } from "../internal/global-singleton.js";
+import { logger } from "../internal/logger.js";
+
+// Blob URLs stay alive for the page lifetime so they don't get revoked.
+// Keyed by base URL, so asking for a second location never returns the first
+// one's files. Only successful results are stored: a failed fetch is retried
+// on the next call instead of pinning the page to the CDN fallback.
+const blobUrlsByBase = globalSingleton(
+  "wasm-cache",
+  () => new Map<string, Promise<WasmCacheResult>>(),
+);
 
 /**
  * Returns true if the Cache API is available in the current environment.
@@ -98,37 +107,41 @@ async function fetchAndCache(
  * @param cdnBase  Base URL without the file extension,
  *                 e.g. `"https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize"`
  */
-export async function ensureWasmCached(
+export function ensureWasmCached(
   cdnBase: string = DEFAULT_CDN_BASE,
 ): Promise<WasmCacheResult> {
-  // Return memoised blob URLs if we already created them this session
-  if (cachedBlobUrls) return cachedBlobUrls;
+  const pending = blobUrlsByBase.get(cdnBase);
+  if (pending) return pending;
 
   const dataUrl = `${cdnBase}.data`;
   const wasmUrl = `${cdnBase}.wasm`;
+  const direct: WasmCacheResult = { piperData: dataUrl, piperWasm: wasmUrl };
 
   if (!isCacheAvailable()) {
-    console.log("[wasm-cache] Cache API unavailable — using CDN URLs directly");
-    cachedBlobUrls = { piperData: dataUrl, piperWasm: wasmUrl };
-    return cachedBlobUrls;
+    logger.debug("[wasm-cache] Cache API unavailable — using CDN URLs directly");
+    return Promise.resolve(direct);
   }
 
-  try {
+  // The stored promise never rejects: every caller waiting on it (including
+  // ones that arrive while the download is in flight) gets the direct URLs
+  // when caching fails. The entry is removed on failure so the next call
+  // tries again.
+  const task: Promise<WasmCacheResult> = (async () => {
     const cache = await caches.open(CACHE_NAME);
-
     const [piperData, piperWasm] = await Promise.all([
       fetchAndCache(cache, dataUrl),
       fetchAndCache(cache, wasmUrl),
     ]);
+    logger.debug("[wasm-cache] WASM assets served from Cache API (blob URLs)");
+    return { piperData, piperWasm };
+  })().catch((err) => {
+    if (blobUrlsByBase.get(cdnBase) === task) blobUrlsByBase.delete(cdnBase);
+    logger.warn("[wasm-cache] Caching failed, falling back to CDN URLs:", err);
+    return direct;
+  });
 
-    cachedBlobUrls = { piperData, piperWasm };
-    console.log("[wasm-cache] WASM assets served from Cache API (blob URLs)");
-    return cachedBlobUrls;
-  } catch (err) {
-    console.warn("[wasm-cache] Caching failed, falling back to CDN URLs:", err);
-    cachedBlobUrls = { piperData: dataUrl, piperWasm: wasmUrl };
-    return cachedBlobUrls;
-  }
+  blobUrlsByBase.set(cdnBase, task);
+  return task;
 }
 
 /**
@@ -155,17 +168,20 @@ export async function isWasmCached(
  */
 export async function clearWasmCache(): Promise<void> {
   // Revoke any outstanding blob URLs
-  if (cachedBlobUrls) {
-    try { URL.revokeObjectURL(cachedBlobUrls.piperData); } catch { /* noop */ }
-    try { URL.revokeObjectURL(cachedBlobUrls.piperWasm); } catch { /* noop */ }
-    cachedBlobUrls = null;
+  const pending = [...blobUrlsByBase.values()];
+  blobUrlsByBase.clear();
+  for (const task of pending) {
+    const urls = await task;
+    for (const url of [urls.piperData, urls.piperWasm]) {
+      if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+    }
   }
 
   if (!isCacheAvailable()) return;
   try {
     await caches.delete(CACHE_NAME);
-    console.log("[wasm-cache] Cache cleared");
+    logger.debug("[wasm-cache] Cache cleared");
   } catch (err) {
-    console.warn("[wasm-cache] Failed to clear cache:", err);
+    logger.warn("[wasm-cache] Failed to clear cache:", err);
   }
 }

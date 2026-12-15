@@ -64,6 +64,7 @@ export type {
   PiperSynthesizerConfig,
   SynthesisResult,
   CleanTextOptions,
+  VoiceDownloadProgress,
 } from "./piper-synthesizer";
 
 export {

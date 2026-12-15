@@ -41,4 +41,8 @@ export type {
 export {
   getCompatibilityInfo,
 } from "./stt-logic.js";
-export type { CompatibilityInfo } from "./stt-logic.js";
+export type {
+  CompatibilityInfo,
+  SpeechRecognitionFailure,
+} from "./stt-logic.js";
+export type { TranscriptDedupeMode } from "./transcript-merge.js";

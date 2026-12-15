@@ -39,6 +39,7 @@
  * service.stopSpeaking();
  */
 
+import { logger } from "./logger.js";
 import {
   STTLogic,
   type ResetSTTOptions,
@@ -188,7 +189,7 @@ export function createSpeechService(): SpeechService {
 
     startListening(): void {
       if (!stt) {
-        console.warn("[SpeechService] Call initializeSTT() before startListening()");
+        logger.warn("[SpeechService] Call initializeSTT() before startListening()");
         return;
       }
       stt.start();
@@ -202,7 +203,7 @@ export function createSpeechService(): SpeechService {
 
     async speak(text: string): Promise<void> {
       if (!tts) {
-        console.warn("[SpeechService] Call initializeTTS() before speak()");
+        logger.warn("[SpeechService] Call initializeTTS() before speak()");
         return;
       }
       const result = await tts.synthesize(text);

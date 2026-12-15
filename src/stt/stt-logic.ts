@@ -16,6 +16,12 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { logger } from "../internal/logger.js";
+import {
+  appendFinalSegment,
+  composeTranscriptText,
+  type TranscriptDedupeMode,
+} from "./transcript-merge.js";
 import { internalSpeechState } from "../internal/speech-state";
 import { FillerManager, FillerConfig } from "../tts/filler-manager";
 
@@ -44,6 +50,53 @@ interface SpeechRecognitionEvent extends Event {
 
 interface SpeechRecognitionErrorEvent extends Event {
   error: string;
+}
+
+/**
+ * Why speech recognition stopped and could not be restarted.
+ *
+ * `code` is the Web Speech error name (`"not-allowed"`, `"audio-capture"`,
+ * `"network"`, …) or `"start-failed"` when the browser refused to start.
+ */
+export interface SpeechRecognitionFailure {
+  code: string;
+  message: string;
+}
+
+/** Errors the browser will keep returning however often we retry. */
+const FATAL_RECOGNITION_ERRORS = new Set([
+  "not-allowed",
+  "service-not-allowed",
+  "audio-capture",
+  "language-not-supported",
+  "bad-grammar",
+]);
+
+/** Errors that are part of normal listening and never count as failures. */
+const BENIGN_RECOGNITION_ERRORS = new Set(["no-speech"]);
+
+/** Give up after this many errors in a row from sessions that barely ran. */
+const MAX_CONSECUTIVE_ERRORS = 5;
+/** A session that ran at least this long counts as having worked. */
+const HEALTHY_SESSION_MS = 5000;
+
+function describeRecognitionError(code: string): string {
+  switch (code) {
+    case "not-allowed":
+      return "Microphone permission was denied.";
+    case "service-not-allowed":
+      return "Speech recognition is blocked in this browser or page.";
+    case "audio-capture":
+      return "No working microphone was found.";
+    case "language-not-supported":
+      return "The selected language is not supported by speech recognition.";
+    case "network":
+      return "Speech recognition could not reach the network.";
+    case "start-failed":
+      return "Speech recognition could not be started.";
+    default:
+      return `Speech recognition failed (${code}).`;
+  }
 }
 
 export interface ResetSTTOptions {
@@ -147,11 +200,36 @@ export interface ResetSTTOptions {
 
   /** BCP-47 tag for Web Speech API (default: `en-US`). */
   language?: string;
+
+  /**
+   * How repeated text is handled when the transcript is assembled.
+   * Default `"boundary"`: only text repeated across a recognition restart is
+   * removed, so words said twice on purpose are kept. `"aggressive"` restores
+   * the behaviour up to 1.0.10 (every repeated word or phrase is collapsed).
+   */
+  transcriptDedupe?: TranscriptDedupeMode;
+
+  /**
+   * Called when recognition stops and cannot continue: the microphone was
+   * denied or is missing, the language is unsupported, or the browser kept
+   * failing. Listening is already stopped when this fires, `onTranscript` is
+   * not called, and the text heard so far is still available from
+   * `getFullTranscript()`.
+   */
+  onError?: (error: SpeechRecognitionFailure) => void;
 }
 
 // Alias to match previous public surface
 export type STTLogicOptions = ResetSTTOptions;
 
+/**
+ * Web Speech recognition with silent session restarts.
+ *
+ * Exported to consumers as `STTLogic`. Not the same class as the
+ * `ResetSTTLogic` exported from `speech-to-speech/stt` (a small silence /
+ * utterance-length timer in `reset-stt-logic.ts`); the shared name is
+ * historical.
+ */
 export class ResetSTTLogic {
   private recognition: any;
   private isListening: boolean = false;
@@ -231,6 +309,32 @@ export class ResetSTTLogic {
   /** Win/Linux Chromium often stop emitting results mid-utterance without firing `end`. */
   private needsFreezeGuard =
     /windows|linux/i.test(navigator.userAgent);
+  private transcriptDedupe: TranscriptDedupeMode = "boundary";
+  private onErrorCallback?: (error: SpeechRecognitionFailure) => void;
+  /**
+   * Android Chrome repeats everything said so far in each new final result.
+   */
+  private cumulativeFinals = /android/i.test(navigator.userAgent);
+  /**
+   * True from the moment we stop a browser session until it reports `end`
+   * (or a new one starts). Results in that window belong to text that was
+   * already committed, so they are dropped instead of being counted twice.
+   */
+  private ignoreStaleResults = false;
+  /**
+   * The active session was opened by a silent restart rather than by the
+   * consumer. Only such a session is checked for text that repeats the end
+   * of what was already committed.
+   */
+  private sessionFollowsSilentRestart = false;
+  private consecutiveErrors = 0;
+  private browserSessionStartedAt = 0;
+  /** `start()` threw during a silent restart; retry once the old session ends. */
+  private restartStartFailed = false;
+  /** The session opened by the restart in flight has been started. */
+  private restartSessionStarted = false;
+  /** That session ended before the restart finished; restart once more. */
+  private restartAgain = false;
   private lastResultTimestamp: number = 0;
   private freezeCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private sessionStartTime: number = 0;
@@ -255,6 +359,8 @@ export class ResetSTTLogic {
     this.onInterimTranscriptCallback = options.onInterimTranscript;
     this.utteranceTimerMode = options.utteranceTimerMode ?? "speechState";
     this.manageInternalSpeechState = options.manageInternalSpeechState !== false;
+    this.transcriptDedupe = options.transcriptDedupe ?? "boundary";
+    this.onErrorCallback = options.onError;
 
     // Initialize filler manager if any filler is enabled
     if (options.enableShortFiller || options.enableLongFiller) {
@@ -354,22 +460,13 @@ export class ResetSTTLogic {
    * @param includeInterim whether to include the in-flight interim partial.
    */
   private composeTranscript(includeInterim: boolean): string {
-    const parts: string[] = [];
-    const committed = this.committedTranscript.trim();
-    if (committed.length) parts.push(committed);
-
-    if (this.currentSessionFinals.length) {
-      const session = this.currentSessionFinals.join(" ").trim();
-      if (session.length) parts.push(session);
-    }
-
-    if (includeInterim) {
-      const interim = this.currentInterim.trim();
-      if (interim.length) parts.push(interim);
-    }
-
-    if (parts.length === 0) return "";
-    return this.collapseRepeats(parts.join(" "));
+    return composeTranscriptText(
+      this.committedTranscript,
+      this.currentSessionFinals,
+      includeInterim ? this.currentInterim : "",
+      this.transcriptDedupe,
+      this.sessionFollowsSilentRestart,
+    );
   }
 
   /**
@@ -435,18 +532,13 @@ export class ResetSTTLogic {
     if (!this.isListening || this.isRestarting) return;
 
     this.onLog(reason, "warning");
-    console.info(
+    logger.debug(
       `%c[STT] ${reason} (sessionId=${this.sessionId})`,
       "color:#8e44ad;font-weight:bold",
     );
 
     this.commitCurrentSession();
-    try {
-      this.recognition.stop();
-    } catch {
-      // performRestart will call start() again.
-    }
-    this.isRecognitionRunning = false;
+    this.stopBrowserSession();
     this.performRestart();
   }
 
@@ -458,9 +550,14 @@ export class ResetSTTLogic {
 
     this.resultHandler = (event: Event) => {
       const speechEvent = event as SpeechRecognitionEvent;
+      // The session these results belong to was already stopped and its
+      // text committed; counting them again would duplicate words.
+      if (this.ignoreStaleResults) return;
+
       const results = speechEvent.results;
       const now = Date.now();
       this.lastResultTimestamp = now;
+      this.consecutiveErrors = 0;
 
       // --- 1. Pick up newly-final results we haven't yet accounted for ----
       //   Web Speech keeps all historical results in `results` and flips each
@@ -471,7 +568,9 @@ export class ResetSTTLogic {
       for (let i = this.processedFinalCount; i < results.length; i++) {
         if (results[i].isFinal) {
           const text = (results[i][0]?.transcript || "").trim();
-          if (text.length > 0) this.currentSessionFinals.push(text);
+          appendFinalSegment(this.currentSessionFinals, text, {
+            cumulative: this.cumulativeFinals,
+          });
           this.processedFinalCount = i + 1;
           this.checkIsFrezeAndRestart(results[i].isFinal);
         }
@@ -571,26 +670,70 @@ export class ResetSTTLogic {
         this.isRecognitionRunning = false;
         return;
       }
-      this.onLog(`SpeechRecognition error: ${errorEvent.error}`, "error");
-      // For all errors we simply flip the running flag. The browser will
-      // fire an `end` event right after, which the endHandler routes into
-      // performRestart() — a single, unified silent-restart path.
+      const code = errorEvent.error;
+      this.onLog(`SpeechRecognition error: ${code}`, "error");
       this.isRecognitionRunning = false;
+
+      // Retrying cannot fix these (no permission, no microphone, unsupported
+      // language), so stop and tell the consumer instead of looping.
+      if (FATAL_RECOGNITION_ERRORS.has(code)) {
+        this.failListening(code);
+        return;
+      }
+
+      // Everything else is retried: the browser fires `end` right after,
+      // which the endHandler routes into performRestart(). Sessions that
+      // keep failing straight away are counted so a dead service (offline,
+      // another page holding recognition) ends in onError, not a silent loop.
+      if (!BENIGN_RECOGNITION_ERRORS.has(code)) {
+        const ranFor = Date.now() - this.browserSessionStartedAt;
+        if (this.browserSessionStartedAt > 0 && ranFor >= HEALTHY_SESSION_MS) {
+          this.consecutiveErrors = 0;
+        }
+        this.consecutiveErrors++;
+        if (this.consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+          this.failListening(code);
+        }
+      }
     };
     this.recognition.addEventListener("error", this.errorHandler);
 
     this.endHandler = () => {
       this.isRecognitionRunning = false;
+      // The old session is over, so anything after this is new speech.
+      this.ignoreStaleResults = false;
 
       // Consumer explicitly stopped — do nothing.
-      if (!this.isListening) return;
-      // A planned restart is already in flight — let it finish.
-      if (this.isRestarting) return;
+      if (!this.isListening) {
+        this.restartStartFailed = false;
+        return;
+      }
+      // The restart tried to start before the old session had ended. It has
+      // ended now, so start again instead of leaving recognition dead.
+      if (this.restartStartFailed) {
+        this.restartStartFailed = false;
+        try {
+          this.openBrowserSession();
+          this.restartSessionStarted = true;
+        } catch (e) {
+          this.onLog(`Failed to start recognition after restart: ${e}`, "error");
+          this.failListening("start-failed");
+        }
+        return;
+      }
+      // A planned restart is already in flight — let it finish. If the
+      // session it opened is the one that just ended (it failed straight
+      // away), ask for another restart once this one has wrapped up;
+      // otherwise recognition would stay dead while still "listening".
+      if (this.isRestarting) {
+        if (this.restartSessionStarted) this.restartAgain = true;
+        return;
+      }
 
       // Web Speech ended on its own while the consumer is still listening
       // and silence has not yet triggered an auto-stop. Route through the
       // single silent-restart helper.
-      console.info(
+      logger.debug(
         `%c[STT] 🔴 Session ENDED by Web Speech (sessionId=${this.sessionId}) — will silently restart`,
         "color:#c0392b;font-weight:bold",
       );
@@ -600,6 +743,7 @@ export class ResetSTTLogic {
 
     this.startHandler = () => {
       this.isRecognitionRunning = true;
+      this.ignoreStaleResults = false;
       const rid = this.awaitingRestartFirstResultId;
       if (rid != null && this.restartMetrics[rid]) {
         if (!this.restartMetrics[rid].startedAt) {
@@ -685,64 +829,65 @@ export class ResetSTTLogic {
     }
   }
 
-  private getSuffixToAppend(base: string, current: string): string {
-    if (!base || base.length === 0) return current;
-    if (!current || current.length === 0) return "";
-    base = base.trim();
-    current = current.trim();
-    if (current.startsWith(base)) {
-      return current.slice(base.length).trim();
-    }
-    const maxOverlap = Math.min(base.length, current.length);
-    for (let overlap = maxOverlap; overlap > 0; overlap--) {
-      if (base.endsWith(current.slice(0, overlap))) {
-        return current.slice(overlap).trim();
-      }
-    }
-    return current;
+  /**
+   * Start a browser recognition session. Throws if the browser refuses (for
+   * example while the previous session is still winding down).
+   */
+  private openBrowserSession(): void {
+    this.recognition.start();
+    this.isRecognitionRunning = true;
+    this.ignoreStaleResults = false;
+    this.browserSessionStartedAt = Date.now();
   }
 
-  private collapseRepeats(text: string): string {
-    if (!text || text.trim().length === 0) return text.trim();
-    let normalized = text.replace(/\s+/g, " ").trim();
-    const n = normalized.length;
-    const lps: number[] = new Array(n).fill(0);
-    for (let i = 1; i < n; i++) {
-      let j = lps[i - 1];
-      while (j > 0 && normalized[i] !== normalized[j]) j = lps[j - 1];
-      if (normalized[i] === normalized[j]) j++;
-      lps[i] = j;
+  /**
+   * Ask the browser to stop the current session. Results it still delivers
+   * before `end` are for text we have already committed.
+   */
+  private stopBrowserSession(): void {
+    this.ignoreStaleResults = true;
+    try {
+      this.recognition.stop();
+    } catch {
+      // end/abort may already have run
     }
-    const period = n - lps[n - 1];
-    if (period < n && n % period === 0) {
-      return normalized.slice(0, period).trim();
+    this.isRecognitionRunning = false;
+  }
+
+  /**
+   * Stop listening for good after an error that retrying cannot fix, and
+   * report it. The transcript so far is kept; `onTranscript` is not emitted.
+   */
+  private failListening(code: string): void {
+    if (!this.isListening) return;
+
+    this.clearFreezeCheckTimer();
+    this.isListening = false;
+    this.isAutoRestarting = false;
+    this.restartStartFailed = false;
+    this.silenceAutoStopScheduled = true;
+    this.stopMicTimer();
+    this.commitCurrentSession();
+    this.fillerManager?.cancelForFinalTranscript();
+    if (this.manageInternalSpeechState) {
+      internalSpeechState.setSpeaking(false);
     }
-    const words = normalized.split(" ");
-    for (
-      let block = Math.min(20, Math.floor(words.length / 2));
-      block >= 1;
-      block--
-    ) {
-      let i = 0;
-      while (i + 2 * block <= words.length) {
-        let blockA = words.slice(i, i + block).join(" ");
-        let blockB = words.slice(i + block, i + 2 * block).join(" ");
-        if (blockA === blockB) {
-          words.splice(i + block, block);
-        } else {
-          i++;
-        }
-      }
+    this.ignoreStaleResults = true;
+    try {
+      (this.recognition as any).abort?.();
+    } catch {
+      // already ended
     }
-    const collapsedWords: string[] = [];
-    for (const w of words) {
-      if (
-        collapsedWords.length === 0 ||
-        collapsedWords[collapsedWords.length - 1] !== w
-      )
-        collapsedWords.push(w);
+    this.isRecognitionRunning = false;
+
+    const message = describeRecognitionError(code);
+    this.onLog(`Listening stopped: ${message}`, "error");
+    logger.error(`[STT] Listening stopped: ${message}`);
+    try {
+      this.onErrorCallback?.({ code, message });
+    } catch (e) {
+      this.onLog(`onError callback threw: ${e}`, "warning");
     }
-    return collapsedWords.join(" ").trim();
   }
 
   /**
@@ -765,6 +910,8 @@ export class ResetSTTLogic {
     this.restartCount++;
     this.isRestarting = true;
     this.isAutoRestarting = true;
+    this.restartSessionStarted = false;
+    this.restartAgain = false;
     const rid = ++this.sessionId;
     this.awaitingRestartFirstResultId = rid;
     this.restartMetrics[rid] = { requestedAt };
@@ -773,7 +920,7 @@ export class ResetSTTLogic {
       `🔄 [SILENT-RESTART] Session ${rid} — webspeech ended, rotating silently`,
       "warning",
     );
-    console.info(
+    logger.debug(
       `%c[STT] 🔄 Silent restart requested (newSessionId=${rid}, restartCount=${this.restartCount}) — committing ${this.currentSessionFinals.length} final segment(s) + interim into memory`,
       "color:#d35400;font-weight:bold",
     );
@@ -782,6 +929,7 @@ export class ResetSTTLogic {
     // and reset the per-session high-water mark so the next session starts
     // with fresh result indices.
     this.commitCurrentSession();
+    this.sessionFollowsSilentRestart = true;
 
     // Small delay avoids tight restart loops if the browser is flaky.
     setTimeout(() => {
@@ -794,11 +942,17 @@ export class ResetSTTLogic {
       this.restartMetrics[rid].startAttemptAt = Date.now();
       try {
         if (!this.isRecognitionRunning) {
-          this.recognition.start();
-          this.isRecognitionRunning = true;
+          this.openBrowserSession();
+          this.restartSessionStarted = true;
         }
       } catch (e) {
-        this.onLog(`Failed to start recognition after restart: ${e}`, "error");
+        // Usually the previous session has not reported `end` yet. The end
+        // handler retries the start as soon as it does.
+        this.restartStartFailed = true;
+        this.onLog(
+          `Recognition not ready to restart yet (${e}) — will retry when the previous session ends`,
+          "warning",
+        );
       }
 
       // Telemetry: wait for `start` to record actual startedAt.
@@ -818,13 +972,20 @@ export class ResetSTTLogic {
           `✅ Session ${rid} restarted silently in ${restartDuration}ms`,
           "info",
         );
-        console.info(
+        logger.debug(
           `%c[STT] 🟢 Session RESTARTED silently (sessionId=${rid}) in ${restartDuration}ms — committed="${this.committedTranscript}"`,
           "color:#1e8449;font-weight:bold",
         );
 
         this.isRestarting = false;
         this.isAutoRestarting = false;
+
+        if (this.restartAgain) {
+          this.restartAgain = false;
+          if (this.isListening && !this.isRecognitionRunning) {
+            this.performRestart();
+          }
+        }
       })();
     }, 150);
   }
@@ -847,6 +1008,9 @@ export class ResetSTTLogic {
     try {
       this.isListening = true;
       this.micPaused = false;
+      // This session is opened by the consumer, not by a silent restart, so
+      // a phrase repeated at its start is the speaker's own.
+      this.sessionFollowsSilentRestart = false;
       const preserve =
         options?.preserveTranscript ?? this.options.preserveTranscriptOnStart;
       if (!preserve) {
@@ -862,12 +1026,28 @@ export class ResetSTTLogic {
       this.lastWasFinal = false;
       this.lastResultTime = 0;
       this.silenceAutoStopScheduled = false;
+      this.consecutiveErrors = 0;
+      this.restartStartFailed = false;
 
       if (!this.isRecognitionRunning) {
         this.sessionId++;
-        this.recognition.start();
+        try {
+          this.openBrowserSession();
+        } catch (error) {
+          // start() throws while a session we just stopped is still winding
+          // down. That session will report `end` shortly and the end handler
+          // then starts the new one. Any other failure is a real one.
+          const previousStillEnding =
+            this.ignoreStaleResults &&
+            (error as { name?: string } | null)?.name === "InvalidStateError";
+          if (!previousStillEnding) throw error;
+          this.restartStartFailed = true;
+          this.onLog(
+            "Previous recognition session is still ending — listening starts as soon as it does",
+            "info",
+          );
+        }
         this.sessionStartTime = Date.now();
-        this.isRecognitionRunning = true;
       }
       this.startMicTimer();
       if (
@@ -893,6 +1073,14 @@ export class ResetSTTLogic {
     } catch (error) {
       this.isListening = false;
       this.onLog(`Failed to start: ${error}`, "error");
+      try {
+        this.onErrorCallback?.({
+          code: "start-failed",
+          message: `${describeRecognitionError("start-failed")} ${error}`,
+        });
+      } catch {
+        // consumer handler threw; nothing more to do
+      }
     }
   }
 
@@ -914,12 +1102,7 @@ export class ResetSTTLogic {
       this.commitCurrentSession();
       const finalTranscript = this.committedTranscript.trim();
 
-      try {
-        this.recognition.stop();
-      } catch (e) {
-        // Ignore; destroy() will also attempt abort.
-      }
-      this.isRecognitionRunning = false;
+      this.stopBrowserSession();
 
       this.onLog(
         `Stopped listening (total mic time: ${(this.micOnTime / 1000).toFixed(
@@ -927,7 +1110,7 @@ export class ResetSTTLogic {
         )}s, restarts: ${this.restartCount})`,
         "info",
       );
-      console.info(
+      logger.debug(
         `%c[STT] ⏹️  Explicit STOP — emitting onTranscript once (len=${finalTranscript.length}, silent restarts during session=${this.restartCount})`,
         "color:#2c3e50;font-weight:bold",
       );
@@ -966,13 +1149,7 @@ export class ResetSTTLogic {
     this.isAutoRestarting = false;
     this.silenceAutoStopScheduled = true;
     this.stopMicTimer();
-
-    try {
-      this.recognition.stop();
-    } catch {
-      // end/abort may already have run
-    }
-    this.isRecognitionRunning = false;
+    this.stopBrowserSession();
 
     const preserved = this.committedTranscript.trim();
     try {

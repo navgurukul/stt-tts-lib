@@ -3,6 +3,7 @@
  * Copyright (C) 2026 Navgurukul
  */
 
+import { logger } from "../internal/logger.js";
 import {
   MicVAD,
   getDefaultRealTimeVADOptions,
@@ -181,7 +182,7 @@ export class VADController {
       try {
         listener();
       } catch (error) {
-        console.error("Error in voice start listener:", error);
+        logger.error("Error in voice start listener:", error);
       }
     }
   }
@@ -191,7 +192,7 @@ export class VADController {
       try {
         listener();
       } catch (error) {
-        console.error("Error in voice stop listener:", error);
+        logger.error("Error in voice stop listener:", error);
       }
     }
   }
@@ -201,7 +202,7 @@ export class VADController {
       try {
         listener();
       } catch (error) {
-        console.error("Error in voice misfire listener:", error);
+        logger.error("Error in voice misfire listener:", error);
       }
     }
   }

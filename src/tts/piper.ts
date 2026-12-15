@@ -26,6 +26,11 @@ export type Player = (audio: SynthResult) => Promise<void>;
 const voiceCache = new Map<string, PreparedPiperVoice>();
 let ortEnv: OrtEnvironment | null = null;
 
+/**
+ * @deprecated Wraps the placeholder {@link createOrtEnvironment} and does not
+ * load ONNX Runtime. Use `TTSLogic` / `initializeTextToSpeech`, which handle
+ * the runtime themselves. Will be removed in the next major version.
+ */
 export async function ensureOrtReady(config: OrtEnvironmentConfig = {}): Promise<OrtEnvironment> {
   if (ortEnv) return ortEnv;
   ortEnv = await createOrtEnvironment(config);

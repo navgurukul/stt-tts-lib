@@ -6,6 +6,7 @@
 import type { STTLogic } from "../stt/stt-logic.js";
 import type { VADController } from "../stt/vad-controller.js";
 import type { TTSLogic } from "../tts/piper-synthesizer.js";
+import { globalSingleton } from "../internal/global-singleton.js";
 import { resetSynthesisState } from "./synthesis-state.js";
 import type {
   SpeechToSpeechInitConfig,
@@ -23,15 +24,18 @@ export interface SpeechRuntime {
   vad: VADController | null;
 }
 
-export const speechRuntime: SpeechRuntime = {
-  sttInit: null,
-  ttsInit: null,
-  stsInit: null,
-  stt: null,
-  tts: null,
-  ttsReady: false,
-  vad: null,
-};
+export const speechRuntime: SpeechRuntime = globalSingleton<SpeechRuntime>(
+  "runtime",
+  () => ({
+    sttInit: null,
+    ttsInit: null,
+    stsInit: null,
+    stt: null,
+    tts: null,
+    ttsReady: false,
+    vad: null,
+  }),
+);
 
 export function resetSpeechRuntime(): void {
   if (speechRuntime.stt) {

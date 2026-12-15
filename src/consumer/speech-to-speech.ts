@@ -242,6 +242,8 @@ export function createSpeechToSpeechControls(
       continueOnSilence: true,
       language: stsConfig.stt.language,
       preserveTranscriptOnStart: stsConfig.stt.preserveTranscriptOnStart,
+      transcriptDedupe: stsConfig.stt.transcriptDedupe,
+      onError: (error) => handlers.onError?.(error),
       onInterimTranscript: handleInterimTranscript,
       enableShortFiller: heuristics?.shortFillerWords ?? false,
       enableLongFiller: heuristics?.longFillerWords ?? false,

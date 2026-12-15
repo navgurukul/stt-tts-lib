@@ -24,9 +24,12 @@
  * so NO separate ort-setup.js is needed!
  */
 
+import { globalSingleton } from "../internal/global-singleton.js";
+import { logger } from "../internal/logger.js";
 import { TtsSession, download, stored, WASM_BASE } from "@realtimex/piper-tts-web";
 import { AudioPlayer, sharedAudioPlayer } from "./audio-player";
 import { ensureWasmCached, type WasmPaths } from "./wasm-cache.js";
+import { decodePcmWav } from "./wav.js";
 
 export interface PiperSynthesizerConfig {
   /** Voice ID (e.g., "en_US-hfc_female-medium") */
@@ -50,6 +53,21 @@ export interface PiperSynthesizerConfig {
    * Defaults to `true` (caching enabled).
    */
   enableWasmCache?: boolean;
+  /**
+   * Called while the voice model is downloaded for the first time (it is
+   * stored in the browser afterwards, so later loads do not call this).
+   * Use it to show a progress bar: voice models are tens of megabytes.
+   */
+  onDownloadProgress?: (progress: VoiceDownloadProgress) => void;
+}
+
+export interface VoiceDownloadProgress {
+  /** Bytes received so far. */
+  loaded: number;
+  /** Total bytes, or 0 when the server did not report a size. */
+  total: number;
+  /** 0–100, or `null` when the total size is unknown. */
+  percent: number | null;
 }
 
 export interface SynthesisResult {
@@ -66,8 +84,30 @@ export interface SynthesisResult {
 const DEFAULT_VOICE_ID = "en_US-hfc_female-medium";
 
 /**
+ * Where to load ONNX Runtime's WASM binary from when the app did not say.
+ *
+ * The binary has to be the same version as the onnxruntime-web JavaScript the
+ * app installed, so the CDN URL is built from that version rather than fixed.
+ */
+async function matchingOnnxWasmBase(): Promise<string> {
+  try {
+    const module = (await import("onnxruntime-web")) as unknown as {
+      default?: { env?: { versions?: { web?: string } } };
+      env?: { versions?: { web?: string } };
+    };
+    const version = (module.default ?? module).env?.versions?.web;
+    if (version && /^\d+\.\d+\.\d+$/.test(version)) {
+      return `https://cdn.jsdelivr.net/npm/onnxruntime-web@${version}/dist/`;
+    }
+  } catch (error) {
+    logger.warn("[TTS] Could not read the onnxruntime-web version:", error);
+  }
+  return TtsSession.WASM_LOCATIONS.onnxWasm;
+}
+
+/**
  * Piper TTS Synthesizer
- * Uses @mintplex-labs/piper-tts-web for proper text-to-speech conversion
+ * Uses @realtimex/piper-tts-web for proper text-to-speech conversion
  */
 export class TTSLogic {
   private config: PiperSynthesizerConfig;
@@ -122,7 +162,7 @@ export class TTSLogic {
       } else {
         throw new Error("TtsSession not created yet");
       }
-      console.log("✓ Piper synthesizer warmed up");
+      logger.info("✓ Piper synthesizer warmed up");
       return { synthesized: true };
     } catch (error) {
       throw new Error(`Failed to warm up Piper synthesizer: ${error}`);
@@ -137,31 +177,33 @@ export class TTSLogic {
 
     try {
       const voiceId = this.config.voiceId!;
-      console.log("📍 Loading Piper voice:", voiceId);
+      logger.info("📍 Loading Piper voice:", voiceId);
 
       // --- Step 1: resolve WASM paths (custom, cached, or CDN) ----------
       let wasmPaths: { onnxWasm: string; piperData: string; piperWasm: string };
+      const onnxWasm =
+        this.config.wasmPaths?.onnxWasm ?? (await matchingOnnxWasmBase());
 
       if (this.config.wasmPaths) {
         // Consumer provided explicit paths (e.g. self-hosted from public/)
-        console.log("📦 Using custom WASM paths");
+        logger.info("📦 Using custom WASM paths");
         wasmPaths = {
-          onnxWasm: this.config.wasmPaths.onnxWasm ?? TtsSession.WASM_LOCATIONS.onnxWasm,
+          onnxWasm,
           piperData: this.config.wasmPaths.piperData,
           piperWasm: this.config.wasmPaths.piperWasm,
         };
       } else if (this.config.enableWasmCache !== false) {
         // Use Cache API to persist CDN blobs as Blob URLs
-        console.log("📦 Caching WASM assets via Cache API...");
+        logger.info("📦 Caching WASM assets via Cache API...");
         const cached = await ensureWasmCached(WASM_BASE);
         wasmPaths = {
-          onnxWasm: TtsSession.WASM_LOCATIONS.onnxWasm,
+          onnxWasm,
           piperData: cached.piperData,
           piperWasm: cached.piperWasm,
         };
       } else {
         // Fall back to default CDN URLs (original behaviour)
-        wasmPaths = { ...TtsSession.WASM_LOCATIONS };
+        wasmPaths = { ...TtsSession.WASM_LOCATIONS, onnxWasm };
       }
 
       // --- Step 2: download / cache the voice model --------------------
@@ -171,22 +213,34 @@ export class TTSLogic {
         : false;
 
       if (!alreadyCached) {
-        console.log("⬇️ Downloading voice model...");
+        logger.info("⬇️ Downloading voice model...");
         await download(voiceId, (progress) => {
-          if (progress?.total) {
-            const pct = Math.round((progress.loaded * 100) / progress.total);
-            console.log(`⬇️ Downloading: ${pct}%`);
+          const loaded = progress?.loaded ?? 0;
+          const total = progress?.total ?? 0;
+          const percent = total > 0 ? Math.round((loaded * 100) / total) : null;
+          if (percent !== null) {
+            logger.info(`⬇️ Downloading: ${percent}%`);
+          }
+          try {
+            this.config.onDownloadProgress?.({ loaded, total, percent });
+          } catch (error) {
+            logger.warn("[TTS] onDownloadProgress handler threw:", error);
           }
         });
       } else {
-        console.log("✓ Voice found in cache");
+        logger.info("✓ Voice found in cache");
       }
 
       // --- Step 3: create TtsSession with resolved WASM paths ----------
+      // "local" makes Piper load ONNX Runtime's WASM from `wasmPaths.onnxWasm`.
+      // Its default ("cdn") ignores that path and always fetches one fixed
+      // runtime version, which fails with "No graph was found in the
+      // protobuf" as soon as the installed onnxruntime-web is a different one.
       this.ttsSession = new TtsSession({
         voiceId: voiceId as any,
         wasmPaths,
-        logger: (msg) => console.log(`[piper] ${msg}`),
+        fallbackStrategy: "local",
+        logger: (msg) => logger.info(`[piper] ${msg}`),
       });
       await this.ttsSession.waitReady;
 
@@ -201,8 +255,15 @@ export class TTSLogic {
         }
       }
       this.ready = true;
-      console.log("✓ Piper synthesizer initialized");
+      logger.info("✓ Piper synthesizer initialized");
     } catch (error) {
+      // Piper keeps one session for the whole page. Drop a failed one so the
+      // next initialize() starts fresh instead of reusing the failure.
+      if (this.ttsSession && TtsSession._instance === this.ttsSession) {
+        TtsSession._instance = null;
+      }
+      this.ttsSession = null;
+      this.voiceLoaded = false;
       throw new Error(`Failed to initialize Piper synthesizer: ${error}`);
     }
   }
@@ -235,22 +296,39 @@ export class TTSLogic {
       // instead of re-downloading from the CDN.
       const wavBlob: Blob = await this.ttsSession!.predict(trimmed);
 
-      // Convert Blob to Float32Array for direct playback
+      // Convert Blob to Float32Array for direct playback. Piper returns
+      // plain PCM WAV, so read it directly; only fall back to the browser's
+      // decoder (which needs an AudioContext) for anything unexpected.
       const arrayBuffer = await wavBlob.arrayBuffer();
-      const audioContext = new (window.AudioContext ||
-        (window as any).webkitAudioContext)();
-      const decodedBuffer = await audioContext.decodeAudioData(arrayBuffer);
-      const audioData = decodedBuffer.getChannelData(0);
-      audioContext.close();
+      const decoded =
+        decodePcmWav(arrayBuffer) ??
+        (await this.decodeWithAudioContext(arrayBuffer));
 
       return {
         audioBlob: wavBlob,
-        audio: audioData,
-        sampleRate: decodedBuffer.sampleRate,
-        duration: decodedBuffer.duration,
+        audio: decoded.audio,
+        sampleRate: decoded.sampleRate,
+        duration: decoded.duration,
       };
     } catch (error) {
       throw new Error(`Synthesis failed: ${error}`);
+    }
+  }
+
+  private async decodeWithAudioContext(
+    arrayBuffer: ArrayBuffer,
+  ): Promise<{ audio: Float32Array; sampleRate: number; duration: number }> {
+    const audioContext = new (window.AudioContext ||
+      (window as any).webkitAudioContext)();
+    try {
+      const decodedBuffer = await audioContext.decodeAudioData(arrayBuffer);
+      return {
+        audio: decodedBuffer.getChannelData(0),
+        sampleRate: decodedBuffer.sampleRate,
+        duration: decodedBuffer.duration,
+      };
+    } finally {
+      void audioContext.close();
     }
   }
 
@@ -286,7 +364,7 @@ export class TTSLogic {
    */
   stop(): void {
     // Piper doesn't have a stop method, but we track state
-    console.log("Stop requested");
+    logger.info("Stop requested");
   }
 
   /**
@@ -318,7 +396,7 @@ export class TTSLogic {
  * This is kept for backwards compatibility but should not be used directly
  */
 export function textToPhonemes(_text: string): number[] {
-  console.warn(
+  logger.warn(
     "textToPhonemes is deprecated. Use PiperSynthesizer.synthesize(text) instead."
   );
   return [];
@@ -389,7 +467,10 @@ export function cleanTextForTTS(
 // TTS Warmup / Prefetch helper
 // ==========================================================================
 
-const _prefetchCache = new Map<string, Promise<boolean>>();
+const _prefetchCache = globalSingleton(
+  "tts-prefetch",
+  () => new Map<string, Promise<boolean>>(),
+);
 
 /**
  * Pre-warm a Piper TTS voice so the first `synthesize()` call in user code
@@ -412,10 +493,10 @@ export function prefetchTTSModel(voiceId: string): Promise<boolean> {
       const tts = new TTSLogic({ voiceId, warmUp: true, useSharedAudioPlayer: false });
       await tts.initialize();
       await tts.dispose();
-      console.log(`[speech-to-speech] TTS prefetch complete for "${voiceId}"`);
+      logger.info(`[speech-to-speech] TTS prefetch complete for "${voiceId}"`);
       return true;
     } catch (error) {
-      console.error(
+      logger.error(
         `[speech-to-speech] TTS prefetch failed for "${voiceId}":`,
         error
       );

@@ -38,6 +38,8 @@ function buildSttInstance(handlers: SpeechToTextHandlers): STTLogic {
       silenceThresholdMs: init.silenceThresholdMs,
       preserveTranscriptOnStart: init.preserveTranscriptOnStart,
       language: init.language,
+      transcriptDedupe: init.transcriptDedupe,
+      onError: (error) => handlers.onError?.(error),
       onInterimTranscript: handlers.onInterimTranscript,
       enableShortFiller: false,
       enableLongFiller: false,
