@@ -56,7 +56,9 @@ export function SttPanel({
         ))}
       </select>
       <p id="stt-pack-status">
-        On-device language pack in this browser: {packStatus || "checking…"}
+        On-device language pack, as this browser reports it:{" "}
+        {packStatus || "checking…"}. An installed pack can show as
+        "downloadable" until it is first used.
       </p>
       <label htmlFor="stt-on-device">Process speech on this device:</label>
       <select

@@ -43,6 +43,11 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
         },
         onFinalTranscript: (text) => {
           setTranscript(text);
+          // A final transcript means listening has stopped, including when
+          // the library stopped it itself after a silence. Without this the
+          // hook kept saying `listening: true` after a silence-triggered stop.
+          setListening(false);
+          setListeningReady(false);
           handlersRef.current.onFinalTranscript?.(text);
         },
         onSpeakingChange: (speaking) => {
@@ -66,6 +71,10 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
           setListeningReady(true);
           handlersRef.current.onListeningReady?.(info);
         },
+        onListeningInterrupted: () => {
+          setListeningReady(false);
+          handlersRef.current.onListeningInterrupted?.();
+        },
       };
 
       if (!controlsRef.current) {
@@ -79,9 +88,9 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
   const startTranscription = useCallback(
     (init?: SpeechToTextInitConfig) => {
       const controls = wireControls(init);
-      // Before the call: a session that is already open reports ready
-      // from inside it.
-      setListeningReady(false);
+      // A second start while already listening does nothing in the library,
+      // so it must not clear the flag either.
+      if (!controls.isListening()) setListeningReady(false);
       controls.startTranscription();
       setListening(true);
     },

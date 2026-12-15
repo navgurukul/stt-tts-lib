@@ -131,9 +131,10 @@ export interface RecognitionSetup {
 /** Passed to `onListeningReady`. */
 export interface ListeningReadyInfo {
   /**
-   * Milliseconds from asking for listening (`start()`, a resume, or a silent
-   * restart) to the browser reporting that it is listening. Speech during
-   * this time is not heard.
+   * Milliseconds the browser was not listening: from `start()` or a resume,
+   * or for a silent restart from the moment the previous session ended, to
+   * the browser reporting that it is listening. Speech during this time is
+   * not heard.
    */
   delayMs: number;
   /**
@@ -281,9 +282,11 @@ export interface ResetSTTOptions {
    * With `onDeviceRecognition: "prefer"`: how long `start()` waits for the
    * language pack before this session falls back to the browser's default
    * recogniser (the download carries on, and a later `start()` uses the
-   * pack). Default 1500. `0` never waits. A larger value keeps more first
-   * sessions on the device at the cost of a slower first start. Ignored by
-   * `"require"`, which always waits.
+   * pack). Default 1500. `0` never waits: a session is then on-device only
+   * when the browser already reports the pack as available, and a browser
+   * may report an installed pack as "downloadable" until it has been asked
+   * for. A larger value keeps more first sessions on the device at the cost
+   * of a slower first start. Ignored by `"require"`, which always waits.
    */
   onDevicePackWaitMs?: number;
 
@@ -318,6 +321,13 @@ export interface ResetSTTOptions {
    * Not called if listening is stopped before the browser gets there.
    */
   onListeningReady?: (info: ListeningReadyInfo) => void;
+  /**
+   * Called when the browser stops listening although listening is meant to
+   * carry on: its session ended and the library is opening the next one.
+   * Nothing is heard until the next `onListeningReady`. Not called for
+   * `stop()`, a pause or a failure, which the app already knows about.
+   */
+  onListeningInterrupted?: () => void;
 
   /**
    * How repeated text is handled when the transcript is assembled.
@@ -475,6 +485,7 @@ export class ResetSTTLogic {
   private microphoneInUse: RecognitionMicrophone = "browser";
   private onRecognitionSetupCallback?: (setup: RecognitionSetup) => void;
   private onListeningReadyCallback?: (info: ListeningReadyInfo) => void;
+  private onListeningInterruptedCallback?: () => void;
   private preferPackWaitMs = PREFER_INSTALL_WAIT_MS;
   /** The browser has reported `start` for the open session and not `end`. */
   private browserSessionLive = false;
@@ -523,6 +534,7 @@ export class ResetSTTLogic {
       options.microphoneConstraints ?? DEFAULT_MICROPHONE_CONSTRAINTS;
     this.onRecognitionSetupCallback = options.onRecognitionSetup;
     this.onListeningReadyCallback = options.onListeningReady;
+    this.onListeningInterruptedCallback = options.onListeningInterrupted;
     const packWait = options.onDevicePackWaitMs;
     if (typeof packWait === "number" && Number.isFinite(packWait) && packWait >= 0) {
       this.preferPackWaitMs = packWait;
@@ -1437,6 +1449,11 @@ export class ResetSTTLogic {
     } catch {
       // already ended
     }
+    // The session, if one is open, is on its way out. The error handler has
+    // already cleared `isRecognitionRunning`, so do not rely on it here; the
+    // next session that opens clears this again.
+    this.browserSessionClosing = true;
+    this.browserSessionLive = false;
     this.isRecognitionRunning = false;
     this.releaseManagedMicrophone();
 
@@ -1475,6 +1492,18 @@ export class ResetSTTLogic {
     const rid = ++this.sessionId;
     this.awaitingRestartFirstResultId = rid;
     this.restartMetrics[rid] = { requestedAt };
+    if (!this.readyPending) {
+      // Nothing is heard from here until the new session reports `start`,
+      // so that whole gap is what `onListeningReady` reports for a restart.
+      this.readyPending = true;
+      this.readyIsRestart = true;
+      this.readyRequestedAt = requestedAt;
+      try {
+        this.onListeningInterruptedCallback?.();
+      } catch (e) {
+        this.onLog(`onListeningInterrupted callback threw: ${e}`, "warning");
+      }
+    }
 
     this.onLog(
       `🔄 [SILENT-RESTART] Session ${rid} — webspeech ended, rotating silently`,
@@ -1595,10 +1624,6 @@ export class ResetSTTLogic {
       this.readyRequestedAt = Date.now();
 
       const generation = ++this.startGeneration;
-      if (this.isRecognitionRunning && this.browserSessionLive) {
-        // The browser session from before is still open and listening.
-        this.announceListeningReady();
-      }
       if (!this.isRecognitionRunning) {
         this.sessionId++;
         if (this.needsSessionSetup()) {

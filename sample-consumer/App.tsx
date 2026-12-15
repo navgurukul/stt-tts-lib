@@ -89,6 +89,9 @@ function DemoApp() {
         "success",
       );
     },
+    onListeningInterrupted: () => {
+      log("[STT] Browser stopped listening; reopening", "info");
+    },
   });
 
   const tts = useTextToSpeech();

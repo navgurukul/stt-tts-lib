@@ -68,8 +68,9 @@ export interface SpeechToTextInitConfig {
   onDeviceQuality?: OnDeviceRecognitionQuality;
   /**
    * With `"prefer"`: how long `start` waits for the language pack before
-   * this session uses the browser's default recogniser. Default 1500;
-   * `0` never waits. Ignored by `"require"`, which always waits.
+   * this session uses the browser's default recogniser. Default 1500.
+   * `0` never waits, so the session is on-device only if the browser
+   * already reports the pack as available. Ignored by `"require"`.
    */
   onDevicePackWaitMs?: number;
   /**
@@ -126,8 +127,9 @@ export interface SpeechToSpeechSttConfig {
   onDeviceQuality?: OnDeviceRecognitionQuality;
   /**
    * With `"prefer"`: how long `start` waits for the language pack before
-   * this session uses the browser's default recogniser. Default 1500;
-   * `0` never waits. Ignored by `"require"`, which always waits.
+   * this session uses the browser's default recogniser. Default 1500.
+   * `0` never waits, so the session is on-device only if the browser
+   * already reports the pack as available. Ignored by `"require"`.
    */
   onDevicePackWaitMs?: number;
   /**
@@ -169,6 +171,12 @@ export interface SpeechToTextHandlers {
    * show "listening" from here. `delayMs` is how long it took.
    */
   onListeningReady?: (info: ListeningReadyInfo) => void;
+  /**
+   * The browser stopped listening while listening carries on (its session
+   * ended and the next is being opened). Nothing is heard until the next
+   * `onListeningReady`.
+   */
+  onListeningInterrupted?: () => void;
 }
 
 export interface SpeechToTextControls {
@@ -354,6 +362,8 @@ export interface SpeechToSpeechHandlers {
    * once per utterance and `delayMs` is how much of its start was missed.
    */
   onListeningReady?: (info: ListeningReadyInfo) => void;
+  /** See {@link SpeechToTextHandlers.onListeningInterrupted}. */
+  onListeningInterrupted?: () => void;
   /**
    * Prefer consumer-owned chat history for filler LLM context.
    * When omitted, the SDK keeps the last `maxHistoryTurns` turns internally.

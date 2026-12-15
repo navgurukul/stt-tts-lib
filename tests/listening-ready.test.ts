@@ -20,12 +20,21 @@ import {
 
 function createStt(options: ConstructorParameters<typeof STTLogic>[2] = {}) {
   const ready: ListeningReadyInfo[] = [];
+  /** "ready" and "interrupted" in the order the app would see them. */
+  const events: string[] = [];
   const stt = new STTLogic(
     () => {},
     () => {},
-    { onListeningReady: (info) => ready.push(info), ...options },
+    {
+      onListeningReady: (info) => {
+        ready.push(info);
+        events.push("ready");
+      },
+      onListeningInterrupted: () => events.push("interrupted"),
+      ...options,
+    },
   );
-  return { stt, ready, recognition: FakeSpeechRecognition.last };
+  return { stt, ready, events, recognition: FakeSpeechRecognition.last };
 }
 
 async function settle(ms = 0) {
@@ -115,11 +124,28 @@ describe("onListeningReady", () => {
     recognition.emitStart();
 
     expect(ready).toHaveLength(2);
-    expect(ready[1].restart).toBe(true);
-    expect(ready[1].onDevice).toBe(false);
-    // Measured from when the session was reopened, not from start().
-    expect(ready[1].delayMs).toBeGreaterThanOrEqual(500);
-    expect(ready[1].delayMs).toBeLessThan(1500);
+    // The whole gap in which nothing was heard: from the old session's end.
+    expect(ready[1]).toEqual({ delayMs: 1500, restart: true, onDevice: false });
+  });
+
+  it("a session aborted by a failure does not announce the next start()", async () => {
+    const errors: string[] = [];
+    const { stt, ready, recognition } = createStt({
+      onError: (error) => errors.push(error.code),
+    });
+    stt.start();
+    recognition.emitError("not-allowed"); // listening fails; the session is aborted
+    expect(errors).toEqual(["not-allowed"]);
+
+    stt.start(); // the user tries again while the aborted session is closing
+    recognition.emitStart(); // late start of the aborted session
+    expect(ready).toEqual([]);
+
+    recognition.emitEnd();
+    await settle(300);
+    recognition.emitStart();
+    expect(ready).toHaveLength(1);
+    expect(ready[0].restart).toBe(false);
   });
 
   it("fires again after a pause and resume", async () => {
@@ -196,6 +222,63 @@ describe("onListeningReady", () => {
   });
 });
 
+describe("onListeningInterrupted", () => {
+  it("fires when the browser ends the session, and ready follows", async () => {
+    const { stt, events, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    expect(events).toEqual(["ready"]);
+
+    recognition.emitEnd(); // the browser stopped listening by itself
+    expect(events).toEqual(["ready", "interrupted"]);
+    await settle(1000);
+    recognition.emitStart();
+    expect(events).toEqual(["ready", "interrupted", "ready"]);
+  });
+
+  it("is not called for a session that never became ready", async () => {
+    const { stt, events, recognition } = createStt();
+    stt.start();
+    recognition.emitEnd(); // ended before it ever reported start
+    await settle(1000);
+    expect(events).toEqual([]);
+    recognition.emitStart();
+    expect(events).toEqual(["ready"]);
+  });
+
+  it("is not called for stop, pause or a failure", async () => {
+    const first = createStt({ continueOnSilence: true });
+    first.stt.start();
+    first.recognition.emitStart();
+    first.stt.pauseMicrophone();
+    first.recognition.emitEnd();
+    first.stt.resumeMicrophone();
+    first.recognition.emitStart();
+    first.stt.stop();
+    first.recognition.emitEnd();
+    expect(first.events).toEqual(["ready", "ready"]);
+
+    const second = createStt();
+    second.stt.start();
+    second.recognition.emitStart();
+    second.recognition.emitError("not-allowed");
+    second.recognition.emitEnd();
+    expect(second.events).toEqual(["ready"]);
+  });
+
+  it("reaches apps through createSpeechToTextControls", async () => {
+    let interrupted = 0;
+    const controls = createSpeechToTextControls({
+      onListeningInterrupted: () => interrupted++,
+    });
+    controls.startTranscription();
+    FakeSpeechRecognition.last.emitStart();
+    FakeSpeechRecognition.last.emitEnd();
+    expect(interrupted).toBe(1);
+    controls.destroyTranscription();
+  });
+});
+
 describe("onDevicePackWaitMs", () => {
   function slowPack() {
     let finish: (ok: boolean) => void = () => {};
@@ -225,6 +308,17 @@ describe("onDevicePackWaitMs", () => {
     stt.start();
     await settle(0);
     expect(recognition.starts).toEqual([{ track: null, processLocally: false }]);
+  });
+
+  it("0: still on-device when the browser already reports the pack", async () => {
+    enableFakeOnDeviceRecognition("available");
+    const { stt, recognition } = createStt({
+      onDeviceRecognition: "prefer",
+      onDevicePackWaitMs: 0,
+    });
+    stt.start();
+    await settle(0);
+    expect(recognition.starts).toEqual([{ track: null, processLocally: true }]);
   });
 
   it("a longer wait keeps the first session on the device", async () => {

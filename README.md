@@ -742,7 +742,7 @@ stt.startTranscription({ language: "en-US", onDeviceRecognition: "prefer" });
 
 Things to know:
 
-- **First use downloads a language pack.** Browsers only start that download from a click or key press, so call `startTranscription()` from one. With `"prefer"` the library waits up to 1.5 seconds and then carries on with the browser default; the download continues and the next start uses it. Change that wait with `onDevicePackWaitMs` (`0` never waits; a larger value keeps more first sessions on the device but makes the first start slower). With `"require"` it waits for the download.
+- **First use downloads a language pack.** Browsers only start that download from a click or key press, so call `startTranscription()` from one. With `"prefer"` the library waits up to 1.5 seconds and then carries on with the browser default; the download continues and the next start uses it. Change that wait with `onDevicePackWaitMs`. A larger value keeps more first sessions on the device but makes the first start slower. `0` never waits, so a session is on-device only when the browser already reports the pack as available; a browser may report an installed pack as "downloadable" until it has been asked for, so `0` can cost you the first session of a page load. With `"require"` it waits for the download.
 - **Languages are limited, and the list depends on the platform.** Chrome 159 offered packs for `en-US` and `en-IN` on both Windows and macOS. For `hi-IN` the same Chrome version reported `"unavailable"` on Windows and `"downloadable"` on macOS. So do not hard-code a list; ask the user's own browser before showing the option: `await getOnDeviceRecognitionStatus("hi-IN")` returns `"available"`, `"downloadable"`, `"downloading"`, `"unavailable"` or `"unsupported"`.
 - **`onRecognitionSetup`** tells you what a session ended up using: `{ onDevice, onDeviceStatus, microphone }`. Use it to show "works offline" or "language pack downloading".
 - **It starts more slowly.** With a real microphone on Chrome 159 (macOS) the on-device recogniser took about 3 seconds to begin listening, and words spoken before that were lost. `startTranscription()` returns at once either way, so show "listening" from `onListeningReady` (below), not from the call.
@@ -765,7 +765,9 @@ const stt = useSpeechToText({
 // stt.listeningReady — the browser is listening; show "speak now" from this
 ```
 
-It fires after every start and resume, and after each of the library's silent restarts (`restart: true`), so a long `delayMs` on restarts tells you words may be dropped mid-session. It is not called if listening is stopped, or fails, before the browser gets there. `useSpeechToSpeech` takes the same handler; in `vad` mode recognition opens when the voice detector hears speech, so it fires once per utterance and `delayMs` shows how much of the start of each utterance the recogniser missed.
+It fires once for each start and resume, and after each of the library's silent restarts (`restart: true`). `delayMs` is the time nothing was heard: from the start or resume, or for a restart from the moment the previous browser session ended. It is not called if listening is stopped, or fails, before the browser gets there, and a second `startTranscription()` while already listening does nothing.
+
+Browsers end a recognition session by themselves every so often (after a silence, or about once a minute), and the library opens the next one. **`onListeningInterrupted`** fires when that happens and `onListeningReady` follows when the browser is listening again; `listeningReady` is `false` in between. With the web service the gap is short. If you see long gaps (`restart: true` with a large `delayMs`), words are being lost mid-session. `useSpeechToSpeech` takes the same handler; in `vad` mode recognition opens when the voice detector hears speech, so it fires once per utterance and `delayMs` shows how much of the start of each utterance the recogniser missed.
 
 ### Managed microphone — `microphone: "managed"` (experimental)
 
@@ -824,7 +826,7 @@ Detailed walkthrough: [Quick Start](#quick-start). Types: import from `speech-to
 | Return field             | Description                                  |
 | ------------------------ | -------------------------------------------- |
 | `listening`              | React state while Web Speech is active       |
-| `listeningReady`         | The browser has reported that it is listening (see `onListeningReady`) |
+| `listeningReady`         | The browser has reported that it is listening, and has not stopped since (see `onListeningReady`) |
 | `transcript`             | Latest interim/final text (mirrors handlers) |
 | `words`                  | Heard words from `onWordsUpdate`             |
 | `startTranscription(init?)` | Start; optional `SpeechToTextInitConfig`     |
@@ -1165,7 +1167,8 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 - Recognition no longer stays dead when a restarted session fails straight away, or when `start` follows `stop` before the browser has closed the previous session.
 - Results that the browser delivers after a session was stopped are no longer counted twice.
 - **`onDeviceRecognition`** (`"off"` default, `"prefer"`, `"require"`): process speech on the device in Chrome / Edge 139+ instead of a web service. `getOnDeviceRecognitionStatus()` and `installOnDeviceRecognition()` check and install the language pack. New `onRecognitionSetup` handler reports what a session is using. New `onError` code `on-device-unavailable`.
-- **`onListeningReady`** on `useSpeechToText` / `useSpeechToSpeech`, and **`listeningReady`** on the STT hook: the browser has actually started listening, with how long it took. Starting returns earlier than that, by seconds for on-device recognition.
+- **`onListeningReady`** and **`onListeningInterrupted`** on `useSpeechToText` / `useSpeechToSpeech`, and **`listeningReady`** on the STT hook: the browser has actually started listening (with how long it took), or has stopped while a restart is under way. Starting returns earlier than that, by seconds for on-device recognition.
+- The STT hook's `listening` goes back to `false` when the library stops by itself after a silence (`continueOnSilence: false`); it used to stay `true`.
 - **`onDevicePackWaitMs`**: how long `"prefer"` waits for a language pack (default 1500, as before).
 - **`microphone: "managed"`** (experimental): recognise from an echo-cancelled feed the library opens. Used only for on-device sessions on desktop Chrome / Edge 135+, because Chrome's web service returns no text for a supplied feed; otherwise the browser's own microphone is used.
 - **`speech-to-speech/core`**: the same API without the hooks, for apps that do not use React. The main entry is unchanged.

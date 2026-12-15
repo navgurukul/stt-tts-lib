@@ -47,6 +47,7 @@ function buildSttInstance(handlers: SpeechToTextHandlers): STTLogic {
       onError: (error) => handlers.onError?.(error),
       onRecognitionSetup: (setup) => handlers.onRecognitionSetup?.(setup),
       onListeningReady: (info) => handlers.onListeningReady?.(info),
+      onListeningInterrupted: () => handlers.onListeningInterrupted?.(),
       onInterimTranscript: handlers.onInterimTranscript,
       enableShortFiller: false,
       enableLongFiller: false,

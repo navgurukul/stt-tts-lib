@@ -251,6 +251,7 @@ export function createSpeechToSpeechControls(
       onError: (error) => handlers.onError?.(error),
       onRecognitionSetup: (setup) => handlers.onRecognitionSetup?.(setup),
       onListeningReady: (info) => handlers.onListeningReady?.(info),
+      onListeningInterrupted: () => handlers.onListeningInterrupted?.(),
       onInterimTranscript: handleInterimTranscript,
       enableShortFiller: heuristics?.shortFillerWords ?? false,
       enableLongFiller: heuristics?.longFillerWords ?? false,
