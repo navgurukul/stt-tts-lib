@@ -468,6 +468,8 @@ With `listenAhead` Web Speech is already open while the conversation waits for t
 - After two minutes with no turn Web Speech is closed until the user next speaks.
 - If Web Speech fails while only waiting, nothing is reported: it is tried again when the user speaks, and a failure then reaches `onError` as before.
 
+`listenAhead: "always"` also keeps Web Speech open while the assistant speaks. A single word said over the assistant ("stop", "wait") is then heard, where otherwise Web Speech opens too late for it, and an answer given the moment the assistant finishes keeps its first word. Use it with headphones, or after checking on your devices that Web Speech does not pick up the loudspeaker: there is no filter yet for the assistant's own words, and words of its that Web Speech reports while the user is speaking can be taken for the user's.
+
 **Privacy and cost.** With the browser's online recogniser, microphone audio now goes to its speech service whenever the conversation is waiting for the user, not only once speech has been detected. `manual` mode and `useSpeechToText` already work that way. Set `listenAhead: false` to open Web Speech only on detected speech, as before.
 
 ### Deprecated
@@ -743,6 +745,24 @@ What the library now does by itself, without an error:
 - **A lost microphone.** If the microphone is unplugged or taken by another app, it is opened again (the browser's current default device is used). `onError` fires only if that fails, or if the microphone is lost more than three times within 30 seconds.
 - **Audio that stops arriving.** If the browser stops delivering audio for about five seconds while the page is visible (for example it suspended the audio context), the audio context is woken, then the microphone is reopened. After two failed tries, about 20 seconds in all, `onError` reports `audio-capture`. A hidden page is not judged, and a muted microphone is not detected: it still delivers silence.
 - **After any failure** the next `startTranscription()` starts afresh.
+
+### The assistant hearing itself — `echoGuard`
+
+On loudspeakers the microphone picks up the assistant's own voice. The voice detector reports it as speech, however faint, so the assistant would pause itself again and again. Making the detector stricter does not help: an echo is real speech.
+
+The echo guard (speech-to-speech, `vad` mode, on by default) compares how loud the microphone is with how loud the assistant is playing. While the assistant speaks alone that ratio stays near one value. The guard learns it, and how late the microphone hears the loudspeaker, as the assistant speaks. Speech during a reply counts as the user's only when the microphone is louder than the echo by a margin (6 dB).
+
+```ts
+initialize({ stt, tts, echoGuard: { marginDb: 9 } }); // stricter
+initialize({ stt, tts, echoGuard: false });           // off
+```
+
+- A user who is no louder at the microphone than the loudspeaker cannot interrupt while the guard is on. Headphones or a lower volume fix that.
+- With headphones, or where the browser's echo cancellation removes the echo, the guard learns that almost nothing comes back and lets the user through.
+- If the user starts to answer before the detector has let go of the echo, the guard starts the turn itself once the room is quiet.
+- The first time the assistant speaks, the guard needs about a tenth of a second of its voice before it has an opinion; until then speech is taken as the user's, as before.
+- Where there is an echo, a loud noise during a reply can pause the assistant for a moment (it carries on, as after any sound with no words). Without the guard the echo itself would do that all the time.
+- A player of your own needs `getOutputLevel()` for the guard to work; without it the guard is off.
 
 ### Repeated words — `transcriptDedupe`
 
@@ -1130,6 +1150,7 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 | Repeated words are kept ("no no no" stays "no no no"). | Nothing, unless you relied on the old collapsing: `transcriptDedupe: "aggressive"`. |
 | A denied or missing microphone, an unsupported language, or repeated browser failures stop listening and call `onError`. Before, the library restarted silently for ever. | Handle `onError` and show the user why listening stopped. |
 | The console shows only warnings and errors. | `setSpeechLogLevel("debug")` for the old output. |
+| Speech-to-speech in `vad` mode has an echo guard: speech during a reply counts as the user's only when the microphone is louder than the assistant's own voice coming back through the loudspeaker. | Nothing, or `echoGuard: false` for the old behaviour. |
 | Speech-to-speech in `vad` mode on desktop keeps Web Speech open while waiting for the user (`listenAhead`), so the first words of a turn are heard. Microphone audio therefore reaches the browser's speech service while waiting, not only after speech is detected. | Nothing, or `stt: { listenAhead: false }` for the old behaviour. |
 | `wasmPaths.onnxWasm` is used when you pass it (it was ignored before). | Check that the URL serves the WASM files of the `onnxruntime-web` version you have installed. |
 

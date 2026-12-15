@@ -2,6 +2,7 @@
 //   npm run bench                       all scenarios
 //   npm run bench -- --only=turn,pause  some scenarios
 //   npm run bench -- --stt='{"vad":{"minSilenceMs":800}}' --label=short-silence
+//   npm run bench -- --only=interrupt,stop-word --echo=-12   (loudspeaker echo on throughout)
 // Needs Node 22 or newer and Google Chrome (set CHROME_PATH if it is not found).
 import fs from "node:fs";
 import os from "node:os";
@@ -54,7 +55,7 @@ const server = await createServer({
 await server.listen();
 
 const query = new URLSearchParams();
-for (const key of ["only", "stt", "sts", "model", "voices"]) if (args[key]) query.set(key, args[key]);
+for (const key of ["only", "stt", "sts", "model", "voices", "echo", "echoLevels", "log"]) if (args[key]) query.set(key, args[key]);
 const url = `http://localhost:5391/?${query}`;
 const cdpPort = 9339;
 const chrome = spawn(
