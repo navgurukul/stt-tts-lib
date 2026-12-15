@@ -83,28 +83,53 @@ const LISTEN_AHEAD_HISTORY_MS = 3000;
 /** Phones: two users of one microphone is not established to work there. */
 function isPhoneBrowser(): boolean {
   if (typeof navigator === "undefined") return false;
-  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent ?? "");
+  const agent = navigator.userAgent ?? "";
+  if (/Android|iPhone|iPad|iPod/i.test(agent)) return true;
+  // An iPad says it is a Mac; a Mac has no touch screen.
+  return /Macintosh/i.test(agent) && (navigator.maxTouchPoints ?? 0) > 1;
 }
 
 /**
- * `text` without the words of `before` at its start. If `text` does not
- * begin with those words (the recogniser revised them), it is returned whole.
+ * `text` without the words of `before` at its start.
+ *
+ * The recogniser may have rewritten some of those words since ("to" has
+ * become "two"). As many words as still match are removed. If at least
+ * half match and then differ, the rest of `before` is taken to have been
+ * rewritten word for word and is removed by count. If `text` does not
+ * begin with `before` at all, it is returned whole.
  */
 export function textAfter(text: string, before: string): string {
   const skip = spokenWords(before);
-  if (skip.length === 0) return text.trim();
-  const tokens = text.trim().split(/\s+/).filter(Boolean);
+  const trimmed = text.trim();
+  if (skip.length === 0) return trimmed;
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const wordsOf = tokens.map((token) => spokenWords(token));
+  const words = wordsOf.flat();
   let matched = 0;
+  while (
+    matched < skip.length &&
+    matched < words.length &&
+    words[matched] === skip[matched]
+  ) {
+    matched += 1;
+  }
+  let cut = matched;
+  if (
+    matched < skip.length &&
+    matched >= Math.ceil(skip.length / 2) &&
+    words.length > skip.length
+  ) {
+    cut = skip.length;
+  }
+  if (cut === 0) return trimmed;
+  // Whole tokens only: a token that the cut ends inside is kept. (Text
+  // written without spaces is one token of many words.)
+  let used = 0;
   let index = 0;
-  while (index < tokens.length && matched < skip.length) {
-    const words = spokenWords(tokens[index]);
-    for (const word of words) {
-      if (matched >= skip.length || word !== skip[matched]) return text.trim();
-      matched += 1;
-    }
+  while (index < tokens.length && used + wordsOf[index].length <= cut) {
+    used += wordsOf[index].length;
     index += 1;
   }
-  if (matched < skip.length) return text.trim();
   return tokens.slice(index).join(" ");
 }
 
@@ -295,6 +320,9 @@ export function createSpeechToSpeechControls(
   let turnOpen = false;
   /** The recogniser failed while only waiting; it is tried again at the next speech. */
   let recogniserDown = false;
+  /** That failure, kept back from the app unless the next turn shows it still matters. */
+  let heldBackError: Parameters<NonNullable<SpeechToSpeechHandlers["onError"]>>[0] | null =
+    null;
   /** Listening ahead ran into its idle limit; it starts again with the next turn. */
   let listenAheadIdle = false;
   /** What the recogniser heard before the user's turn began: not part of the turn. */
@@ -441,6 +469,9 @@ export function createSpeechToSpeechControls(
     clearListenAheadTimers();
     turnBaseline = "";
     if (!listenAhead) return;
+    // Text heard by a session that is no longer open is not in the
+    // transcript any more.
+    if (!stt.isListeningActive()) waitingHeard = [];
     const speechBegan = Date.now() - minSpeechMs;
     for (const entry of waitingHeard) {
       if (entry.at <= speechBegan) turnBaseline = entry.text;
@@ -456,9 +487,14 @@ export function createSpeechToSpeechControls(
     holdPlaybackUntilFinal = false;
     stt.cancelPendingFillers();
 
+    const unreported = heldBackError;
+    heldBackError = null;
     if (!trimmed) {
       stt.clearTranscript();
       internalSpeechState.setSpeaking(false);
+      // The recogniser failed while waiting, and now a turn has produced
+      // nothing: the app needs to know after all.
+      if (unreported) handlers.onError?.(unreported);
       return;
     }
 
@@ -527,6 +563,9 @@ export function createSpeechToSpeechControls(
           // to cause it: fall back to opening it when they speak, where a
           // failure is reported as before.
           recogniserDown = true;
+          heldBackError = error;
+          waitingHeard = [];
+          turnBaseline = "";
           clearListenAheadTimers();
           log(
             `[Listen-ahead] ${error.message} The recogniser will be tried again at the next speech.`,
@@ -875,11 +914,14 @@ export function createSpeechToSpeechControls(
     // microphone was paused, or over a reply with interruptions off) ends
     // nothing.
     if (!turnOpen) return;
-    turnOpen = false;
+    // The turn stays open until its final is out: releasing the speaking
+    // state can start a queued filler at once, and the recogniser must
+    // not be taken for one that is only listening ahead and closed.
     if (bargeHold) {
       const heard = transcriptSinceBarge();
       if (isRealInterrupt(heard)) confirmBarge();
       else resumeAfterFalseBarge();
+      turnOpen = false;
       listenAheadIfWaiting();
       return;
     }
@@ -915,6 +957,7 @@ export function createSpeechToSpeechControls(
       // The recogniser is not listening (it failed during the turn), so no
       // final will come. Do not wait for one.
       holdPlaybackUntilFinal = false;
+      turnOpen = false;
       internalSpeechState.setSpeaking(false);
       listenAheadIfWaiting();
       return;
@@ -924,6 +967,7 @@ export function createSpeechToSpeechControls(
     log("[VAD] Speech ended — stopping Web Speech", "info");
     suppressFinalTranscript = false;
     stt.stop();
+    turnOpen = false;
     listenAheadIfWaiting();
   };
 
@@ -1018,6 +1062,7 @@ export function createSpeechToSpeechControls(
     vadListeningActive = false;
     turnOpen = false;
     recogniserDown = false;
+    heldBackError = null;
     listenAheadIdle = false;
     turnBaseline = "";
     waitingHeard = [];
@@ -1030,7 +1075,12 @@ export function createSpeechToSpeechControls(
       manualTranscriptionArmed = false;
       manualBargeListen = false;
       turnOpen = false;
+      bargeHold = false;
+      bargeQueuedBefore = 0;
+      bargeTranscriptBaseline = "";
+      holdPlaybackUntilFinal = false;
       recogniserDown = false;
+      heldBackError = null;
       listenAheadIdle = false;
       clearListenAheadTimers();
       stt.cancelPendingFillers();
@@ -1158,6 +1208,7 @@ export function createSpeechToSpeechControls(
         // The end of a turn that was paused half-way was not seen, so
         // there is no turn now. Its words stay in the transcript.
         turnOpen = false;
+        stt.cancelPendingFillers();
         internalSpeechState.setSpeaking(false);
         listenAheadIdle = false;
         listenAheadIfWaiting(true);

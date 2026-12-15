@@ -463,10 +463,10 @@ In `vad` mode the VAD reports speech only after it has heard `minSpeechMs` of it
 With `listenAhead` Web Speech is already open while the conversation waits for the user. The VAD still decides when a turn starts and ends, and nothing else about turns changes:
 
 - Text is shown to the app (`onInterimTranscript`) only once the VAD has reported speech.
-- Words that Web Speech reported before the user began to speak (someone else in the room) are left out of the turn.
+- Words that Web Speech reported before the user began to speak (someone else in the room) are left out of the turn. If Web Speech has rewritten those words in the meantime, some of them can remain.
 - Web Speech is closed while the assistant speaks, and opens again when its reply is over. An answer that starts within about half a second of the assistant's last sound can still lose its first word.
 - After two minutes with no turn Web Speech is closed until the user next speaks.
-- If Web Speech fails while only waiting, nothing is reported: it is tried again when the user speaks, and a failure then reaches `onError` as before.
+- If Web Speech fails while only waiting, nothing is reported at that moment: it is tried again when the user speaks. `onError` is called if it fails again then, or if that turn comes out empty.
 
 **Privacy and cost.** With the browser's online recogniser, microphone audio now goes to its speech service whenever the conversation is waiting for the user, not only once speech has been detected. `manual` mode and `useSpeechToText` already work that way. Set `listenAhead: false` to open Web Speech only on detected speech, as before.
 

@@ -111,7 +111,10 @@ function fakeVad() {
   };
 }
 
-async function setup(stt: Partial<SpeechToSpeechInitConfig["stt"]> = {}) {
+async function setup(
+  stt: Partial<SpeechToSpeechInitConfig["stt"]> = {},
+  onSpeakingChange?: (speaking: boolean, player: ReturnType<typeof fakePlayer>) => void,
+) {
   const player = fakePlayer();
   const mic = fakeVad();
   speechRuntime.stsInit = {
@@ -128,6 +131,7 @@ async function setup(stt: Partial<SpeechToSpeechInitConfig["stt"]> = {}) {
       onFinalTranscript: (text) => finals.push(text),
       onInterimTranscript: (text) => interims.push(text),
       onError: (error) => errors.push((error as { code: string }).code),
+      onSpeakingChange: (speaking) => onSpeakingChange?.(speaking, player),
     },
     { player: player as any },
   );
@@ -136,6 +140,8 @@ async function setup(stt: Partial<SpeechToSpeechInitConfig["stt"]> = {}) {
   const rec = () => FakeSpeechRecognition.last;
   /** The recogniser reports this text for the session that is open. */
   const hears = (text: string) => {
+    // A recogniser that is not open hears nothing.
+    expect(rec().open && !rec().stopping).toBe(true);
     rec().emitStart();
     rec().emitResults([{ text, final: false }]);
   };
@@ -243,7 +249,17 @@ describe("listening ahead: the recogniser is open before the user speaks", () =>
     expect(internalSpeechState.isSpeaking()).toBe(false);
   });
 
-  it("delivers the whole text when the recogniser revised the earlier words", async () => {
+  it("still leaves out earlier words whose last word the recogniser rewrote", async () => {
+    const t = await setup();
+    t.hears("dinner is ready at to");
+    vi.advanceTimersByTime(900);
+    t.mic.voiceStart();
+    t.hears("dinner is ready at two my name is Ravi");
+    t.speechEnds();
+    expect(t.finals).toEqual(["my name is Ravi"]);
+  });
+
+  it("delivers the whole text when the recogniser rewrote the earlier words from the start", async () => {
     const t = await setup();
     t.hears("dinner is ready");
     vi.advanceTimersByTime(900);
@@ -386,7 +402,46 @@ describe("listening ahead: limits and failures", () => {
     FakeSpeechRecognition.settle();
     t.mic.voiceStop();
     expect(t.finals).toEqual([]);
+    expect(t.errors).toEqual(["not-allowed"]);
     expect(internalSpeechState.isSpeaking()).toBe(false);
+  });
+
+  it("reports a failure from the wait when the next turn then comes out empty", async () => {
+    const t = await setup();
+    t.rec().emitError("not-allowed");
+    FakeSpeechRecognition.settle();
+    expect(t.errors).toEqual([]);
+    t.mic.voiceStart();
+    t.speechEnds();
+    expect(t.errors).toEqual(["not-allowed"]);
+  });
+
+  it("forgets a failure from the wait when the next turn works", async () => {
+    const t = await setup();
+    t.hears("hello");
+    t.rec().emitError("not-allowed");
+    FakeSpeechRecognition.settle();
+    t.mic.voiceStart();
+    // The earlier "hello" was heard by a session that is gone: this one is the user's.
+    t.hears("hello are you there");
+    t.speechEnds();
+    expect(t.finals).toEqual(["hello are you there"]);
+    t.mic.voiceStart();
+    t.speechEnds();
+    expect(t.errors).toEqual([]);
+  });
+
+  it("delivers a confirmed interruption even if a filler starts the moment the user stops", async () => {
+    // The player starts a queued filler as soon as the speaking state is
+    // released, which is before the recogniser has been stopped.
+    const t = await setup({}, (speaking, player) => {
+      if (!speaking && !player.isPlaying()) player.starts();
+    });
+    t.player.starts();
+    t.mic.voiceStart();
+    t.hears("wait I have a question");
+    t.speechEnds();
+    expect(t.finals).toEqual(["wait I have a question"]);
   });
 
   it("closes while the microphone is paused and listens again after", async () => {
@@ -432,6 +487,7 @@ describe("listening ahead: limits and failures", () => {
     t.player.ends(1); // a look is scheduled
     t.controls.stopConversation();
     FakeSpeechRecognition.settle();
+    expect(vi.getTimerCount()).toBe(0);
     const starts = t.rec().startCalls;
     vi.advanceTimersByTime(200_000);
     expect(t.rec().startCalls).toBe(starts);
@@ -459,7 +515,19 @@ describe("textAfter", () => {
   });
   it("returns the text whole when it does not begin with them", () => {
     expect(textAfter("my name is Ravi", "dinner is ready")).toBe("my name is Ravi");
-    expect(textAfter("dinner", "dinner is ready")).toBe("dinner");
+  });
+  it("removes as many of the earlier words as are still there", () => {
+    expect(textAfter("dinner", "dinner is ready")).toBe("");
+    expect(textAfter("dinner was good", "dinner is ready")).toBe("was good");
+  });
+  it("removes earlier words by count when most match and the last were rewritten", () => {
+    expect(
+      textAfter("dinner is ready at two my name is Ravi", "dinner is ready at to"),
+    ).toBe("my name is Ravi");
+  });
+  it("keeps a token that the earlier words end inside (text without spaces)", () => {
+    expect(textAfter("你好世界", "你好")).toBe("你好世界");
+    expect(textAfter("你好 世界", "你好")).toBe("世界");
   });
   it("returns the text whole when there were no earlier words", () => {
     expect(textAfter("  hello there ", "")).toBe("hello there");
