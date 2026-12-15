@@ -100,7 +100,7 @@ export function appendFinalSegment(
 
 /**
  * Collapse every repeated word or phrase (up to 20 words) in `text`.
- * This is the pre-1.0.11 behaviour, kept for `transcriptDedupe: "aggressive"`.
+ * This is the behaviour up to 1.0.10, kept for `transcriptDedupe: "aggressive"`.
  * It also removes repeats the speaker made on purpose.
  */
 export function collapseRepeats(text: string): string {
