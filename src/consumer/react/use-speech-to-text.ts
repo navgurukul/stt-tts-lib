@@ -49,6 +49,12 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
           setWords(w);
           handlersRef.current.onWordsUpdate?.(w);
         },
+        onError: (error) => {
+          // Recognition has stopped for good, so the hook must not keep
+          // reporting `listening: true`.
+          setListening(false);
+          handlersRef.current.onError?.(error);
+        },
       };
 
       if (!controlsRef.current) {

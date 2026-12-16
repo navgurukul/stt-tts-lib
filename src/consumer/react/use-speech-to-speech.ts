@@ -57,6 +57,10 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
         handlersRef.current.onAgentStateChange?.(state);
       },
       onBargeIn: () => handlersRef.current.onBargeIn?.(),
+      onError: (error) => {
+        syncTranscriptionActive();
+        handlersRef.current.onError?.(error);
+      },
       onMicrophonePauseChange: (paused) => {
         setMicPaused(paused);
         handlersRef.current.onMicrophonePauseChange?.(paused);

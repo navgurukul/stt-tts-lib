@@ -11,3 +11,5 @@ copilot-instructions.md
 *.tgz
 .env
 server
+# Prompt log is kept in a private repo, never here
+prompts-for-learning.md

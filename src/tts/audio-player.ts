@@ -16,6 +16,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { logger } from "../internal/logger.js";
+import { globalSingleton } from "../internal/global-singleton.js";
 import { internalSpeechState } from "../internal/speech-state";
 
 /**
@@ -76,6 +78,23 @@ function mergeAudioPlayerConfig(
 }
 
 /**
+ * The shared player and its config live in the page-wide registry so every
+ * entry point of the package (and both the ESM and CJS builds) plays through
+ * one queue.
+ */
+const sharedPlayerState = globalSingleton<{
+  instance: AudioPlayer | null;
+  config: Required<AudioPlayerConfig>;
+}>("audio-player", () => ({
+  instance: null,
+  config: normalizeAudioPlayerConfig({
+    sampleRate: DEFAULT_SAMPLE_RATE,
+    volume: DEFAULT_VOLUME,
+    autoPlay: true,
+  }),
+}));
+
+/**
  * Audio Player for Web Audio API
  * Supports queue-based playback with autoPlay
  */
@@ -94,13 +113,21 @@ export class AudioPlayer {
     return AudioPlayer.reset();
   }
 
-  private static instance: AudioPlayer | null = null;
-  private static sharedConfig: Required<AudioPlayerConfig> =
-    normalizeAudioPlayerConfig({
-      sampleRate: DEFAULT_SAMPLE_RATE,
-      volume: DEFAULT_VOLUME,
-      autoPlay: true,
-    });
+  private static get instance(): AudioPlayer | null {
+    return sharedPlayerState.instance;
+  }
+
+  private static set instance(player: AudioPlayer | null) {
+    sharedPlayerState.instance = player;
+  }
+
+  private static get sharedConfig(): Required<AudioPlayerConfig> {
+    return sharedPlayerState.config;
+  }
+
+  private static set sharedConfig(config: Required<AudioPlayerConfig>) {
+    sharedPlayerState.config = config;
+  }
 
   private audioContext: AudioContext | null = null;
   private config: Required<AudioPlayerConfig>;
@@ -150,7 +177,7 @@ export class AudioPlayer {
    */
   static configure(config: AudioPlayerConfig): void {
     if (AudioPlayer.instance) {
-      console.log(
+      logger.debug(
         "[AudioPlayer] Singleton already initialized. Call reset() first to reconfigure.",
       );
       return;
@@ -166,7 +193,7 @@ export class AudioPlayer {
   static getInstance(): AudioPlayer {
     if (!AudioPlayer.instance) {
       AudioPlayer.instance = new AudioPlayer(AudioPlayer.sharedConfig);
-      console.log(
+      logger.debug(
         "[AudioPlayer] Singleton initialized with config:",
         AudioPlayer.sharedConfig,
       );
@@ -603,7 +630,7 @@ export class AudioPlayer {
   }
 
   private log(message: string): void {
-    console.log(message);
+    logger.debug(message);
     this.onStatusCallback?.(message);
   }
 

@@ -4,8 +4,17 @@
  */
 
 import type { WasmPaths } from "../tts/wasm-cache.js";
+import type { VoiceDownloadProgress } from "../tts/piper-synthesizer.js";
 import type { AudioPlayerConfig } from "../tts/audio-player.js";
 import type { VADControllerOptions } from "../stt/vad-controller.js";
+import type { SpeechRecognitionFailure } from "../stt/stt-logic.js";
+import type { TranscriptDedupeMode } from "../stt/transcript-merge.js";
+
+export type {
+  SpeechRecognitionFailure,
+  TranscriptDedupeMode,
+  VoiceDownloadProgress,
+};
 
 export type LogLevel = "info" | "error" | "warning";
 
@@ -23,6 +32,21 @@ export interface SpeechToTextInitConfig {
   continueOnSilence?: boolean;
   /** Used when `continueOnSilence` is `false`. Default: 1500ms. `useSpeechToText` only. */
   silenceThresholdMs?: number;
+  /**
+   * How repeated text is handled in the transcript. Default `"boundary"`:
+   * words said twice on purpose are kept, and only text repeated across a
+   * recognition restart is removed. `"aggressive"` restores the behaviour up
+   * to 1.0.10, which collapses every repeated word or phrase.
+   */
+  transcriptDedupe?: TranscriptDedupeMode;
+  /**
+   * For a browser that repeats everything said so far in each new final
+   * result: a final that begins with the whole of the previous one replaces
+   * it. Default `false`. Turn it on only for a browser seen to do this (the
+   * log then says "Final results look cumulative"): with it on, a speaker
+   * who starts again with the same words loses the earlier ones.
+   */
+  cumulativeFinals?: boolean;
   /** BCP-47 language tag for Web Speech (default: `en-US`). */
   language?: string;
   /**
@@ -56,6 +80,10 @@ export interface SpeechToSpeechSttConfig {
   mode?: SpeechToSpeechSttMode;
   language?: string;
   preserveTranscriptOnStart?: boolean;
+  /** See {@link SpeechToTextInitConfig.transcriptDedupe}. Default `"boundary"`. */
+  transcriptDedupe?: TranscriptDedupeMode;
+  /** See {@link SpeechToTextInitConfig.cumulativeFinals}. Default `false`. */
+  cumulativeFinals?: boolean;
   vad?: SpeechToSpeechVadConfig;
   heuristics?: SpeechToSpeechHeuristics;
 }
@@ -67,6 +95,12 @@ export interface SpeechToTextHandlers {
   onFinalTranscript?: (transcript: string) => void;
   onSpeakingChange?: (speaking: boolean) => void;
   onWordsUpdate?: (words: string[]) => void;
+  /**
+   * Speech recognition stopped and cannot continue (microphone denied or
+   * missing, unsupported language, repeated browser failures). Listening has
+   * already stopped; `onFinalTranscript` is not called.
+   */
+  onError?: (error: SpeechRecognitionFailure) => void;
 }
 
 export interface SpeechToTextControls {
@@ -84,6 +118,11 @@ export interface TextToSpeechInitConfig {
   voiceId: string;
   wasmPaths?: WasmPaths;
   enableWasmCache?: boolean;
+  /**
+   * Progress of the first-time voice model download (tens of megabytes).
+   * Not called once the voice is stored in the browser.
+   */
+  onDownloadProgress?: (progress: VoiceDownloadProgress) => void;
   autoPlay?: boolean;
   sampleRate?: number;
   volume?: number;
@@ -234,6 +273,11 @@ export interface SpeechToSpeechHandlers {
   onBargeIn?: () => void;
   /** Web Speech hold changed. Speech over playback lifts the hold. */
   onMicrophonePauseChange?: (paused: boolean) => void;
+  /**
+   * Speech recognition stopped and cannot continue (microphone denied or
+   * missing, unsupported language, repeated browser failures).
+   */
+  onError?: (error: SpeechRecognitionFailure) => void;
   /**
    * Prefer consumer-owned chat history for filler LLM context.
    * When omitted, the SDK keeps the last `maxHistoryTurns` turns internally.

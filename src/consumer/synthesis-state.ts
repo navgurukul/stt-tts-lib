@@ -2,14 +2,18 @@
  * Tracks in-flight Piper synthesis (agent TTS, fillers, standalone speak).
  */
 
+import { globalSingleton } from "../internal/global-singleton.js";
+
 export type SynthesisChangeListener = (isSynthesizing: boolean) => void;
 
-let synthesisInFlight = 0;
-const listeners = new Set<SynthesisChangeListener>();
+const state = globalSingleton("synthesis-state", () => ({
+  inFlight: 0,
+  listeners: new Set<SynthesisChangeListener>(),
+}));
 
 function notify(): void {
-  const active = synthesisInFlight > 0;
-  for (const listener of listeners) {
+  const active = state.inFlight > 0;
+  for (const listener of state.listeners) {
     try {
       listener(active);
     } catch {
@@ -19,32 +23,32 @@ function notify(): void {
 }
 
 export function isSynthesizingActive(): boolean {
-  return synthesisInFlight > 0;
+  return state.inFlight > 0;
 }
 
 export function addSynthesisChangeListener(
   listener: SynthesisChangeListener,
 ): () => void {
-  listeners.add(listener);
+  state.listeners.add(listener);
   listener(isSynthesizingActive());
   return () => {
-    listeners.delete(listener);
+    state.listeners.delete(listener);
   };
 }
 
 export function resetSynthesisState(): void {
-  synthesisInFlight = 0;
+  state.inFlight = 0;
   notify();
 }
 
 /** Wrap an async synthesize call so {@link isSynthesizingActive} stays accurate. */
 export async function trackSynthesis<T>(work: () => Promise<T>): Promise<T> {
-  synthesisInFlight++;
+  state.inFlight++;
   notify();
   try {
     return await work();
   } finally {
-    synthesisInFlight = Math.max(0, synthesisInFlight - 1);
+    state.inFlight = Math.max(0, state.inFlight - 1);
     notify();
   }
 }

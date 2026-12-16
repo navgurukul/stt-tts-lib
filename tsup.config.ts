@@ -3,6 +3,7 @@ import { defineConfig } from 'tsup';
 export default defineConfig({
   entry: {
     'index': 'src/index.ts',
+    'core/index': 'src/core.ts',
     'stt/index': 'src/stt/index.ts',
     'tts/index': 'src/tts/index.ts',
     'vite/index': 'src/vite/index.ts',
@@ -16,7 +17,10 @@ export default defineConfig({
   outDir: 'dist',
   treeshake: true,
   bundle: true,
-  splitting: false,
+  // Share code between the ESM entry points instead of copying it into each.
+  // (CJS output is not split; shared state is page-wide either way, see
+  // src/internal/global-singleton.ts.)
+  splitting: true,
   external: [
     'react',
     'onnxruntime-web',

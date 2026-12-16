@@ -34,8 +34,11 @@ export interface OrtEnvironment {
 }
 
 /**
- * Minimal Onnx Runtime bootstrapper. This is intentionally dependency-light: callers can pass
- * a custom provider list when integrating with onnxruntime-web or node-ort.
+ * @deprecated Placeholder that does not configure ONNX Runtime: it only
+ * returns the settings it was given with `initialized: true`. Piper TTS
+ * (`TTSLogic`) and the VAD set up ONNX Runtime themselves, so nothing needs to
+ * call this. Kept so existing imports keep compiling; it will be removed in
+ * the next major version.
  */
 export async function createOrtEnvironment(
   config: OrtEnvironmentConfig = {},

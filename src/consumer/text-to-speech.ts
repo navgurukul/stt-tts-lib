@@ -45,9 +45,10 @@ export async function initializeTextToSpeech(
   }
   player.configure(playerConfig);
 
-  if (config.enableWasmCache !== false) {
-    const base = config.wasmPaths?.piperWasm.replace(/\.wasm$/, "");
-    await ensureWasmCached(base);
+  // Self-hosted `wasmPaths` are passed to Piper as they are, so there is
+  // nothing to pre-cache for them. The CDN files go through the Cache API.
+  if (config.enableWasmCache !== false && !config.wasmPaths) {
+    await ensureWasmCached();
   }
 
   if (speechRuntime.tts) {
@@ -58,6 +59,7 @@ export async function initializeTextToSpeech(
     voiceId: config.voiceId,
     wasmPaths: config.wasmPaths,
     enableWasmCache: config.enableWasmCache,
+    onDownloadProgress: config.onDownloadProgress,
     sampleRate: config.sampleRate,
     useSharedAudioPlayer: true,
     warmUp: true,
@@ -73,9 +75,17 @@ export async function prefetchTextToSpeechAssets(
   } = {},
 ): Promise<void> {
   if (config.wasmPaths) {
-    const base = config.wasmPaths.piperWasm.replace(/\.wasm$/, "");
-    await ensureWasmCached(base);
-  } else {
+    // Piper loads self-hosted files straight from these URLs, so warm the
+    // browser's HTTP cache rather than holding unused blob copies in memory.
+    const urls = [config.wasmPaths.piperData, config.wasmPaths.piperWasm];
+    await Promise.all(
+      urls.map((url) =>
+        fetch(url)
+          .then((res) => res.arrayBuffer())
+          .catch(() => undefined),
+      ),
+    );
+  } else if (config.enableWasmCache !== false) {
     await ensureWasmCached();
   }
 

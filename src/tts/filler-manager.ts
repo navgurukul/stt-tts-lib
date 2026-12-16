@@ -5,6 +5,8 @@
  * Audio is synthesized immediately but only plays when user stops speaking.
  */
 
+import { globalSingleton } from "../internal/global-singleton.js";
+import { logger } from "../internal/logger.js";
 import {
   buildFillerLlmUserMessage,
   DEFAULT_LONG_FILLER_SYSTEM_PROMPT,
@@ -174,7 +176,7 @@ export class FillerManager {
         warmUp: false,
       });
       this.ttsInitPromise = this.ttsLogic.initialize().catch((err) => {
-        console.error("[FillerManager] Failed to initialize TTS:", err);
+        logger.error("[FillerManager] Failed to initialize TTS:", err);
       });
     }
   }
@@ -257,7 +259,7 @@ export class FillerManager {
     const shortDelay = this.config.shortFillerDelayMs ?? 5000;
     const longDelay = this.config.longFillerDelayMs ?? 10000;
 
-    console.log(
+    logger.info(
       `[FillerManager] Utterance listening — short filler in ${shortDelay}ms, long in ${longDelay}ms`,
     );
 
@@ -279,7 +281,7 @@ export class FillerManager {
   }
 
   private onSpeechEnd(): void {
-    console.log("[FillerManager] Speech ended, clearing timers");
+    logger.info("[FillerManager] Speech ended, clearing timers");
     this.clearTimers();
     this.speechStartedAt = 0;
   }
@@ -346,7 +348,7 @@ export class FillerManager {
     if (type === "short" && this.shortFillerGenerated) return;
     if (type === "long" && this.longFillerGenerated) return;
     if (Date.now() >= this.fillerRetryDeadline(type)) {
-      console.log(
+      logger.info(
         `[FillerManager] Skipping ${type} filler — no user speech before deadline`,
       );
       if (type === "short") this.shortFillerGenerated = true;
@@ -376,7 +378,7 @@ export class FillerManager {
     }
 
     if (!partialTranscriptHasSpeech(this.currentPartialTranscript)) {
-      console.log(
+      logger.info(
         `[FillerManager] Deferring ${type} filler — no words in partial transcript yet`,
       );
       this.scheduleFillerRetry(type);
@@ -405,7 +407,7 @@ export class FillerManager {
           this.inFlight--;
           return;
         }
-        console.log(
+        logger.info(
           `[FillerManager] LLM generated ${type} filler: "${fillerText}"`,
         );
       } catch (error) {
@@ -426,11 +428,11 @@ export class FillerManager {
           return;
         }
         if (reason === "filler-llm-timeout") {
-          console.warn(
+          logger.warn(
             `[FillerManager] ${type} filler LLM timed out after ${this.config.llmTimeoutMs ?? 3000}ms — using fallback`,
           );
         } else {
-          console.error(`[FillerManager] LLM failed, using fallback:`, error);
+          logger.error(`[FillerManager] LLM failed, using fallback:`, error);
         }
         fillerText =
           type === "short"
@@ -443,7 +445,7 @@ export class FillerManager {
         type === "short"
           ? this.config.shortFillerFallback
           : this.config.longFillerFallback;
-      console.log(
+      logger.info(
         `[FillerManager] Using fallback ${type} filler: "${fillerText}"`,
       );
     }
@@ -474,11 +476,11 @@ export class FillerManager {
         if (this.ttsInitPromise) await this.ttsInitPromise;
         await this.ttsLogic.synthesizeAndAddToQueue(fillerText);
       } else {
-        console.warn("[FillerManager] No TTS available for filler synthesis");
+        logger.warn("[FillerManager] No TTS available for filler synthesis");
       }
-      console.log(`[FillerManager] ${type} filler queued for playback`);
+      logger.info(`[FillerManager] ${type} filler queued for playback`);
     } catch (error) {
-      console.error(
+      logger.error(
         `[FillerManager] Failed to synthesize ${type} filler:`,
         error,
       );
@@ -574,30 +576,37 @@ export class FillerManager {
       stream: false,
     });
 
-    const fetchPromise = fetch(this.config.llmApiUrl!, {
-      method: "POST",
-      headers,
-      body,
-    });
+    // Abort the request on timeout so it does not keep running (and its
+    // timer does not stay scheduled) after we have moved on to the fallback.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(this.config.llmApiUrl!, {
+        method: "POST",
+        headers,
+        body,
+        signal: controller.signal,
+      });
 
-    const response = await Promise.race([
-      fetchPromise,
-      new Promise<Response>((_, reject) => {
-        setTimeout(() => reject(new Error("filler-llm-timeout")), timeoutMs);
-      }),
-    ]);
+      if (utteranceId !== this.activeUtteranceId || this.utteranceCancelled) {
+        throw new Error("filler-utterance-stale");
+      }
 
-    if (utteranceId !== this.activeUtteranceId || this.utteranceCancelled) {
-      throw new Error("filler-utterance-stale");
+      if (!response.ok) {
+        throw new Error(`LLM API error: ${response.status}`);
+      }
+
+      const data = await response.json();
+      const content = data.choices?.[0]?.message?.content || "";
+      return content.trim().slice(0, 100) || this.getFallback(type);
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error("filler-llm-timeout");
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
     }
-
-    if (!response.ok) {
-      throw new Error(`LLM API error: ${response.status}`);
-    }
-
-    const data = await response.json();
-    const content = data.choices?.[0]?.message?.content || "";
-    return content.trim().slice(0, 100) || this.getFallback(type);
   }
 
   private getFallback(type: "short" | "long"): string {
@@ -638,13 +647,8 @@ export class FillerManager {
 }
 
 // Singleton instance for internal use
-let fillerManagerInstance: FillerManager | null = null;
-
 export function getFillerManager(): FillerManager {
-  if (!fillerManagerInstance) {
-    fillerManagerInstance = new FillerManager();
-  }
-  return fillerManagerInstance;
+  return globalSingleton("filler-manager", () => new FillerManager());
 }
 
 export function configureFillerManager(config: FillerConfig): FillerManager {
