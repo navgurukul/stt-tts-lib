@@ -243,6 +243,7 @@ export function createSpeechToSpeechControls(
       language: stsConfig.stt.language,
       preserveTranscriptOnStart: stsConfig.stt.preserveTranscriptOnStart,
       transcriptDedupe: stsConfig.stt.transcriptDedupe,
+      cumulativeFinals: stsConfig.stt.cumulativeFinals,
       onDeviceRecognition: stsConfig.stt.onDeviceRecognition,
       onDeviceQuality: stsConfig.stt.onDeviceQuality,
       onDevicePackWaitMs: stsConfig.stt.onDevicePackWaitMs,

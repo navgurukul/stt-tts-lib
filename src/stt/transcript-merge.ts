@@ -68,12 +68,27 @@ export function joinWithoutOverlap(
 }
 
 /**
+ * Whether `next` starts with every word of `previous` (and, with `strictly`,
+ * goes on after them).
+ */
+export function extendsText(previous: string, next: string, strictly = false): boolean {
+  const before = splitWords(previous).map(normalizeWord);
+  const after = splitWords(next).map(normalizeWord);
+  if (before.length === 0) return false;
+  if (strictly ? after.length <= before.length : after.length < before.length) return false;
+  return before.every((word, index) => word === after[index]);
+}
+
+/**
  * Add a final result to the current session's segments.
  *
- * Android Chrome reports "cumulative" finals: each new final repeats
- * everything said so far ("hello", "hello how", "hello how are"). With
- * `cumulative` set, a final that extends (or equals) the previous one
- * replaces it instead of being appended.
+ * Some browsers have been reported to send "cumulative" finals: each new
+ * final repeats everything said so far ("hello", "hello how", "hello how
+ * are"). With `cumulative` set, a final that extends (or equals) the
+ * previous one replaces it instead of being appended. It is off unless
+ * asked for: a speaker who starts again with the same words ("hello",
+ * then "hello how are you") sends exactly the same finals, and those words
+ * must be kept.
  */
 export function appendFinalSegment(
   segments: string[],
@@ -83,16 +98,13 @@ export function appendFinalSegment(
   const trimmed = text.trim();
   if (!trimmed) return;
 
-  if (options.cumulative && segments.length > 0) {
-    const previous = splitWords(segments[segments.length - 1]).map(normalizeWord);
-    const next = splitWords(trimmed).map(normalizeWord);
-    const extendsPrevious =
-      next.length >= previous.length &&
-      previous.every((word, index) => word === next[index]);
-    if (extendsPrevious) {
-      segments[segments.length - 1] = trimmed;
-      return;
-    }
+  if (
+    options.cumulative &&
+    segments.length > 0 &&
+    extendsText(segments[segments.length - 1], trimmed)
+  ) {
+    segments[segments.length - 1] = trimmed;
+    return;
   }
 
   segments.push(trimmed);
@@ -152,6 +164,8 @@ export function collapseRepeats(text: string): string {
  * `afterSilentRestart` says the active session was opened by a silent browser
  * restart. Only then can its start repeat the end of the committed text by
  * accident, so only then does `"boundary"` look for an overlap.
+ *
+ * `cumulative`: see {@link appendFinalSegment}.
  */
 export function composeTranscriptText(
   committed: string,
@@ -159,8 +173,17 @@ export function composeTranscriptText(
   interim: string,
   mode: TranscriptDedupeMode,
   afterSilentRestart: boolean = true,
+  cumulative: boolean = false,
 ): string {
-  const session = [...sessionFinals, interim]
+  // With cumulative results the text still being spoken repeats the last
+  // final too, so that final is left out while it does.
+  const finals =
+    cumulative &&
+    sessionFinals.length > 0 &&
+    extendsText(sessionFinals[sessionFinals.length - 1], interim)
+      ? sessionFinals.slice(0, -1)
+      : sessionFinals;
+  const session = [...finals, interim]
     .map((part) => part.trim())
     .filter((part) => part.length > 0)
     .join(" ");

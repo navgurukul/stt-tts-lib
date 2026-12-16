@@ -39,6 +39,7 @@ function buildSttInstance(handlers: SpeechToTextHandlers): STTLogic {
       preserveTranscriptOnStart: init.preserveTranscriptOnStart,
       language: init.language,
       transcriptDedupe: init.transcriptDedupe,
+      cumulativeFinals: init.cumulativeFinals,
       onDeviceRecognition: init.onDeviceRecognition,
       onDeviceQuality: init.onDeviceQuality,
       onDevicePackWaitMs: init.onDevicePackWaitMs,
