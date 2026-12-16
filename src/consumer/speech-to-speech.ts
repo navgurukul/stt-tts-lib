@@ -79,6 +79,31 @@ const LISTEN_AHEAD_MAX_WAIT_MS = 1500;
 const LISTEN_AHEAD_IDLE_MS = 120_000;
 /** How long the text heard while waiting is remembered, to find a turn's start. */
 const LISTEN_AHEAD_HISTORY_MS = 3000;
+/**
+ * How far back a turn can reach for its first words. The VAD confirms
+ * speech only once enough of it has added up, which for short words with
+ * gaps between them ("one ... two ... three") can be a second or two
+ * after the first one. Not further: a sound that has gone on for longer
+ * with so little speech in it is not this speaker.
+ */
+const TURN_REACH_BACK_MS = 2500;
+/** The VAD notices a sound about this long after it began. */
+const SOUND_NOTICE_MS = 100;
+/**
+ * A sound the VAD called too short ("yes", "no", "five") is a turn after
+ * all if the recogniser has words for it by this long after the VAD gave
+ * up on it.
+ */
+const SHORT_TURN_WAIT_MS = 800;
+/**
+ * ...and no more words than fit in a sound that short. More words than
+ * that from a sound with almost no speech in it are a faint or far voice.
+ */
+const SHORT_TURN_MAX_WORDS = 3;
+/** A sound's beginning is forgotten if the VAD has not ruled on it by then. */
+const STALE_SOUND_MS = 15_000;
+/** Say at most this often that words arrived with no sound noticed. */
+const UNNOTICED_WORDS_LOG_MS = 10_000;
 
 /** Phones: two users of one microphone is not established to work there. */
 function isPhoneBrowser(): boolean {
@@ -329,6 +354,17 @@ export function createSpeechToSpeechControls(
   let turnBaseline = "";
   /** Text heard while waiting, with the time each version arrived. */
   let waitingHeard: Array<{ at: number; text: string }> = [];
+  /**
+   * When the sound the VAD is looking at began: set by its first frame of
+   * speech, cleared when the VAD has ruled on it and the ruling is acted on.
+   */
+  let soundBeganAt: number | null = null;
+  /** That sound began while the assistant was audible: it may be its echo. */
+  let soundOverReply = false;
+  /** Waiting for the recogniser's words for a sound the VAD called too short. */
+  let shortTurnTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastSoundAt = 0;
+  let unnoticedWordsLoggedAt = 0;
   let reopenTimer: ReturnType<typeof setTimeout> | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const sdkHistory: SpeechConversationTurn[] = [];
@@ -380,8 +416,10 @@ export function createSpeechToSpeechControls(
   const clearListenAheadTimers = () => {
     if (reopenTimer) clearTimeout(reopenTimer);
     if (idleTimer) clearTimeout(idleTimer);
+    if (shortTurnTimer) clearTimeout(shortTurnTimer);
     reopenTimer = null;
     idleTimer = null;
+    shortTurnTimer = null;
   };
 
   /** Close the recogniser and forget what it heard. Nothing is delivered. */
@@ -392,6 +430,7 @@ export function createSpeechToSpeechControls(
     stt.clearTranscript();
     waitingHeard = [];
     turnBaseline = "";
+    soundBeganAt = null;
   };
 
   /**
@@ -452,18 +491,52 @@ export function createSpeechToSpeechControls(
     waitingHeard.push({ at: now, text });
     // Keep the newest version older than the window too: it is the answer
     // to "what had been heard by then" for every later moment.
-    const cutoff = now - LISTEN_AHEAD_HISTORY_MS;
+    // And everything since a sound the VAD is still looking at began.
+    const cutoff = Math.min(
+      now - LISTEN_AHEAD_HISTORY_MS,
+      Math.max(soundBeganAt ?? now, now - STALE_SOUND_MS),
+    );
     while (waitingHeard.length > 1 && waitingHeard[1].at <= cutoff) {
       waitingHeard.shift();
     }
+    if (shortTurnTimer) {
+      // These may be the words for the short sound that is being waited
+      // on. Looked at after the recogniser has finished handing them over:
+      // taking the turn closes the recogniser.
+      if (wordsForSound() > 0) awaitShortTurn(0);
+      return;
+    }
+    if (
+      soundBeganAt === null &&
+      now - lastSoundAt > LISTEN_AHEAD_HISTORY_MS &&
+      now - unnoticedWordsLoggedAt > UNNOTICED_WORDS_LOG_MS &&
+      spokenWords(text).length > 0
+    ) {
+      unnoticedWordsLoggedAt = now;
+      log(
+        "[Listen-ahead] The recogniser reports words, but the voice detector has noticed no speech — not taken as a turn",
+        "info",
+      );
+    }
+  };
+
+  /** The text the recogniser had reported by a moment in the wait. */
+  const heardBy = (moment: number): string => {
+    let text = "";
+    for (const entry of waitingHeard) {
+      if (entry.at <= moment) text = entry.text;
+    }
+    return text;
   };
 
   /**
    * A turn begins. Words the recogniser had reported before the user began
    * to speak are someone else's: results never arrive before the speech
-   * they are for, and the VAD reports speech `minSpeechMs` after it began.
+   * they are for. `beganAgoMs` is how long ago that was: the VAD reports
+   * speech at the earliest `minSpeechMs` after it began, and later when
+   * the first words were short.
    */
-  const markTurnStart = () => {
+  const markTurnStart = (beganAgoMs = minSpeechMs) => {
     turnOpen = true;
     listenAheadIdle = false;
     clearListenAheadTimers();
@@ -472,10 +545,7 @@ export function createSpeechToSpeechControls(
     // Text heard by a session that is no longer open is not in the
     // transcript any more.
     if (!stt.isListeningActive()) waitingHeard = [];
-    const speechBegan = Date.now() - minSpeechMs;
-    for (const entry of waitingHeard) {
-      if (entry.at <= speechBegan) turnBaseline = entry.text;
-    }
+    turnBaseline = heardBy(Date.now() - beganAgoMs);
     waitingHeard = [];
     const soFar = textAfter(stt.getFullTranscript(), turnBaseline);
     if (soFar) handlers.onInterimTranscript?.(soFar);
@@ -865,7 +935,101 @@ export function createSpeechToSpeechControls(
     return beginManualTranscription();
   };
 
-  const onMicVadVoiceStart = () => {
+  /** The VAD's first frame of speech: a sound has begun, of whatever kind. */
+  const onMicVadSoundStart = () => {
+    const now = Date.now();
+    lastSoundAt = now;
+    // More sound while the words for a short one were awaited: the VAD
+    // rules again when this one ends, on both together.
+    if (shortTurnTimer) clearTimeout(shortTurnTimer);
+    shortTurnTimer = null;
+    // A beginning with no ruling after it (the VAD was stopped in the
+    // middle of a sound) is not kept for the next sound.
+    if (soundBeganAt === null || now - soundBeganAt > STALE_SOUND_MS) {
+      soundBeganAt = now - SOUND_NOTICE_MS;
+      soundOverReply = player.isPlaying();
+    }
+  };
+
+  /** How long ago the speech that the VAD has just confirmed began. */
+  const speechBeganAgo = (): number => {
+    if (soundBeganAt === null) return minSpeechMs;
+    const ago = Date.now() - soundBeganAt;
+    return Math.max(minSpeechMs, Math.min(ago, TURN_REACH_BACK_MS));
+  };
+
+  /** How many words the recogniser has for the sound the VAD is looking at. */
+  const wordsForSound = (): number => {
+    if (soundBeganAt === null) return 0;
+    const heard = textAfter(stt.getFullTranscript(), heardBy(soundBeganAt));
+    return spokenWords(heard).length;
+  };
+
+  const shortTurnPossible = (): boolean =>
+    listenAhead &&
+    conversationActive &&
+    vadListeningActive &&
+    !micPaused &&
+    !turnOpen &&
+    !bargeHold &&
+    soundBeganAt !== null &&
+    // A short sound over the assistant's voice is as likely its echo, and
+    // the words the recogniser has for it are then the assistant's own.
+    !soundOverReply &&
+    stt.isListeningActive() &&
+    !player.isPlaying();
+
+  /**
+   * The VAD called a sound too short to be speech. If the recogniser has
+   * a word or two for it, it was: a quick "yes" or "no" is shorter than
+   * the VAD's minimum. Returns true once the sound is dealt with.
+   */
+  const tryShortTurn = (): boolean => {
+    if (!shortTurnPossible()) return false;
+    const began = soundBeganAt!;
+    const words = wordsForSound();
+    if (words === 0) return false;
+    if (shortTurnTimer) clearTimeout(shortTurnTimer);
+    shortTurnTimer = null;
+    if (words > SHORT_TURN_MAX_WORDS) {
+      soundBeganAt = null;
+      log(
+        `[Listen-ahead] ${words} words for a sound the voice detector called too short — a faint or far voice, not taken as a turn`,
+        "info",
+      );
+      return true;
+    }
+    log(
+      "[Listen-ahead] Too short for the voice detector, but the recogniser heard words — taking it as a turn",
+      "info",
+    );
+    onMicVadVoiceStart(Date.now() - began);
+    if (turnOpen) onMicVadVoiceStop();
+    else soundBeganAt = null;
+    return true;
+  };
+
+  /**
+   * Give the recogniser a moment to report the words for a short sound.
+   * With `waitMs` 0 the words are there, and are taken on the next tick.
+   */
+  const awaitShortTurn = (waitMs = SHORT_TURN_WAIT_MS) => {
+    if (shortTurnTimer) clearTimeout(shortTurnTimer);
+    shortTurnTimer = null;
+    if (!shortTurnPossible()) {
+      soundBeganAt = null;
+      return;
+    }
+    if (waitMs > 0 && tryShortTurn()) return;
+    shortTurnTimer = setTimeout(() => {
+      shortTurnTimer = null;
+      if (tryShortTurn()) return;
+      soundBeganAt = null;
+      log("[VAD] A short sound, and the recogniser heard no words in it — ignored", "info");
+    }, waitMs);
+  };
+
+  const onMicVadVoiceStart = (beganAgoMs = speechBeganAgo()) => {
     const playbackActive = player.isPlaying() || player.getQueueSize() > 0;
     if (micPaused && !playbackActive) return;
     if (!shouldAcceptVadSpeechStart()) return;
@@ -882,7 +1046,8 @@ export function createSpeechToSpeechControls(
     bargeInAnnounced = false;
     agentQueueAtVoiceStart = agentQueueSize();
     recogniserDown = false;
-    markTurnStart();
+    const alreadyListening = stt.isListeningActive();
+    markTurnStart(beganAgoMs);
 
     if (
       bargeIn &&
@@ -903,13 +1068,19 @@ export function createSpeechToSpeechControls(
     setAgentState("listening");
     holdPlaybackUntilFinal = false;
 
-    if (!stt.isListeningActive()) {
-      log("[VAD] Valid speech — starting Web Speech", "info");
-    }
+    log(
+      alreadyListening
+        ? "[VAD] Valid speech — the recogniser was already listening"
+        : "[VAD] Valid speech — starting Web Speech",
+      "info",
+    );
     beginUserUtterance();
   };
 
   const onMicVadVoiceStop = () => {
+    // The VAD has ruled on the sound: whatever comes next is a new one.
+    soundBeganAt = null;
+    lastSoundAt = Date.now();
     if (micPaused) return;
     // The end of speech whose start was not accepted (it began while the
     // microphone was paused, or over a reply with interruptions off) ends
@@ -979,25 +1150,35 @@ export function createSpeechToSpeechControls(
         speechRuntime.vad = micVad;
       }
       vadUnsubs.push(
-        micVad.onVoiceStart(onMicVadVoiceStart),
+        micVad.onVoiceStart(() => onMicVadVoiceStart()),
         micVad.onVoiceStop(onMicVadVoiceStop),
+        // Optional: a stand-in VAD in a test or an app need not have it.
+        micVad.onSoundStart?.(onMicVadSoundStart) ?? (() => {}),
         micVad.onVoiceMisfire(() => {
-          if (micPaused) return;
+          lastSoundAt = Date.now();
+          if (micPaused) {
+            soundBeganAt = null;
+            return;
+          }
           const wasTurn = turnOpen;
           turnOpen = false;
           if (bargeHold) {
+            soundBeganAt = null;
             log("[Barge-in] Misfire — resuming audio", "info");
             resumeAfterFalseBarge();
             listenAheadIfWaiting();
             return;
           }
           if (listenAhead && !wasTurn) {
-            // Too short to be a turn, and none was opened. The recogniser
-            // stays as it is: what it made of the sound is cut off when
-            // the next turn begins.
+            // Too short for the VAD, and no turn was opened. The recogniser
+            // stays as it is. If it has words for the sound, that was a
+            // short answer; if not, what it made of the sound is cut off
+            // when the next turn begins.
             stt.cancelPendingFillers();
+            awaitShortTurn();
             return;
           }
+          soundBeganAt = null;
           log("[VAD] Misfire (utterance too short) — resetting STT", "warning");
           holdPlaybackUntilFinal = false;
           internalSpeechState.setSpeaking(false);
