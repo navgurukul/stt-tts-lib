@@ -715,6 +715,8 @@ const stt = useSpeechToText({
 
 Set it on `startTranscription({ transcriptDedupe })` / `initializeSpeechToText`, or on `stt` in the speech-to-speech config.
 
+**`cumulativeFinals`** (default `false`). Some browsers have been reported to repeat everything said so far in each new final result ("hello", "hello how", "hello how are"). With `cumulativeFinals: true`, a final that begins with the whole of the previous one replaces it. Leave it off unless you have seen this on a device: with it on, a speaker who pauses and starts again with the same words ("hello", then "hello how are you") loses the earlier ones. Chrome 158 on Android does not need it (checked on an emulator). When three finals in a row each repeat the one before, the log says "Final results look cumulative" once; that is the sign to turn it on. It is set in the same places as `transcriptDedupe`.
+
 ### Voice download progress — `onDownloadProgress`
 
 The first use of a voice downloads its model (tens of megabytes). Pass `onDownloadProgress` in the TTS config to show progress; it receives `{ loaded, total, percent }` and is not called once the voice is stored in the browser.
@@ -1128,9 +1130,20 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 
 ## Changelog
 
-### Unreleased
+### v1.1.0 (not published yet)
+
+**Upgrading from 1.0.10.** This is a minor version, not a patch, because some defaults change:
+
+| What changes | What to do |
+| --- | --- |
+| `sampleRate` in synthesis results is the voice's own rate (22050 for most voices), not the output device's (often 44100 or 48000). | If you play or save the audio yourself, read `result.sampleRate`; do not assume a fixed rate. Audio sent through the library's player needs no change. |
+| Repeated words are kept ("no no no" stays "no no no"). | Nothing, unless you relied on the old collapsing: `transcriptDedupe: "aggressive"`. |
+| A denied or missing microphone, an unsupported language, or repeated browser failures stop listening and call `onError`. Before, the library restarted silently for ever. | Handle `onError` and show the user why listening stopped. |
+| The console shows only warnings and errors. | `setSpeechLogLevel("debug")` for the old output. |
+| `wasmPaths.onnxWasm` is used when you pass it (it was ignored before). | Check that the URL serves the WASM files of the `onnxruntime-web` version you have installed. |
 
 - **Transcripts keep repeated words.** "no no no" is no longer turned into "no". Only text repeated across a browser recognition restart is removed. New option **`transcriptDedupe`** (`"boundary"` default, `"aggressive"` for the old behaviour, `"off"`).
+- **Starting again with the same words keeps them, on Android too.** "hello", a pause, then "hello how are you" gives "hello hello how are you". Up to 1.0.10 the first "hello" was dropped. Merging finals that repeat everything said so far is now a setting, **`cumulativeFinals`**, off by default.
 - **`onError`** on `useSpeechToText` / `useSpeechToSpeech`: microphone denied or missing, unsupported language, and repeated browser failures now stop listening and are reported, instead of restarting silently for ever. The STT hook's `listening` goes back to `false`.
 - Recognition no longer stays dead when a restarted session fails straight away, or when `start` follows `stop` before the browser has closed the previous session.
 - Results that the browser delivers after a session was stopped are no longer counted twice.
@@ -1138,6 +1151,8 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 - All entry points (`speech-to-speech`, `/core`, `/react`, `/stt`, `/tts`, ESM and CJS) now share one audio queue, runtime and speech state. Previously each had its own copy.
 - **`setSpeechLogLevel`**: the console now shows only warnings and errors by default, and never the transcript. Use `"debug"` for the previous output.
 - **TTS could not start on a fresh install** ("No graph was found in the protobuf"): Piper always loaded ONNX Runtime's WASM for one fixed version from a CDN, whatever `onnxruntime-web` version the app had installed. The WASM is now loaded for the installed version, and `wasmPaths.onnxWasm` is honoured when you pass it (it was ignored before). A failed `initialize()` can also be retried without reloading the page.
+- **Voice detection could fail after upgrading `onnxruntime-web`** ("no available backend found"): the Vite plugin told the browser to keep `/ort/` and `/vad/` files for a year, so the old runtime files stayed in use next to the new ones. The dev and preview server now sends them with `no-cache` and an `ETag`, so the browser checks on every load and downloads again only when a file has changed. A browser that already holds the old copies needs its site data cleared once. This covers `vite` and `vite preview` only: in production the copied `/ort/` and `/vad/` files are served by your own host, so do not give them a long cache lifetime there unless their URL changes with each release.
+- Checked with `onnxruntime-web` 1.23.2 and 1.31.1 (the version a fresh install brings in December 2026): TTS and voice detection start and run on both.
 - **`onDownloadProgress`** in the TTS config for the first-time voice download.
 - TTS audio is read straight from Piper's WAV output instead of creating an `AudioContext` per sentence. `sampleRate` in synthesis results is now the voice's own rate (22050 for most voices) rather than the output device's.
 - WASM cache: results are kept per URL, a failed download is retried on the next call, and self-hosted `wasmPaths` are no longer copied into memory.
