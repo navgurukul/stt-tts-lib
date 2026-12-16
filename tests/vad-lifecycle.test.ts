@@ -524,6 +524,33 @@ describe("VADController: destroy", () => {
     vadAt(1).options.onSpeechRealStart();
     expect(heard).toEqual(["start"]);
   });
+
+  it("reports the first sound of a stretch of speech, before it is confirmed", async () => {
+    const controller = new VADController();
+    await controller.start();
+    const heard: string[] = [];
+    const off = controller.onSoundStart(() => heard.push("sound"));
+    controller.onVoiceStart(() => heard.push("start"));
+    controller.onVoiceMisfire(() => heard.push("misfire"));
+
+    vadAt(0).options.onSpeechStart();
+    vadAt(0).options.onSpeechRealStart();
+    expect(heard).toEqual(["sound", "start"]);
+
+    vadAt(0).options.onSpeechStart();
+    vadAt(0).options.onVADMisfire();
+    expect(heard).toEqual(["sound", "start", "sound", "misfire"]);
+
+    off();
+    vadAt(0).options.onSpeechStart();
+    expect(heard).toHaveLength(4);
+
+    // Not from a detector that has been let go of.
+    controller.onSoundStart(() => heard.push("sound"));
+    controller.destroy();
+    vadAt(0).options.onSpeechStart();
+    expect(heard).toHaveLength(4);
+  });
 });
 
 describe("VADController: a microphone that goes away", () => {
