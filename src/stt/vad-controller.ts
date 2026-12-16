@@ -165,6 +165,7 @@ export class VADController {
   private voiceStartListeners = new Set<() => void>();
   private voiceStopListeners = new Set<() => void>();
   private voiceMisfireListeners = new Set<() => void>();
+  private soundStartListeners = new Set<() => void>();
   private errorListeners = new Set<(failure: VadFailure) => void>();
   private readonly options?: VADControllerOptions;
 
@@ -227,6 +228,7 @@ export class VADController {
       },
       onSpeechStart: () => {
         // Early hint only — STT gating uses onSpeechRealStart (validated speech).
+        if (live()) this.emitSoundStart();
       },
       onSpeechRealStart: () => {
         if (live()) this.emitVoiceStart();
@@ -511,6 +513,7 @@ export class VADController {
     this.voiceStartListeners.clear();
     this.voiceStopListeners.clear();
     this.voiceMisfireListeners.clear();
+    this.soundStartListeners.clear();
     this.errorListeners.clear();
   }
 
@@ -719,6 +722,16 @@ export class VADController {
   }
 
   /**
+   * The first frame that sounds like speech, before it is known whether
+   * the sound will last long enough to count. It is followed by exactly
+   * one of: a voice start and then a voice stop, or a misfire.
+   */
+  public onSoundStart(listener: () => void): () => void {
+    this.soundStartListeners.add(listener);
+    return () => this.soundStartListeners.delete(listener);
+  }
+
+  /**
    * Listening stopped by itself: the microphone went away or stopped
    * sending audio, and could not be brought back. Failures of `start()`
    * are reported by its rejection instead.
@@ -744,6 +757,16 @@ export class VADController {
         listener();
       } catch (error) {
         logger.error("Error in voice stop listener:", error);
+      }
+    }
+  }
+
+  private emitSoundStart(): void {
+    for (const listener of this.soundStartListeners) {
+      try {
+        listener();
+      } catch (error) {
+        logger.error("Error in sound start listener:", error);
       }
     }
   }

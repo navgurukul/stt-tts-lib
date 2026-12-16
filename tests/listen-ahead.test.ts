@@ -91,6 +91,7 @@ function fakeVad() {
     start: new Set<() => void>(),
     stop: new Set<() => void>(),
     misfire: new Set<() => void>(),
+    sound: new Set<() => void>(),
   };
   const vad = {
     prepare: async () => {},
@@ -101,6 +102,7 @@ function fakeVad() {
     onVoiceStart: (fn: () => void) => (on.start.add(fn), () => {}),
     onVoiceStop: (fn: () => void) => (on.stop.add(fn), () => {}),
     onVoiceMisfire: (fn: () => void) => (on.misfire.add(fn), () => {}),
+    onSoundStart: (fn: () => void) => (on.sound.add(fn), () => {}),
     onError: () => () => {},
   };
   return {
@@ -108,6 +110,8 @@ function fakeVad() {
     voiceStart: () => on.start.forEach((fn) => fn()),
     voiceStop: () => on.stop.forEach((fn) => fn()),
     misfire: () => on.misfire.forEach((fn) => fn()),
+    /** The VAD's first frame of speech, before it knows what the sound is. */
+    soundStart: () => on.sound.forEach((fn) => fn()),
   };
 }
 
@@ -301,6 +305,192 @@ describe("listening ahead: the recogniser is open before the user speaks", () =>
     t.mic.voiceStop();
     expect(t.finals).toEqual([]);
     expect(t.rec().stopCalls).toBe(0);
+  });
+});
+
+describe("listening ahead: first words said before the VAD confirmed speech", () => {
+  it("keeps short words with gaps between them, which the VAD confirms late", async () => {
+    const t = await setup();
+    // "one ... two ... three four five": the VAD has 250 ms of speech only
+    // by the third word, more than a second after the first.
+    t.mic.soundStart();
+    vi.advanceTimersByTime(500);
+    t.hears("one");
+    vi.advanceTimersByTime(600);
+    t.hears("one two");
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.hears("one two three four five");
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two three four five"]);
+  });
+
+  it("still leaves out what was heard before the sound began", async () => {
+    const t = await setup();
+    t.hears("Dinner is ready");
+    vi.advanceTimersByTime(900);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(600);
+    t.hears("Dinner is ready one");
+    vi.advanceTimersByTime(600);
+    t.mic.voiceStart();
+    t.hears("Dinner is ready one two three");
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two three"]);
+    expect(t.interims.join("|")).not.toContain("Dinner");
+  });
+
+  it("reaches back no further than two and a half seconds", async () => {
+    const t = await setup();
+    // A sound that has gone on for long with little speech in it: a far voice.
+    t.mic.soundStart();
+    t.hears("somebody far away");
+    vi.advanceTimersByTime(4000);
+    t.mic.voiceStart();
+    t.hears("somebody far away hello there");
+    t.speechEnds();
+    expect(t.finals).toEqual(["hello there"]);
+  });
+
+  it("forgets a sound's beginning once the VAD has ruled on it", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    t.mic.voiceStart();
+    t.hears("first");
+    t.speechEnds();
+    expect(t.finals).toEqual(["first"]);
+
+    t.hears("Dinner is ready");
+    vi.advanceTimersByTime(900);
+    t.mic.voiceStart(); // a VAD that reports no beginning: as before
+    t.hears("Dinner is ready second");
+    t.speechEnds();
+    expect(t.finals).toEqual(["first", "second"]);
+  });
+});
+
+describe("listening ahead: a word the VAD called too short", () => {
+  /** The VAD gives up on the sound, and the browser closes a stopped session. */
+  const tooShort = (t: Awaited<ReturnType<typeof setup>>) => {
+    t.mic.misfire();
+    FakeSpeechRecognition.settle();
+  };
+
+  it("delivers a quick 'yes' the recogniser heard", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.hears("yes");
+    vi.advanceTimersByTime(1200);
+    tooShort(t);
+    expect(t.finals).toEqual(["yes"]);
+    expect(t.rec().open).toBe(true); // listening ahead again
+    expect(internalSpeechState.isSpeaking()).toBe(false);
+  });
+
+  it("waits a moment for words that arrive after the VAD gave up", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(1300);
+    tooShort(t);
+    expect(t.finals).toEqual([]);
+    vi.advanceTimersByTime(400);
+    t.hears("no");
+    // Taken once the recogniser has finished handing the words over.
+    expect(t.rec().stopCalls).toBe(0);
+    vi.advanceTimersByTime(1);
+    FakeSpeechRecognition.settle();
+    expect(t.finals).toEqual(["no"]);
+  });
+
+  it("ignores a short sound the recogniser heard nothing in", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(1300);
+    tooShort(t);
+    vi.advanceTimersByTime(2000);
+    expect(t.finals).toEqual([]);
+    expect(t.rec().stopCalls).toBe(0);
+  });
+
+  it("does not take words that arrive too late for the sound", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(1300);
+    tooShort(t);
+    vi.advanceTimersByTime(900);
+    t.hears("somebody far away");
+    FakeSpeechRecognition.settle();
+    expect(t.finals).toEqual([]);
+  });
+
+  it("does not take a run of words: that is a faint or far voice", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    t.hears("this is somebody talking far away");
+    vi.advanceTimersByTime(1300);
+    tooShort(t);
+    expect(t.finals).toEqual([]);
+    expect(t.rec().stopCalls).toBe(0);
+  });
+
+  it("leaves out words heard before the short sound", async () => {
+    const t = await setup();
+    t.hears("Dinner is ready");
+    vi.advanceTimersByTime(1000);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.hears("Dinner is ready yes");
+    vi.advanceTimersByTime(1200);
+    tooShort(t);
+    expect(t.finals).toEqual(["yes"]);
+  });
+
+  it("makes one turn of a short word and the speech that follows it", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(1300);
+    tooShort(t); // no words yet: waiting for them
+    vi.advanceTimersByTime(200);
+    t.mic.soundStart(); // the user goes on
+    t.hears("yes I");
+    vi.advanceTimersByTime(400);
+    t.mic.voiceStart();
+    t.hears("yes I agree");
+    t.speechEnds();
+    expect(t.finals).toEqual(["yes I agree"]);
+  });
+
+  it("delivers nothing from it with listenAhead off, as before", async () => {
+    const t = await setup({ listenAhead: false });
+    t.mic.soundStart();
+    vi.advanceTimersByTime(1300);
+    tooShort(t);
+    vi.advanceTimersByTime(2000);
+    expect(t.finals).toEqual([]);
+  });
+
+  it("does not take a short sound that began over the assistant's voice", async () => {
+    const t = await setup();
+    t.player.playing = true;
+    t.mic.soundStart(); // the end of the reply, or its echo
+    t.player.playing = false;
+    vi.advanceTimersByTime(300);
+    t.hears("goodbye");
+    vi.advanceTimersByTime(1000);
+    tooShort(t);
+    vi.advanceTimersByTime(2000);
+    expect(t.finals).toEqual([]);
+  });
+
+  it("delivers nothing from it while the microphone is paused", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    t.hears("yes");
+    t.controls.pauseMicrophone();
+    tooShort(t);
+    vi.advanceTimersByTime(2000);
+    expect(t.finals).toEqual([]);
   });
 });
 
