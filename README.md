@@ -442,7 +442,7 @@ See [Quick Start](#quick-start) for config fields, handlers, and examples.
 | Field        | Description                                                                                                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mode`       | **`"vad"`** (default): neural VAD utterance boundaries + mic on `startTranscription()`. **`"manual"`**: Web Speech on `startTranscription()`; final on `pauseTranscription()` / `stopTranscription()` (no VAD gating).          |
-| `vad`        | Neural VAD tuning (`minSpeechMs`, `minSilenceMs`, `assetPaths` → `/vad/` + `/ort/`). Used when `mode: "vad"`.                                                                                                                   |
+| `vad`        | Neural VAD tuning (`minSpeechMs`, `minSilenceMs`, `assetPaths` → `/vad/` + `/ort/`), and `endOfTurn` / `smartTurn` (see [Smart end of turn](#smart-end-of-turn-experimental)). Used when `mode: "vad"`.                         |
 | `heuristics` | Filler LLM: **`apiEndpoint`**, **`apiKey`**, **`model`**, `shortFillerWords`, `longFillerWords`, delays, `fillerRequestTimeoutMs`, prompts, `maxHistoryTurns`. Optional `completeFiller`. Alias: `llmEndpoint` → `apiEndpoint`. |
 | `language`   | Web Speech BCP-47 tag (default `en-US`).                                                                                                                                                                                        |
 
@@ -727,6 +727,53 @@ await tts.initialize({
   onDownloadProgress: ({ percent }) => setProgress(percent ?? 0),
 });
 ```
+
+### Smart end of turn (experimental)
+
+In `"vad"` mode the library decides that the user has finished speaking when they have been silent for `minSilenceMs` (1.2 seconds by default). A short timer cuts people off while they think; a long one makes every reply slow.
+
+`endOfTurn: "smart"` adds a second opinion. At each short pause a small model that runs in the browser listens to the turn so far and judges whether the speaker sounds finished:
+
+- **Finished** → the turn ends straight away. In a laptop test this was about 0.7 seconds after the last word, against 1.3 with the default timer.
+- **Not finished** → the library keeps listening, for up to `maxWaitMs` of silence (3 seconds by default).
+- **Model not available** (download blocked, out of memory) → the plain silence timer is used, about as without this option. The download is tried again the next time listening starts.
+
+```typescript
+await sts.initialize({
+  stt: {
+    mode: "vad",
+    vad: {
+      endOfTurn: "smart", // default "silence": no change in behaviour
+      smartTurn: {
+        threshold: 0.5, // how sure the model must be that the speaker has finished
+        pauseMs: 200, // silence before the model is asked
+        maxWaitMs: 3000, // longest silence while the model says "not finished"
+        // modelUrl: "/models/smart-turn-v3.2-cpu.onnx", // to host the model yourself
+      },
+    },
+  },
+  // ...
+});
+
+const sts = useSpeechToSpeech({
+  // Optional: what the model answered and why each turn ended
+  onTurnCheck: (event) => {
+    if (event.type === "check") console.log(event.probability, event.checkMs);
+    else console.log("turn ended:", event.reason); // "model" | "timeout" | "fallback"
+  },
+});
+```
+
+The model is [Smart Turn v3.2](https://github.com/pipecat-ai/smart-turn) by Pipecat (BSD 2-Clause), which covers 23 languages including English and Hindi. It is about 8.7 MB, downloaded from Hugging Face the first time and then kept in the browser. Audio never leaves the device. It runs on the `onnxruntime-web` you already have; nothing new to install.
+
+What to know before you turn it on:
+
+- **It has not been tested with real voices yet.** On 24 computer-generated English phrases, 10 of 12 complete sentences ended early and correctly; the other 2 were judged "not finished" and would have waited the full 3 seconds. Of 12 phrases cut off mid-sentence, 9 were held open and 3 were ended early. Results moved between runs. Test with your own users before relying on it.
+- The model's answer is wrong sometimes, in both directions. A wrong "finished" ends the turn sooner than the silence timer would have. A wrong "not finished" makes the user wait `maxWaitMs`. Raise `threshold` to be cut off less often; lower `maxWaitMs` to wait less.
+- Each check takes about 0.2 seconds on a laptop and runs on the main thread, so the page does not respond during it. Expect longer on phones. `onTurnCheck` reports the time of each check whose answer was used.
+- After the model says "finished", the library waits until speech recognition has gone quiet (up to 0.9 seconds), so the last words are not lost.
+- When the model wrongly ends a turn and the speaker carries on, the rest is a new turn; the model judges it without the first part.
+- It works in `useSpeechToSpeech` with `mode: "vad"` only.
 
 ### Console logging — `setSpeechLogLevel`
 
@@ -1039,6 +1086,7 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 | Barge-in kills filler audio     | Use default **`smartBargeIn: true`** (agent-only discard); instant barge (`false`) clears the whole queue. |
 | Two voices after a false barge  | Upgrade to **≥ 1.0.6** — duplicate queue playback on resume (fixed).                                       |
 | STT runs without user speech    | STS always uses VAD — use `useSpeechToText` for always-on Web Speech without neural VAD.                   |
+| Smart end of turn does nothing  | Look for `[SmartTurn]` warnings in the console: when the model cannot be downloaded the silence timer is used. `onTurnCheck` then reports `reason: "fallback"`. |
 | SharedArrayBuffer / COEP errors | Set COOP/COEP headers on dev and preview servers (see Vite config).                                        |
 
 ### Dev Server Issues (Vite)
@@ -1112,6 +1160,7 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 - Packaging: `onnxruntime-web` is declared as the peer dependency it always was (the old `@onnxruntime/web` / `@onnxruntime/node` entries named packages that do not exist); CommonJS consumers get their own type declarations.
 - `createOrtEnvironment` / `ensureOrtReady` are marked deprecated: they never configured ONNX Runtime.
 - Unit tests and a GitHub Actions check for type-check, tests and build.
+- **Smart end of turn (experimental, off by default).** `stt.vad.endOfTurn: "smart"` lets a small on-device model (Pipecat Smart Turn v3.2) judge at each pause whether the speaker has finished, instead of always waiting for the full silence timer. New handler **`onTurnCheck`**. Not yet tested with real voices: see [Smart end of turn](#smart-end-of-turn-experimental).
 
 ### v1.0.10
 

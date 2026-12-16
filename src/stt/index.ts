@@ -27,6 +27,8 @@ export { VADController, VoiceActivityDetector } from "./vad-controller.js";
 export type {
   VADControllerOptions,
   VadAssetPaths,
+  SmartTurnOptions,
+  TurnCheckEvent,
 } from "./vad-controller.js";
 
 export { STTLogic } from "./stt-logic.js";

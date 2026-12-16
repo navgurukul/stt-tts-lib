@@ -63,8 +63,10 @@ export type {
   SharedAudioPlayer,
   SharedAudioPlayerConfig,
   SpeechAudioState,
+  SmartTurnOptions,
   SpeechRecognitionFailure,
   TranscriptDedupeMode,
+  TurnCheckEvent,
   VoiceDownloadProgress,
 } from "./consumer/types.js";
 

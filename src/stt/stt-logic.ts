@@ -453,6 +453,14 @@ export class ResetSTTLogic {
     return this.isAutoRestarting;
   }
 
+  /**
+   * Milliseconds since the recogniser last returned text in the current
+   * session, or null if it has returned nothing since the session started.
+   */
+  public msSinceLastResult(): number | null {
+    return this.lastResultTime > 0 ? Date.now() - this.lastResultTime : null;
+  }
+
   public isListeningActive(): boolean {
     return this.isListening;
   }
