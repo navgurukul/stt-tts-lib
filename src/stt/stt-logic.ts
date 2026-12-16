@@ -20,6 +20,7 @@ import { logger } from "../internal/logger.js";
 import {
   appendFinalSegment,
   composeTranscriptText,
+  extendsText,
   type TranscriptDedupeMode,
 } from "./transcript-merge.js";
 import { internalSpeechState } from "../internal/speech-state";
@@ -219,6 +220,17 @@ export interface ResetSTTOptions {
   transcriptDedupe?: TranscriptDedupeMode;
 
   /**
+   * For a browser that repeats everything said so far in each new final
+   * result ("hello", "hello how", "hello how are"): a final that begins with
+   * the whole of the previous one replaces it. Default `false`, because a
+   * speaker who starts again with the same words sends the same results and
+   * would lose them. Chrome 158 on Android does not need it (measured on an
+   * emulator). If a browser does, the log says so once: "Final results look
+   * cumulative".
+   */
+  cumulativeFinals?: boolean;
+
+  /**
    * Called when recognition stops and cannot continue: the microphone was
    * denied or is missing, the language is unsupported, or the browser kept
    * failing. Listening is already stopped when this fires, `onTranscript` is
@@ -333,10 +345,11 @@ export class ResetSTTLogic {
     /windows|linux/i.test(navigator.userAgent);
   private transcriptDedupe: TranscriptDedupeMode = "boundary";
   private onErrorCallback?: (error: SpeechRecognitionFailure) => void;
-  /**
-   * Android Chrome repeats everything said so far in each new final result.
-   */
-  private cumulativeFinals = /android/i.test(navigator.userAgent);
+  /** See {@link ResetSTTOptions.cumulativeFinals}. */
+  private cumulativeFinals = false;
+  /** Finals in a row that each began with the whole of the one before. */
+  private extendingFinalsRun = 0;
+  private cumulativeHintLogged = false;
   /**
    * True from the moment we stop a browser session until it reports `end`
    * (or a new one starts). Results in that window belong to text that was
@@ -399,6 +412,7 @@ export class ResetSTTLogic {
     this.utteranceTimerMode = options.utteranceTimerMode ?? "speechState";
     this.manageInternalSpeechState = options.manageInternalSpeechState !== false;
     this.transcriptDedupe = options.transcriptDedupe ?? "boundary";
+    this.cumulativeFinals = options.cumulativeFinals === true;
     this.onErrorCallback = options.onError;
     this.audioTrackSource = options.audioTrack;
 
@@ -506,7 +520,30 @@ export class ResetSTTLogic {
       includeInterim ? this.currentInterim : "",
       this.transcriptDedupe,
       this.sessionFollowsSilentRestart,
+      this.cumulativeFinals,
     );
+  }
+
+  /**
+   * Three finals in a row that each repeat the one before and add to it are
+   * unlikely from a speaker and are what a browser with cumulative results
+   * sends. The text is left as it came; the log says which setting to try.
+   */
+  private noteFinalForCumulativeHint(text: string): void {
+    if (this.cumulativeFinals || this.cumulativeHintLogged) return;
+    const previous = this.currentSessionFinals[this.currentSessionFinals.length - 1];
+    if (previous && extendsText(previous, text, true)) {
+      this.extendingFinalsRun++;
+    } else {
+      this.extendingFinalsRun = 0;
+    }
+    if (this.extendingFinalsRun >= 2) {
+      this.cumulativeHintLogged = true;
+      this.onLog(
+        "Final results look cumulative (each repeats the one before). If the transcript shows repeated text, set cumulativeFinals: true",
+        "warning",
+      );
+    }
   }
 
   /**
@@ -608,6 +645,7 @@ export class ResetSTTLogic {
       for (let i = this.processedFinalCount; i < results.length; i++) {
         if (results[i].isFinal) {
           const text = (results[i][0]?.transcript || "").trim();
+          this.noteFinalForCumulativeHint(text);
           appendFinalSegment(this.currentSessionFinals, text, {
             cumulative: this.cumulativeFinals,
           });

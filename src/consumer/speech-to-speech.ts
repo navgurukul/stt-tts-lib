@@ -576,6 +576,7 @@ export function createSpeechToSpeechControls(
       language: stsConfig.stt.language,
       preserveTranscriptOnStart: stsConfig.stt.preserveTranscriptOnStart,
       transcriptDedupe: stsConfig.stt.transcriptDedupe,
+      cumulativeFinals: stsConfig.stt.cumulativeFinals,
       audioTrack: sharedMicrophone
         ? () => micVad?.getAudioTrack?.() ?? null
         : undefined,

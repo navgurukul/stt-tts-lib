@@ -84,6 +84,22 @@ describe("composeTranscriptText", () => {
   });
 });
 
+describe("composeTranscriptText with cumulative results", () => {
+  it("leaves out the last final while the text being spoken repeats it", () => {
+    expect(composeTranscriptText("", ["hello"], "hello how", "boundary", false, true)).toBe("hello how");
+  });
+
+  it("keeps the last final when the text being spoken is new", () => {
+    expect(composeTranscriptText("", ["hello"], "how are you", "boundary", false, true)).toBe(
+      "hello how are you",
+    );
+  });
+
+  it("keeps both by default", () => {
+    expect(composeTranscriptText("", ["hello"], "hello how", "boundary", false)).toBe("hello hello how");
+  });
+});
+
 describe("appendFinalSegment", () => {
   it("appends separate finals", () => {
     const segments: string[] = [];
@@ -92,7 +108,15 @@ describe("appendFinalSegment", () => {
     expect(segments).toEqual(["hello", "hello"]);
   });
 
-  it("replaces the previous final when finals are cumulative (Android)", () => {
+  it("keeps a final that starts again with the words of the one before", () => {
+    // Reported on Android Chrome 158: "hello", a pause, then "hello how are you".
+    const segments: string[] = [];
+    appendFinalSegment(segments, "hello");
+    appendFinalSegment(segments, " hello how are you");
+    expect(segments).toEqual(["hello", "hello how are you"]);
+  });
+
+  it("replaces the previous final when asked to treat finals as cumulative", () => {
     const segments: string[] = [];
     for (const text of ["hello", "hello how", "hello how are you"]) {
       appendFinalSegment(segments, text, { cumulative: true });
