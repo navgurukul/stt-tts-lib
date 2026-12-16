@@ -95,6 +95,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "check:dist": "node scripts/check-dist.mjs",
+    "bench": "node bench/run.mjs",
     "dev": "vite sample",
     "preview": "vite preview"
   },
