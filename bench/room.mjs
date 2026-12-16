@@ -3,8 +3,8 @@
 // "user" clips are played by another program, so that Chrome's echo canceller
 // does not know them and treats them as a voice in the room.
 //
-//   npm run bench:room -- --yes                    everything, about 13 minutes
-//   npm run bench:room -- --yes --voices=m         one voice, about 7 minutes
+//   npm run bench:room -- --yes                    everything, about 15 minutes
+//   npm run bench:room -- --yes --voices=m         one voice, about 8 minutes
 //   npm run bench:room -- --yes --only=levels,turn
 //
 // It opens the microphone, plays voices aloud, and what the microphone picks
@@ -66,10 +66,20 @@ function outsideVoice() {
     if (line.trim() === "ready") return markReady();
     waiting.shift()?.(line.trim());
   });
+  // If the player dies, every call waiting on it fails instead of hanging with the microphone open.
+  let gone = false;
+  const lost = (why) => {
+    gone = true;
+    markReady();
+    while (waiting.length) waiting.shift()(`stopped ${why}`);
+  };
+  child.on("exit", (code) => lost(`exit ${code}`));
+  child.on("error", (error) => lost(error.message));
   return {
     ready,
     say: (id) =>
       new Promise((resolve, reject) => {
+        if (gone) return reject(new Error(`Could not play ${id}: the outside player has stopped`));
         waiting.push((line) => {
           const [word, , at] = line.split(" ");
           if (word === "played") resolve(Number(at));
@@ -85,6 +95,20 @@ function outsideVoice() {
 }
 
 // ------------------------------------------------------------------- page
+
+/** --stt='{"sharedMicrophone":false}' and --sts='{...}' apply to every scenario; a scenario's own settings win. */
+const readSettings = (name) => {
+  if (!args[name]) return {};
+  try {
+    return JSON.parse(args[name]);
+  } catch {
+    // Checked before the browser and the microphone are opened.
+    console.error(`--${name} must be JSON, for example --${name}='{"sharedMicrophone":false}'. Got: ${args[name]}`);
+    process.exit(1);
+  }
+};
+const extraStt = readSettings("stt");
+const extraSts = readSettings("sts");
 
 const voice = outsideVoice();
 const { evaluate, close } = await openPage({
@@ -135,7 +159,8 @@ async function waitFor(bag, test, timeoutMs) {
 const of = (bag, type) => bag.events.filter((e) => e.type === type);
 /** What happened, as lines of "ms since `zero`, what, text". */
 const timeline = (bag, zero) => bag.events.map((e) => `${Math.round(e.t - zero)} ${e.type}${e.text ? ` ${e.text}` : ""}`);
-const openWith = (setting) => room(`open(${JSON.stringify({ sts: setting.sts, stt: setting.stt, log: Boolean(args.log) })})`);
+const openWith = (setting) =>
+  room(`open(${JSON.stringify({ sts: { ...extraSts, ...setting.sts }, stt: { ...extraStt, ...setting.stt }, log: Boolean(args.log) })})`);
 
 let clips = {};
 /** Delay between asking the outside player for a clip and its sound reaching the microphone. */
@@ -158,13 +183,19 @@ const normalise = (text) =>
     .filter(Boolean);
 /**
  * Words lost at the start: where in what was said the recognised text begins,
- * going by the first of its first three words that was really said. null when
- * none of them was (a human has to read `heard`).
+ * going by the first pair of its first words that was said in that order, or
+ * failing that the first of its first three words that was said at all. null
+ * when none was (a human has to read `heard`).
  */
 function compare(saidText, heardText) {
   const said = normalise(saidText);
   const heard = normalise(heardText);
   let leadLost = heard.length === 0 ? said.length : null;
+  // A pair of words first: "I went out" must not be placed at the first "I" of the sentence.
+  for (let i = 0; i + 1 < Math.min(4, heard.length) && leadLost === null; i++) {
+    const at = said.findIndex((word, k) => word === heard[i] && said[k + 1] === heard[i + 1]);
+    if (at >= 0) leadLost = Math.max(0, at - i);
+  }
   for (let i = 0; i < Math.min(3, heard.length) && leadLost === null; i++) {
     const at = said.indexOf(heard[i]);
     if (at >= 0) leadLost = Math.max(0, at - i);
@@ -466,6 +497,13 @@ async function over(scenario, kind, settings) {
 
 let exitCode = 0;
 const started = Date.now();
+// Never left running with the microphone open: --timeout=<minutes>, 30 unless given.
+setTimeout(async () => {
+  console.error("Real-room test timed out; closing the browser.");
+  voice.close();
+  await close();
+  process.exit(1);
+}, Number(args.timeout || 30) * 60000).unref();
 try {
   await voice.ready;
   for (let i = 0; !(await evaluate("Boolean(window.__room)")); i++) {
@@ -499,8 +537,11 @@ try {
     await run();
   }
   const label = args.label || "room";
+  // Says whether the conversations really had the recogniser on the detector's stream.
+  const starts = await room("recogniserStarts()");
+  summary["Recogniser sessions started on the shared stream / on its own microphone"] = `${starts.onTheSharedStream} / ${starts.onItsOwnMicrophone}`;
   fs.mkdirSync(path.join(here, "results"), { recursive: true });
-  fs.writeFileSync(path.join(here, "results", `${label}.json`), JSON.stringify({ when: new Date().toISOString(), voices, summary, rows }, null, 1));
+  fs.writeFileSync(path.join(here, "results", `${label}.json`), JSON.stringify({ when: new Date().toISOString(), voices, stt: extraStt, sts: extraSts, volume: args.volume ?? "1", recogniserStarts: starts, summary, rows }, null, 1));
   console.log(`\nReal-room test: ${label}   (${Math.round((Date.now() - started) / 1000)} s)`);
   const width = Math.max(...Object.keys(summary).map((k) => k.length));
   for (const [key, value] of Object.entries(summary)) console.log(`  ${key.padEnd(width)}  ${value}`);

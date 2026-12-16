@@ -97,10 +97,10 @@ How it works: the assistant's clips play through the library's own player, in Ch
 | `turn` | A voice in the room says a turn, with `listenAhead` off and on. | delivered or not, first word lost, words lost, delay to the final text |
 | `echo` | The assistant speaks and nobody else does: echo guard off, on, and on with the recogniser open during replies. | times it paused or interrupted itself, anything delivered as the user's words |
 | `hears` | The recogniser alone while the assistant plays, then a voice in the room as a check that it was listening. | what it wrote down |
-| `hears-own-stream` | The same, with the recogniser given the library's echo-cancelled microphone stream (`start(track)`, newer Chrome). | what it wrote down |
+| `hears-own-stream` | The same, with the recogniser given a microphone stream opened the way the library opens its own (echo cancellation, noise suppression and gain control on) through `start(track)`. | what it wrote down |
 | `interrupt`, `stop-word`, `backchannel` | A voice in the room speaks 1.5 s into the assistant's reply. | paused, after how long, interruption confirmed, what was heard |
 
-Other switches: `--volume=0.25` plays the assistant quieter, which stands in for a user who is louder at the microphone than the loudspeaker is; `--meters=0` opens no meter streams (and skips `levels`); `--repeat=5` for the two `hears` scenarios; `--runs=20` for `timing`; `--log=1` puts the library's own log in each row's `events`; `--label=`.
+Other switches: `--volume=0.25` plays the assistant quieter, which stands in for a user who is louder at the microphone than the loudspeaker is; `--meters=0` opens no meter streams (and skips `levels`); `--repeat=5` for the two `hears` scenarios; `--runs=20` for `timing`; `--log=1` puts the library's own log and Chrome's own recogniser events (`chrome-...`) in each row's `events`; `--stt='{"sharedMicrophone":false}'` and `--sts='{...}'` add settings to every scenario; `--timeout=30` (minutes) closes the browser if a run hangs; `--label=`. The summary's last line says how many of the library's recogniser sessions were asked to listen on the shared stream and how many opened the microphone themselves.
 
 What it cannot tell you:
 

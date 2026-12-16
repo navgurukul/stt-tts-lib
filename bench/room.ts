@@ -129,7 +129,18 @@ function meterOn(ctx: AudioContext, stream: MediaStream): AnalyserNode {
  * and gain control on), the microphone with all three off]. RMS, full scale 1.
  */
 let levels: number[][] = [];
-async function startMeters(): Promise<void> {
+async function startMeters(withMicrophones: boolean): Promise<void> {
+  const round = (x: number) => Math.round(x * 1e5) / 1e5;
+  const sample = (processed: () => number, raw: () => number) =>
+    setInterval(() => {
+      levels.push([now(), round(player.getOutputLevel?.() ?? 0), round(processed()), round(raw())]);
+      if (levels.length > 30000) levels.splice(0, 15000);
+    }, 20);
+  if (!withMicrophones) {
+    // The scenarios still need to know when the assistant is audible.
+    sample(() => 0, () => 0);
+    return;
+  }
   const ctx = new AudioContext();
   const meter = async (processing: boolean) => {
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -144,11 +155,7 @@ async function startMeters(): Promise<void> {
     analyser.getFloatTimeDomainData(buf);
     return loudness(buf);
   };
-  const round = (x: number) => Math.round(x * 1e5) / 1e5;
-  setInterval(() => {
-    levels.push([now(), round(player.getOutputLevel?.() ?? 0), round(rms(processed)), round(rms(raw))]);
-    if (levels.length > 30000) levels.splice(0, 15000);
-  }, 20);
+  sample(() => rms(processed), () => rms(raw));
 }
 
 /**
@@ -192,6 +199,12 @@ async function listenOnEveryMicrophone(ms: number): Promise<Record<string, numbe
  * word was never sent by the browser or was dropped on the way.
  */
 let tapping = false;
+/**
+ * What the library's recogniser sessions were asked to listen on, counted
+ * while a conversation is open. It shows what was asked, not what the browser
+ * did with it: the `hears` scenarios show that.
+ */
+const recogniserStarts = { onTheSharedStream: 0, onItsOwnMicrophone: 0 };
 {
   const w = window as unknown as Record<string, (new () => EventTarget) | undefined>;
   const Original = w.SpeechRecognition ?? w.webkitSpeechRecognition;
@@ -208,6 +221,15 @@ let tapping = false;
           const results = (event as unknown as { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }).results;
           mark("chrome-result", Array.from(results).map((r) => (r.isFinal ? "[final] " : "") + r[0].transcript.trim()).join(" | "));
         });
+        const start = (this as unknown as { start: (track?: MediaStreamTrack) => void }).start.bind(this);
+        (this as unknown as { start: (track?: MediaStreamTrack) => void }).start = (track?: MediaStreamTrack) => {
+          if (track) start(track);
+          else start();
+          // Only the library's sessions: the page's own recognisers (timing, hears) are not a conversation.
+          if (!closeConversation) return;
+          if (track) recogniserStarts.onTheSharedStream += 1;
+          else recogniserStarts.onItsOwnMicrophone += 1;
+        };
       }
     }
     w.SpeechRecognition = Tapped;
@@ -417,7 +439,7 @@ async function play(ids: string[]): Promise<void> {
 const room = {
   ready: (async () => {
     await loadClips();
-    if (new URLSearchParams(location.search).get("meters") !== "0") await startMeters();
+    await startMeters(new URLSearchParams(location.search).get("meters") !== "0");
     return true;
   })(),
   clips: () => clipInfo,
@@ -426,6 +448,7 @@ const room = {
   close: () => closeConversation?.(),
   play,
   recogniserTiming,
+  recogniserStarts: () => ({ ...recogniserStarts }),
   /** How loud the assistant plays, 0 to 1. Lower it to stand in for a user who is louder than the loudspeaker. */
   setVolume: (volume: number) => player.setVolume(volume),
   listenOnEveryMicrophone,
