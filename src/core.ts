@@ -29,6 +29,12 @@ export {
 } from "./consumer/filler-llm.js";
 
 export { getCompatibilityInfo } from "./stt/stt-logic.js";
+export {
+  supportsOnDeviceRecognition,
+  getOnDeviceRecognitionStatus,
+  installOnDeviceRecognition,
+  supportsRecognitionAudioTrack,
+} from "./stt/recognition-capabilities.js";
 
 export {
   setSpeechLogLevel,
@@ -66,6 +72,12 @@ export type {
   SpeechRecognitionFailure,
   TranscriptDedupeMode,
   VoiceDownloadProgress,
+  OnDeviceRecognitionMode,
+  OnDeviceRecognitionQuality,
+  OnDeviceRecognitionStatus,
+  RecognitionMicrophone,
+  RecognitionSetup,
+  ListeningReadyInfo,
 } from "./consumer/types.js";
 
 export type { CompatibilityInfo } from "./stt/stt-logic.js";
