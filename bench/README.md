@@ -24,7 +24,7 @@ Needs Node 22 or newer and Google Chrome (`CHROME_PATH` if it is not in the usua
 | The assistant's voice | Stand-in: recorded clips returned in place of Piper. |
 | The user's voice | Computer voices, unless you add recordings (below). |
 
-So the bench tells you what the library does given a recogniser that behaves as modelled. It does not tell you what Chrome's recogniser returns for real speech, or what a real room or real loudspeakers do. Those need a person: see the wiki's "Open questions".
+So the bench tells you what the library does given a recogniser that behaves as modelled. It does not tell you what Chrome's recogniser returns for real speech, or what a real room or real loudspeakers do. For those there is the real-room test at the end of this page, and a person: see the wiki's "Open questions".
 
 ## The recogniser model
 
@@ -69,3 +69,41 @@ Put 16 kHz mono WAV files in `bench/clips/` and list them in `bench/clips/meta.j
 `kind` is one of `turn`, `pre`, `post` (the two halves of a `pause` pair, ids ending `a_<voice>` and `b_<voice>`), `stop`, `interrupt`, `backchannel`, `agent`. Leave `words` out: the bench then spreads the words across the speech by their length. Run with `--voices=asha`. The assistant's reply clips (`kind: "agent"`, voice `f`) must stay.
 
 The clips are not committed to the repository.
+
+## Real-room test
+
+The same library on the real thing: the real microphone, the real loudspeakers and Chrome's own recogniser. Only the voices are recorded clips.
+
+```bash
+npm run bench:room -- --yes               # everything, about 15 minutes
+npm run bench:room -- --yes --voices=m    # one voice, about 8 minutes
+npm run bench:room -- --yes --only=devices,timing
+```
+
+Before you run it:
+
+- It opens the microphone and plays voices aloud, and everything the microphone picks up goes to the browser's speech service for the length of the run. That is why it wants `--yes`.
+- Loudspeakers on, no headphones, a quiet room, and say nothing while it runs. A person talking shows up in the scores as words nobody played.
+- Chrome's automatic gain control moves the system's microphone volume while it runs (here from 84% to 92%). Note the value first and put it back afterwards.
+- Run `--only=devices` first. It shows which microphones hear the loudspeakers at all. On the laptop this was written on, the built-in microphone returned silence and the default one was a USB microphone.
+
+How it works: the assistant's clips play through the library's own player, in Chrome. The "user" clips are played by another program (`room-voice.ps1`; `afplay` or `aplay` elsewhere, not yet run by anyone), so Chrome's echo canceller does not know them and treats them as a voice in the room. `room.mjs` decides what happens when and does the scoring; `room.ts` is the page.
+
+| Scenario | What happens | Scores |
+| --- | --- | --- |
+| `devices` | Every microphone listens to silence, to the assistant and to a voice in the room. | loudness at each microphone |
+| `levels` | The same for the default microphone, as it is and as the library gets it (echo cancellation, noise suppression and gain control on). | how much of the assistant's echo the browser removes; the delay of the outside player |
+| `timing` | The recogniser is opened and closed ten times. | time from `start()` to audio being captured, and from `stop()` to `end` |
+| `turn` | A voice in the room says a turn, with `listenAhead` off and on. | delivered or not, first word lost, words lost, delay to the final text |
+| `echo` | The assistant speaks and nobody else does: echo guard off, on, and on with the recogniser open during replies. | times it paused or interrupted itself, anything delivered as the user's words |
+| `hears` | The recogniser alone while the assistant plays, then a voice in the room as a check that it was listening. | what it wrote down |
+| `hears-own-stream` | The same, with the recogniser given the library's echo-cancelled microphone stream (`start(track)`, newer Chrome). | what it wrote down |
+| `interrupt`, `stop-word`, `backchannel` | A voice in the room speaks 1.5 s into the assistant's reply. | paused, after how long, interruption confirmed, what was heard |
+
+Other switches: `--volume=0.25` plays the assistant quieter, which stands in for a user who is louder at the microphone than the loudspeaker is; `--meters=0` opens no meter streams (and skips `levels`); `--repeat=5` for the two `hears` scenarios; `--runs=20` for `timing`; `--log=1` puts the library's own log in each row's `events`; `--label=`.
+
+What it cannot tell you:
+
+- The "user" comes out of the same loudspeaker as the assistant, at the same loudness unless you use `--volume`. A person sits elsewhere and is usually louder at the microphone than the echo. An interruption that fails here at full volume has not been shown to fail for a person.
+- The voices are computer voices, and Chrome's recogniser makes more mistakes on them over a loudspeaker than on a person. Read `heard` in the result file before trusting a count of lost words.
+- One run is one room, one microphone and one loudspeaker volume. Say which when you quote a number.
