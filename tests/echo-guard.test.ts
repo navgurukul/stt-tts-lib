@@ -237,7 +237,12 @@ async function conversation(
     resume: () => {},
   };
   if (levels) player.getOutputLevel = () => (state.playing ? state.out : 0);
-  const on = { start: new Set<() => void>(), stop: new Set<() => void>() };
+  const on = {
+    start: new Set<() => void>(),
+    stop: new Set<() => void>(),
+    misfire: new Set<() => void>(),
+    sound: new Set<() => void>(),
+  };
   const vad = {
     prepare: async () => {},
     start: async () => {},
@@ -246,7 +251,8 @@ async function conversation(
     isActive: () => true,
     onVoiceStart: (fn: () => void) => (on.start.add(fn), () => {}),
     onVoiceStop: (fn: () => void) => (on.stop.add(fn), () => {}),
-    onVoiceMisfire: () => () => {},
+    onVoiceMisfire: (fn: () => void) => (on.misfire.add(fn), () => {}),
+    onSoundStart: (fn: () => void) => (on.sound.add(fn), () => {}),
     onError: () => () => {},
     getInputLevel: () =>
       state.micOpen
@@ -288,6 +294,20 @@ async function conversation(
     },
     voiceStart: () => on.start.forEach((fn) => fn()),
     voiceStop: () => on.stop.forEach((fn) => fn()),
+    /** The VAD's first frame of speech. */
+    soundStart: () => on.sound.forEach((fn) => fn()),
+    /** The VAD calls the sound too short to be speech. */
+    misfire: () => {
+      on.misfire.forEach((fn) => fn());
+      FakeSpeechRecognition.settle();
+    },
+    /** The recogniser, open while waiting, reports this text. */
+    hears: (text: string) => {
+      const rec = FakeSpeechRecognition.last;
+      expect(rec.open && !rec.stopping).toBe(true);
+      rec.emitStart();
+      rec.emitResults([{ text, final: false }]);
+    },
   };
 }
 
@@ -487,6 +507,43 @@ describe("the echo guard in a conversation", () => {
     // Even if the VAD never says its stretch of speech ended.
     vi.advanceTimersByTime(4000);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  describe("a short sound, with the recogniser listening ahead", () => {
+    const listeningAhead = { stt: { mode: "vad", listenAhead: true } } as Partial<SpeechToSpeechInitConfig>;
+
+    it("is not a quick answer when it began as the assistant's voice ended", async () => {
+      const t = await conversation(listeningAhead);
+      FakeSpeechRecognition.settle();
+      t.assistantSpeaks();
+      FakeSpeechRecognition.settle(); // the recogniser is closed for the reply
+      t.assistantStops();
+      FakeSpeechRecognition.settle();
+      vi.advanceTimersByTime(150);
+      t.soundStart(); // began 50 ms after the last of the reply: its tail in the room
+      vi.advanceTimersByTime(600);
+      t.hears("goodbye"); // the assistant's last word
+      t.misfire();
+      vi.advanceTimersByTime(2000);
+      expect(t.finals).toEqual([]);
+    });
+
+    it("is a quick answer when it began after that", async () => {
+      const t = await conversation(listeningAhead);
+      FakeSpeechRecognition.settle();
+      t.assistantSpeaks();
+      FakeSpeechRecognition.settle(); // the recogniser is closed for the reply
+      t.assistantStops();
+      FakeSpeechRecognition.settle();
+      vi.advanceTimersByTime(1000);
+      t.soundStart();
+      vi.advanceTimersByTime(300);
+      t.hears("yes");
+      t.misfire();
+      vi.advanceTimersByTime(2000);
+      FakeSpeechRecognition.settle();
+      expect(t.finals).toEqual(["yes"]);
+    });
   });
 
   it("accepts a setting that is not there, or not a number", async () => {
