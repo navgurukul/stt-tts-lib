@@ -211,16 +211,20 @@ async function loadClips(): Promise<void> {
 /** Everything said, by whom and when (page clock, ms). */
 const spoken: Array<{ text: string; start: number; end: number; who: "user" | "agent" }> = [];
 
-/** Plays a clip into the microphone. Returns when its speech starts and ends. */
+/**
+ * Plays a clip into the microphone. Returns when its speech starts and ends.
+ * With `inMs`, its speech starts that long from now: the silence a clip
+ * begins with is allowed for, so a "700 ms pause" is 700 ms of silence.
+ */
 function say(id: string, inMs = 0): { start: number; end: number; words: string[] } {
   const clip = clips.get(id);
   if (!clip) throw new Error(`No clip ${id}`);
   const src = micCtx.createBufferSource();
   src.buffer = clip.buffer;
   src.connect(micBus);
-  const when = micCtx.currentTime + 0.05 + inMs / 1000;
-  src.start(when);
-  const base = now() + (when - micCtx.currentTime) * 1000;
+  const leadMs = Math.max(50, inMs - clip.onsetMs);
+  src.start(micCtx.currentTime + leadMs / 1000);
+  const base = now() + leadMs;
   for (const w of clip.timed) {
     spoken.push({ text: w.text, start: base + w.start, end: base + w.end, who: "user" });
   }
@@ -413,10 +417,14 @@ interface Session {
   close: () => void;
 }
 
-async function openConversation(): Promise<Session> {
+async function openConversation(vad?: Record<string, unknown>): Promise<Session> {
   const config = {
     ...stsOverrides,
-    stt: { language: "en-US", ...sttOverrides },
+    stt: {
+      language: "en-US",
+      ...sttOverrides,
+      ...(vad ? { vad: { ...(sttOverrides.vad as object | undefined), ...vad } } : {}),
+    },
     tts: {},
   } as unknown as SpeechToSpeechInitConfig;
   speechRuntime.stsInit = config;
@@ -521,18 +529,59 @@ async function turns(): Promise<void> {
     const session = await openConversation();
     const said = say(id);
     await sleep(said.end - now() + 4000);
-    const final = session.finals[0];
-    const { leadLost, missing } = compare(said.words, final?.text ?? "");
+    // Every final of the session: a turn delivered in two parts has lost
+    // no words, and `finals` says it came in two.
+    const heard = session.finals.map((f) => f.text).join(" ");
+    const last = session.finals.at(-1);
+    const { leadLost, missing } = compare(said.words, heard);
     rows.push({
       scenario: "turn",
       clip: id,
       words: said.words.length,
-      delivered: Boolean(final),
-      endOfTurnMs: final ? Math.round(final.t - said.end) : null,
+      delivered: Boolean(last),
+      endOfTurnMs: last ? Math.round(last.t - said.end) : null,
       leadWordsLost: leadLost,
       wordsLost: missing,
-      heard: final?.text ?? "",
+      heard,
       finals: session.finals.length,
+    });
+    session.close();
+    await sleep(300);
+  }
+}
+
+/** Speech the detector must have before it calls a sound speech, in `short`. */
+const SHORT_MIN_SPEECH_MS = 700;
+
+/**
+ * One-word answers the voice detector calls too short. A person's quick
+ * "yes" is shorter than the detector's minimum; a computer voice says it
+ * slowly enough to pass. So the minimum is raised here until these clips
+ * fall under it, which puts the detector where a quick human "yes" puts it.
+ */
+async function shortWords(): Promise<void> {
+  const ids = [...clips.values()]
+    .filter(
+      (c) =>
+        voices.includes(c.voice) &&
+        (c.kind === "turn" || c.kind === "stop") &&
+        c.timed.length === 1 &&
+        c.endMs - c.onsetMs < SHORT_MIN_SPEECH_MS,
+    )
+    .map((c) => c.id);
+  for (const id of ids) {
+    const session = await openConversation({ minSpeechMs: SHORT_MIN_SPEECH_MS });
+    const said = say(id);
+    await sleep(said.end - now() + 4000);
+    const heard = session.finals.map((f) => f.text).join(" ");
+    const last = session.finals.at(-1);
+    rows.push({
+      scenario: "short",
+      clip: id,
+      speechMs: Math.round(said.end - said.start),
+      delivered: compare(said.words, heard).missing === 0,
+      endOfTurnMs: last ? Math.round(last.t - said.end) : null,
+      heard,
     });
     session.close();
     await sleep(300);
@@ -550,12 +599,14 @@ async function pauses(): Promise<void> {
         const second = say(`${pair}b_${voice}`, first.end - now() + gap);
         await sleep(second.end - now() + 4000);
         const cutOff = session.finals.some((f) => f.t < second.start);
+        const actualPauseMs = Math.round(second.start - first.end);
         const all = session.finals.map((f) => f.text).join(" | ");
         const { missing } = compare([...first.words, ...second.words], all);
         rows.push({
           scenario: "pause",
           clip: `${pair}_${voice}`,
           pauseMs: gap,
+          actualPauseMs,
           cutOff,
           finals: session.finals.length,
           wordsLost: missing,
@@ -649,6 +700,10 @@ function summarise() {
     "words lost across turns": `${turnRows.reduce((a, r) => a + Number(r.wordsLost), 0)} of ${turnRows.reduce((a, r) => a + Number(r.words), 0)}`,
     "end of turn, median ms after speech": median(turnRows.map((r) => Number(r.endOfTurnMs ?? NaN))),
   };
+  summary["one-word answers the detector called too short: delivered"] = share(
+    of("short"),
+    (r) => r.delivered === true,
+  );
   for (const gap of [700, 1000, 1500]) {
     summary[`cut off during a ${gap} ms pause`] = share(
       of("pause").filter((r) => r.pauseMs === gap),
@@ -676,6 +731,7 @@ async function run() {
   await loadClips();
   note(`${clips.size} clips loaded`);
   if (wanted("turn")) await turns();
+  if (wanted("short")) await shortWords();
   if (wanted("pause")) await pauses();
   if (wanted("stop-word")) for (const id of clipIds("stop")) await overAssistant("stop-word", id, () => say(id));
   if (wanted("interrupt")) for (const id of clipIds("interrupt")) await overAssistant("interrupt", id, () => say(id));
