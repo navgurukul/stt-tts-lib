@@ -131,6 +131,100 @@ describe("STTLogic transcript", () => {
   });
 });
 
+describe("STTLogic and a speaker who starts again with the same words", () => {
+  const android =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/158.0.0.0 Mobile Safari/537.36";
+
+  it("keeps the earlier words, also on Android", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(android);
+    const { stt, finals, interims, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    // As logged on Chrome 158 on Android: two separate finals.
+    recognition.emitResults([{ text: "hello", final: true }]);
+    recognition.emitResults([
+      { text: "hello", final: true },
+      { text: " hello how are you", final: false },
+    ]);
+    expect(interims.at(-1)).toBe("hello hello how are you");
+    recognition.emitResults([
+      { text: "hello", final: true },
+      { text: " hello how are you", final: true },
+    ]);
+    stt.stop();
+    expect(finals).toEqual(["hello hello how are you"]);
+  });
+
+  it("keeps them for a longer start too", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(android);
+    const { stt, finals, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "I am", final: true }]);
+    recognition.emitResults([
+      { text: "I am", final: true },
+      { text: " I am testing the library", final: true },
+    ]);
+    stt.stop();
+    expect(finals).toEqual(["I am I am testing the library"]);
+  });
+
+  it("merges finals that repeat everything so far only when asked to", () => {
+    const { stt, finals, interims, recognition } = createStt({ cumulativeFinals: true });
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello", final: true }]);
+    // The text still being spoken repeats the final too.
+    recognition.emitResults([
+      { text: "hello", final: true },
+      { text: "hello how", final: false },
+    ]);
+    expect(interims.at(-1)).toBe("hello how");
+    recognition.emitResults([
+      { text: "hello", final: true },
+      { text: "hello how", final: true },
+      { text: "hello how are you", final: true },
+    ]);
+    stt.stop();
+    expect(finals).toEqual(["hello how are you"]);
+  });
+
+  it("says once in the log when finals look cumulative, and leaves the text alone", () => {
+    const logs: string[] = [];
+    const finals: string[] = [];
+    const stt = new STTLogic(
+      (message) => logs.push(message),
+      (transcript) => finals.push(transcript),
+    );
+    const recognition = FakeSpeechRecognition.last;
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([
+      { text: "hello", final: true },
+      { text: "hello how", final: true },
+      { text: "hello how are", final: true },
+      { text: "hello how are you", final: true },
+    ]);
+    stt.stop();
+    expect(logs.filter((line) => line.includes("look cumulative"))).toHaveLength(1);
+    expect(finals).toEqual(["hello hello how hello how are hello how are you"]);
+  });
+
+  it("does not say so for two such finals", () => {
+    const logs: string[] = [];
+    const stt = new STTLogic((message) => logs.push(message), () => {});
+    const recognition = FakeSpeechRecognition.last;
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([
+      { text: "hello", final: true },
+      { text: "hello how are you", final: true },
+      { text: "I am fine", final: true },
+    ]);
+    expect(logs.filter((line) => line.includes("look cumulative"))).toHaveLength(0);
+  });
+});
+
 describe("STTLogic repeats at session joins", () => {
   it("keeps a sentence repeated after pause and resume", () => {
     const { stt, recognition } = createStt();
