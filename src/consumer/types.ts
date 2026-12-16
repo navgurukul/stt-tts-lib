@@ -99,6 +99,22 @@ export interface SpeechToSpeechSttConfig {
    * @default true on desktop browsers, false on Android and iOS
    */
   listenAhead?: boolean | "always";
+  /**
+   * `vad` mode: the recogniser listens to the same microphone stream as the
+   * VAD (echo cancellation, noise suppression and gain control on) in place
+   * of opening the microphone a second time. It then does not hear what the
+   * loudspeaker plays.
+   *
+   * Needs a browser whose recogniser takes an audio track (measured on
+   * Chrome 159). Other browsers ignore it and behave as before. If the
+   * recogniser fails on the track it opens the microphone itself, and only
+   * a failure there reaches `onError`. Measured on one
+   * Windows laptop so far: see the wiki's "Real-room test". Not tried on a
+   * phone, where it is off unless you set it.
+   *
+   * @default true on desktop browsers, false on Android and iOS
+   */
+  sharedMicrophone?: boolean;
   heuristics?: SpeechToSpeechHeuristics;
 }
 

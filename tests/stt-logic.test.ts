@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  FakeMicTrack,
   FakeSpeechRecognition,
   installFakeSpeechRecognition,
 } from "./helpers/fake-speech-recognition";
@@ -297,5 +298,220 @@ describe("STTLogic errors", () => {
     recognition.emitStart();
     recognition.emitResults([{ text: "from the new one", final: true }]);
     expect(stt.getFullTranscript()).toBe("from the new one");
+  });
+});
+
+describe("STTLogic on a shared microphone track", () => {
+  const withTrack = (track: FakeMicTrack | null) =>
+    createStt({ audioTrack: () => track as unknown as MediaStreamTrack | null });
+
+  it("gives the recogniser a copy of the track, and stops the copy when the session ends", () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition } = withTrack(mic);
+    stt.start();
+
+    const given = recognition.startTracks[0] as FakeMicTrack;
+    expect(given.copyOf).toBe(mic);
+    expect(given.readyState).toBe("live");
+
+    stt.stop();
+    recognition.emitEnd();
+    expect(given.readyState).toBe("ended");
+    // The detector's own track is never stopped from here.
+    expect(mic.readyState).toBe("live");
+  });
+
+  it("asks for the track again at every session", async () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition } = withTrack(mic);
+    stt.start();
+    recognition.emitStart();
+    // The browser ends the session by itself; the library opens the next one.
+    recognition.emitEnd();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(recognition.startTracks).toHaveLength(2);
+    const [first, second] = recognition.startTracks as FakeMicTrack[];
+    expect(first.readyState).toBe("ended");
+    expect(second.copyOf).toBe(mic);
+    expect(second.readyState).toBe("live");
+  });
+
+  it("uses the microphone when there is no track", () => {
+    const { stt, recognition } = withTrack(null);
+    stt.start();
+    expect(recognition.startTracks).toEqual([undefined]);
+  });
+
+  it("uses the microphone when the track has ended", () => {
+    const mic = new FakeMicTrack();
+    mic.stop();
+    const { stt, recognition } = withTrack(mic);
+    stt.start();
+    expect(recognition.startTracks).toEqual([undefined]);
+    expect(mic.copies).toHaveLength(0);
+  });
+
+  it("uses the microphone when asking for the track fails", () => {
+    const { stt, recognition } = createStt({
+      audioTrack: () => {
+        throw new Error("no detector");
+      },
+    });
+    stt.start();
+    expect(recognition.startTracks).toEqual([undefined]);
+  });
+
+  it("opens the microphone itself when the browser refuses the track", () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition, errors } = withTrack(mic);
+    recognition.refuseNextStart = true;
+    stt.start();
+
+    expect(mic.copies).toHaveLength(1);
+    expect(mic.copies[0].readyState).toBe("ended");
+    expect(recognition.startTracks).toEqual([undefined]);
+    expect(recognition.open).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it("goes back to the microphone, without an error, when the browser gets no audio from the track", async () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition, errors } = withTrack(mic);
+    stt.start();
+    recognition.emitStart();
+    recognition.emitError("audio-capture");
+    recognition.emitEnd();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(errors).toEqual([]);
+    expect(stt.isListeningActive()).toBe(true);
+    expect(recognition.startTracks).toHaveLength(2);
+    expect(recognition.startTracks[1]).toBeUndefined();
+  });
+
+  it("still reports a missing microphone once it is on the microphone itself", async () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition, errors } = withTrack(mic);
+    stt.start();
+    recognition.emitStart();
+    recognition.emitError("audio-capture");
+    recognition.emitEnd();
+    await vi.advanceTimersByTimeAsync(1000);
+    recognition.emitStart();
+    recognition.emitError("audio-capture");
+
+    expect(errors.map((error) => error.code)).toEqual(["audio-capture"]);
+  });
+
+  it("goes back to the microphone when the browser closes two sessions on the track straight away", async () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition, errors } = withTrack(mic);
+    stt.start();
+    for (let i = 0; i < 2; i++) {
+      recognition.emitStart();
+      recognition.emitEnd();
+      await vi.advanceTimersByTimeAsync(600);
+    }
+
+    expect(errors).toEqual([]);
+    expect(recognition.startTracks).toHaveLength(3);
+    expect((recognition.startTracks[1] as FakeMicTrack).copyOf).toBe(mic);
+    expect(recognition.startTracks[2]).toBeUndefined();
+  });
+
+  it("keeps the track when sessions on it end after running a while", async () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition } = withTrack(mic);
+    stt.start();
+    for (let i = 0; i < 3; i++) {
+      recognition.emitStart();
+      await vi.advanceTimersByTimeAsync(8000);
+      recognition.emitError("no-speech");
+      recognition.emitEnd();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(recognition.startTracks).toHaveLength(4);
+    expect((recognition.startTracks[3] as FakeMicTrack).copyOf).toBe(mic);
+  });
+
+  it("remembers a refused track, and tries again when the microphone has been reopened", async () => {
+    let mic = new FakeMicTrack();
+    const { stt, recognition } = createStt({ audioTrack: () => mic as unknown as MediaStreamTrack });
+    recognition.refuseNextStart = true;
+    stt.start();
+    recognition.emitStart();
+    await vi.advanceTimersByTimeAsync(5000);
+    recognition.emitEnd();
+    await vi.advanceTimersByTimeAsync(1000);
+    // Same track: not asked again.
+    expect(recognition.startTracks).toEqual([undefined, undefined]);
+
+    const reopened = new FakeMicTrack();
+    mic = reopened;
+    recognition.emitStart();
+    await vi.advanceTimersByTimeAsync(5000);
+    recognition.emitEnd();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((recognition.startTracks[2] as FakeMicTrack).copyOf).toBe(reopened);
+  });
+
+  it("tries the microphone before reporting errors that kept coming on the track", async () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition, errors } = withTrack(mic);
+    stt.start();
+    for (let i = 0; i < 5; i++) {
+      recognition.emitStart();
+      recognition.emitError("network");
+      recognition.emitEnd();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(errors).toEqual([]);
+    expect(stt.isListeningActive()).toBe(true);
+    expect(recognition.startTracks.at(-1)).toBeUndefined();
+
+    // The same errors on the microphone itself are reported as before.
+    for (let i = 0; i < 5; i++) {
+      recognition.emitStart();
+      recognition.emitError("network");
+      recognition.emitEnd();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(errors.map((error) => error.code)).toEqual(["network"]);
+  });
+
+  it("stops its copy when listening fails, even if the browser never reports the end", async () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition, errors } = withTrack(mic);
+    stt.start();
+    recognition.emitStart();
+    recognition.emitError("audio-capture");
+    recognition.emitEnd();
+    await vi.advanceTimersByTimeAsync(1000);
+    // Now on the microphone itself; hand it a new track so the next session is shared again.
+    expect(recognition.startTracks[1]).toBeUndefined();
+    expect(mic.copies.every((copy) => copy.readyState === "ended")).toBe(true);
+    recognition.emitStart();
+    recognition.emitError("not-allowed");
+    expect(errors.map((error) => error.code)).toEqual(["not-allowed"]);
+  });
+
+  it("stops its copy a few seconds after stop if the browser never reports the end", async () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition } = withTrack(mic);
+    stt.start();
+    const given = recognition.startTracks[0] as FakeMicTrack;
+    stt.stop();
+    expect(given.readyState).toBe("live");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(given.readyState).toBe("ended");
+  });
+
+  it("stops its copy when destroyed", () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition } = withTrack(mic);
+    stt.start();
+    stt.destroy();
+    expect((recognition.startTracks[0] as FakeMicTrack).readyState).toBe("ended");
   });
 });

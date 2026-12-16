@@ -225,6 +225,25 @@ describe("VADController: start and stop", () => {
     expect(openMics()).toBe(0);
   });
 
+  it("hands out its microphone track only while the microphone is open", async () => {
+    const controller = new VADController();
+    expect(controller.getAudioTrack()).toBeNull();
+
+    await controller.start();
+    expect(controller.getAudioTrack()).toBe(mic.streams.at(-1)!.track);
+
+    controller.stop();
+    await flush();
+    expect(controller.getAudioTrack()).toBeNull();
+  });
+
+  it("does not hand out a track that has ended", async () => {
+    const controller = new VADController();
+    await controller.start();
+    mic.streams.at(-1)!.track.readyState = "ended";
+    expect(controller.getAudioTrack()).toBeNull();
+  });
+
   it("does not leave the microphone on when stop arrives during the permission prompt", async () => {
     mic.prompt = gate();
     const controller = new VADController();

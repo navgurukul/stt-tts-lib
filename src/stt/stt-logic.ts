@@ -75,6 +75,15 @@ const FATAL_RECOGNITION_ERRORS = new Set([
 /** Errors that are part of normal listening and never count as failures. */
 const BENIGN_RECOGNITION_ERRORS = new Set(["no-speech"]);
 
+/** A session on a shared track that the browser ends sooner than this did not work. */
+const SHARED_TRACK_MIN_SESSION_MS = 1000;
+/** After this many such sessions in a row the shared track is left alone. */
+const MAX_SHARED_TRACK_FAILURES = 2;
+/** Errors that, on a shared track, are tried once more on the microphone before being reported. */
+const SHARED_TRACK_RETRY_ERRORS = new Set(["audio-capture", "service-not-allowed"]);
+/** If the browser never reports `end`, our copy of the track is stopped after this long. */
+const SHARED_TRACK_RELEASE_MS = 3000;
+
 /** Give up after this many errors in a row from sessions that barely ran. */
 const MAX_CONSECUTIVE_ERRORS = 5;
 /** A session that ran at least this long counts as having worked. */
@@ -217,6 +226,19 @@ export interface ResetSTTOptions {
    * `getFullTranscript()`.
    */
   onError?: (error: SpeechRecognitionFailure) => void;
+
+  /**
+   * A microphone track for the recogniser to listen to in place of opening
+   * the microphone itself. Asked at the start of every recognition session;
+   * return null to let the recogniser use the microphone as before.
+   *
+   * Browsers whose recogniser takes a track use it (measured: Chrome 159). Give it the track your voice
+   * detector listens to (echo cancellation on) and the recogniser no longer
+   * hears what the loudspeaker plays. Browsers that do not know the argument
+   * ignore it. The recogniser gets a copy of the track, stopped when its
+   * session ends, so the track you return is never stopped here.
+   */
+  audioTrack?: () => MediaStreamTrack | null | undefined;
 }
 
 // Alias to match previous public surface
@@ -328,6 +350,23 @@ export class ResetSTTLogic {
    */
   private sessionFollowsSilentRestart = false;
   private consecutiveErrors = 0;
+  private audioTrackSource?: () => MediaStreamTrack | null | undefined;
+  /** Our copy of the shared microphone track, while a session listens to it. */
+  private sessionTrack: MediaStreamTrack | null = null;
+  /** Stops that copy if the browser never reports the session's end. */
+  private sessionTrackTimer: number | null = null;
+  /** What the last session listened to, so that a change is logged once. */
+  private lastSessionShared: boolean | null = null;
+  /** Sessions on the shared track that failed one after the other. */
+  private sharedTrackFailures = 0;
+  /** The shared track this session's copy was made from. */
+  private sessionTrackSource: MediaStreamTrack | null = null;
+  /**
+   * A shared track the recogniser could not listen on. Sessions open the
+   * microphone themselves for as long as the source is this track; a new
+   * one (the microphone was reopened) is tried again.
+   */
+  private failedSharedSource: MediaStreamTrack | null = null;
   private browserSessionStartedAt = 0;
   /** `start()` threw during a silent restart; retry once the old session ends. */
   private restartStartFailed = false;
@@ -361,6 +400,7 @@ export class ResetSTTLogic {
     this.manageInternalSpeechState = options.manageInternalSpeechState !== false;
     this.transcriptDedupe = options.transcriptDedupe ?? "boundary";
     this.onErrorCallback = options.onError;
+    this.audioTrackSource = options.audioTrack;
 
     // Initialize filler manager if any filler is enabled
     if (options.enableShortFiller || options.enableLongFiller) {
@@ -674,6 +714,17 @@ export class ResetSTTLogic {
       this.onLog(`SpeechRecognition error: ${code}`, "error");
       this.isRecognitionRunning = false;
 
+      // "No microphone" or "service not allowed" from a session that was
+      // listening to the shared track may be about the track, not about the
+      // microphone: the next session opens the microphone itself, and only
+      // that one failing is reported. A denied permission or an unsupported
+      // language is reported at once, as before.
+      const onSharedTrack = this.sessionTrackSource;
+      if (onSharedTrack && SHARED_TRACK_RETRY_ERRORS.has(code)) {
+        this.stopUsingSharedTrack(onSharedTrack);
+        return;
+      }
+
       // Retrying cannot fix these (no permission, no microphone, unsupported
       // language), so stop and tell the consumer instead of looping.
       if (FATAL_RECOGNITION_ERRORS.has(code)) {
@@ -692,6 +743,11 @@ export class ResetSTTLogic {
         }
         this.consecutiveErrors++;
         if (this.consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+          if (onSharedTrack) {
+            this.stopUsingSharedTrack(onSharedTrack);
+            this.consecutiveErrors = 0;
+            return;
+          }
           this.failListening(code);
         }
       }
@@ -699,7 +755,15 @@ export class ResetSTTLogic {
     this.recognition.addEventListener("error", this.errorHandler);
 
     this.endHandler = () => {
+      const closedByBrowser = this.isRecognitionRunning;
       this.isRecognitionRunning = false;
+      if (this.sessionTrack) {
+        this.noteSharedSessionEnd(
+          closedByBrowser &&
+            Date.now() - this.browserSessionStartedAt < SHARED_TRACK_MIN_SESSION_MS,
+        );
+      }
+      this.releaseSessionTrack();
       // The old session is over, so anything after this is new speech.
       this.ignoreStaleResults = false;
 
@@ -837,10 +901,101 @@ export class ResetSTTLogic {
    * example while the previous session is still winding down).
    */
   private openBrowserSession(): void {
-    this.recognition.start();
+    const source = this.liveSharedSource();
+    let track = this.copyOf(source);
+    if (track) {
+      try {
+        this.recognition.start(track);
+      } catch {
+        // Either the browser will not take this track, or the previous
+        // session is still open. Without the track the first works and the
+        // second fails as it always has.
+        track.stop();
+        track = null;
+        this.recognition.start();
+        this.stopUsingSharedTrack(source);
+      }
+    } else {
+      this.recognition.start();
+    }
+    this.releaseSessionTrack();
+    this.sessionTrack = track;
+    this.sessionTrackSource = track ? source : null;
+    const shared = track !== null;
+    if (this.audioTrackSource && shared !== this.lastSessionShared) {
+      this.lastSessionShared = shared;
+      this.onLog(
+        shared
+          ? "Recogniser asked to listen on the shared microphone stream (browsers whose recogniser takes a track do; others use the microphone)"
+          : "Recogniser is opening the microphone itself: no shared stream to listen on",
+        "info",
+      );
+    }
     this.isRecognitionRunning = true;
     this.ignoreStaleResults = false;
     this.browserSessionStartedAt = Date.now();
+  }
+
+  /** The shared microphone track, if there is a live one the recogniser has not already failed on. */
+  private liveSharedSource(): MediaStreamTrack | null {
+    if (!this.audioTrackSource) return null;
+    try {
+      const source = this.audioTrackSource();
+      if (!source || source.readyState !== "live") return null;
+      if (source === this.failedSharedSource) return null;
+      return source;
+    } catch {
+      return null;
+    }
+  }
+
+  /** A copy for one session: the session stops its copy, never the track it was made from. */
+  private copyOf(source: MediaStreamTrack | null): MediaStreamTrack | null {
+    try {
+      return source ? source.clone() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private releaseSessionTrack(): void {
+    if (this.sessionTrackTimer !== null) {
+      clearTimeout(this.sessionTrackTimer);
+      this.sessionTrackTimer = null;
+    }
+    try {
+      this.sessionTrack?.stop();
+    } catch {
+      // already stopped
+    }
+    this.sessionTrack = null;
+    this.sessionTrackSource = null;
+  }
+
+  /**
+   * A session on the shared track ended. One that the browser closed by
+   * itself almost at once did not work; after two in a row, or as soon as
+   * the browser says it has no audio, sessions go back to the microphone.
+   */
+  private noteSharedSessionEnd(failed: boolean): void {
+    if (!failed) {
+      this.sharedTrackFailures = 0;
+      return;
+    }
+    this.sharedTrackFailures++;
+    if (this.sharedTrackFailures >= MAX_SHARED_TRACK_FAILURES) {
+      this.stopUsingSharedTrack(this.sessionTrackSource);
+    }
+  }
+
+  private stopUsingSharedTrack(source: MediaStreamTrack | null): void {
+    if (!source || this.failedSharedSource === source) return;
+    this.failedSharedSource = source;
+    this.sharedTrackFailures = 0;
+    this.onLog(
+      "The recogniser could not listen on the shared microphone stream; it opens the microphone itself until the microphone is reopened",
+      "warning",
+    );
   }
 
   /**
@@ -855,6 +1010,14 @@ export class ResetSTTLogic {
       // end/abort may already have run
     }
     this.isRecognitionRunning = false;
+    // `end` stops our copy of the shared track. If the browser never sends
+    // it, the microphone must still not stay open.
+    if (this.sessionTrack && this.sessionTrackTimer === null) {
+      this.sessionTrackTimer = window.setTimeout(
+        () => this.releaseSessionTrack(),
+        SHARED_TRACK_RELEASE_MS,
+      );
+    }
   }
 
   /**
@@ -882,6 +1045,7 @@ export class ResetSTTLogic {
       // already ended
     }
     this.isRecognitionRunning = false;
+    this.releaseSessionTrack();
 
     const message = describeRecognitionError(code);
     this.onLog(`Listening stopped: ${message}`, "error");
@@ -1194,6 +1358,8 @@ export class ResetSTTLogic {
     try {
       (this.recognition as any).abort?.();
     } catch (e) {}
+    // The `end` listener is removed below, so it will not do this.
+    this.releaseSessionTrack();
     try {
       if (this.resultHandler)
         this.recognition.removeEventListener("result", this.resultHandler);

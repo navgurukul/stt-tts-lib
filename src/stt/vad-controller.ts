@@ -478,6 +478,17 @@ export class VADController {
     return count === 0 ? null : Math.sqrt(sum / count);
   }
 
+  /**
+   * The audio track of the microphone stream the detector is listening to
+   * (echo cancellation, noise suppression and gain control on), or null
+   * while the microphone is closed. The caller must not stop it: clone it
+   * to keep audio beyond the detector's own use.
+   */
+  public getAudioTrack(): MediaStreamTrack | null {
+    const track = this.session?.stream?.getAudioTracks()[0];
+    return track && track.readyState === "live" ? track : null;
+  }
+
   /** Milliseconds of speech the detector has heard since `time` (at most the last second). */
   public getSpeechMsSince(time: number): number {
     let total = 0;
