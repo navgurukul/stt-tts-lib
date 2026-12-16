@@ -738,6 +738,8 @@ What the library now does by itself, without an error:
 
 Set it on `startTranscription({ transcriptDedupe })` / `initializeSpeechToText`, or on `stt` in the speech-to-speech config.
 
+**`cumulativeFinals`** (default `false`). Some browsers have been reported to repeat everything said so far in each new final result ("hello", "hello how", "hello how are"). With `cumulativeFinals: true`, a final that begins with the whole of the previous one replaces it. Leave it off unless you have seen this on a device: with it on, a speaker who pauses and starts again with the same words ("hello", then "hello how are you") loses the earlier ones. Chrome 158 on Android does not need it (checked on an emulator). When three finals in a row each repeat the one before, the log says "Final results look cumulative" once; that is the sign to turn it on. It is set in the same places as `transcriptDedupe`.
+
 ### Voice download progress — `onDownloadProgress`
 
 The first use of a voice downloads its model (tens of megabytes). Pass `onDownloadProgress` in the TTS config to show progress; it receives `{ loaded, total, percent }` and is not called once the voice is stored in the browser.
@@ -1117,6 +1119,7 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 | `wasmPaths.onnxWasm` is used when you pass it (it was ignored before). | Check that the URL serves the WASM files of the `onnxruntime-web` version you have installed. |
 
 - **Transcripts keep repeated words.** "no no no" is no longer turned into "no". Only text repeated across a browser recognition restart is removed. New option **`transcriptDedupe`** (`"boundary"` default, `"aggressive"` for the old behaviour, `"off"`).
+- **Starting again with the same words keeps them, on Android too.** "hello", a pause, then "hello how are you" gives "hello hello how are you". Up to 1.0.10 the first "hello" was dropped. Merging finals that repeat everything said so far is now a setting, **`cumulativeFinals`**, off by default.
 - **`onError`** on `useSpeechToText` / `useSpeechToSpeech`: microphone denied or missing, unsupported language, and repeated browser failures now stop listening and are reported, instead of restarting silently for ever. The STT hook's `listening` goes back to `false`.
 - Recognition no longer stays dead when a restarted session fails straight away, or when `start` follows `stop` before the browser has closed the previous session.
 - Results that the browser delivers after a session was stopped are no longer counted twice.

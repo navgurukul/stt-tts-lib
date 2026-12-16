@@ -39,6 +39,14 @@ export interface SpeechToTextInitConfig {
    * to 1.0.10, which collapses every repeated word or phrase.
    */
   transcriptDedupe?: TranscriptDedupeMode;
+  /**
+   * For a browser that repeats everything said so far in each new final
+   * result: a final that begins with the whole of the previous one replaces
+   * it. Default `false`. Turn it on only for a browser seen to do this (the
+   * log then says "Final results look cumulative"): with it on, a speaker
+   * who starts again with the same words loses the earlier ones.
+   */
+  cumulativeFinals?: boolean;
   /** BCP-47 language tag for Web Speech (default: `en-US`). */
   language?: string;
   /**
@@ -74,6 +82,8 @@ export interface SpeechToSpeechSttConfig {
   preserveTranscriptOnStart?: boolean;
   /** See {@link SpeechToTextInitConfig.transcriptDedupe}. Default `"boundary"`. */
   transcriptDedupe?: TranscriptDedupeMode;
+  /** See {@link SpeechToTextInitConfig.cumulativeFinals}. Default `false`. */
+  cumulativeFinals?: boolean;
   vad?: SpeechToSpeechVadConfig;
   heuristics?: SpeechToSpeechHeuristics;
 }
