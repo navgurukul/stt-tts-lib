@@ -26,10 +26,19 @@
 
 import { globalSingleton } from "../internal/global-singleton.js";
 import { logger } from "../internal/logger.js";
-import { TtsSession, download, stored, WASM_BASE } from "@realtimex/piper-tts-web";
+import { TtsSession, HF_BASE, PATH_MAP, WASM_BASE } from "@realtimex/piper-tts-web";
 import { AudioPlayer, sharedAudioPlayer } from "./audio-player";
 import { ensureWasmCached, type WasmPaths } from "./wasm-cache.js";
+import {
+  ensureVoiceStored,
+  looksLikeDamagedVoice,
+  removeStoredVoice,
+  type VoiceFiles,
+} from "./voice-store.js";
 import { decodePcmWav } from "./wav.js";
+
+/** Voices downloaded again on this page because the stored copy would not load. */
+const redownloadedVoices = new Set<string>();
 
 export interface PiperSynthesizerConfig {
   /** Voice ID (e.g., "en_US-hfc_female-medium") */
@@ -207,42 +216,62 @@ export class TTSLogic {
       }
 
       // --- Step 2: download / cache the voice model --------------------
-      const storedVoices = await stored();
-      const alreadyCached = Array.isArray(storedVoices)
-        ? storedVoices.includes(voiceId)
-        : false;
-
-      if (!alreadyCached) {
-        logger.info("⬇️ Downloading voice model...");
-        await download(voiceId, (progress) => {
-          const loaded = progress?.loaded ?? 0;
-          const total = progress?.total ?? 0;
-          const percent = total > 0 ? Math.round((loaded * 100) / total) : null;
-          if (percent !== null) {
-            logger.info(`⬇️ Downloading: ${percent}%`);
-          }
-          try {
-            this.config.onDownloadProgress?.({ loaded, total, percent });
-          } catch (error) {
-            logger.warn("[TTS] onDownloadProgress handler threw:", error);
-          }
-        });
-      } else {
-        logger.info("✓ Voice found in cache");
-      }
+      // Not the Piper package's own download(): it returns before the files
+      // are saved, and a session opened straight after it reads an empty
+      // model ("No graph was found in the protobuf" on a first start).
+      const report = (loaded: number, total: number) => {
+        const percent = total > 0 ? Math.round((loaded * 100) / total) : null;
+        if (percent !== null) {
+          logger.info(`⬇️ Downloading: ${percent}%`);
+        }
+        try {
+          this.config.onDownloadProgress?.({ loaded, total, percent });
+        } catch (error) {
+          logger.warn("[TTS] onDownloadProgress handler threw:", error);
+        }
+      };
+      const path = (PATH_MAP as Record<string, string | undefined>)[voiceId];
+      const files: VoiceFiles | null = path
+        ? { modelUrl: `${HF_BASE}/${path}`, configUrl: `${HF_BASE}/${path}.json` }
+        : null;
+      // false: this browser cannot store the voice, so the session fetches it.
+      const stored = files ? await ensureVoiceStored(files, report) : false;
+      if (stored) logger.info("✓ Voice is stored in this browser");
 
       // --- Step 3: create TtsSession with resolved WASM paths ----------
       // "local" makes Piper load ONNX Runtime's WASM from `wasmPaths.onnxWasm`.
       // Its default ("cdn") ignores that path and always fetches one fixed
       // runtime version, which fails with "No graph was found in the
       // protobuf" as soon as the installed onnxruntime-web is a different one.
-      this.ttsSession = new TtsSession({
-        voiceId: voiceId as any,
-        wasmPaths,
-        fallbackStrategy: "local",
-        logger: (msg) => logger.info(`[piper] ${msg}`),
-      });
-      await this.ttsSession.waitReady;
+      const openSession = async () => {
+        this.ttsSession = new TtsSession({
+          voiceId: voiceId as any,
+          wasmPaths,
+          fallbackStrategy: "local",
+          progress: stored
+            ? undefined
+            : (progress) => report(progress?.loaded ?? 0, progress?.total ?? 0),
+          logger: (msg) => logger.info(`[piper] ${msg}`),
+        });
+        await this.ttsSession.waitReady;
+      };
+      try {
+        await openSession();
+      } catch (error) {
+        if (!files || !stored || !looksLikeDamagedVoice(error)) throw error;
+        // The stored files passed the checks but the runtime could not read
+        // them. Fetch them again, once per page for a voice: the same error
+        // also comes from a runtime that does not match, and downloading the
+        // voice again on every attempt would not cure that.
+        if (redownloadedVoices.has(voiceId)) throw error;
+        redownloadedVoices.add(voiceId);
+        logger.warn("[TTS] The stored voice could not be loaded. Downloading it again:", error);
+        if (TtsSession._instance === this.ttsSession) TtsSession._instance = null;
+        this.ttsSession = null;
+        await removeStoredVoice(files);
+        await ensureVoiceStored(files, report);
+        await openSession();
+      }
 
       this.voiceLoaded = true;
 
