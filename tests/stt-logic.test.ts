@@ -393,3 +393,133 @@ describe("STTLogic errors", () => {
     expect(stt.getFullTranscript()).toBe("from the new one");
   });
 });
+
+describe("STTLogic stop that waits for the browser's last result", () => {
+  it("sends the transcript when the browser closes the session, with what it reported meanwhile", () => {
+    const { stt, finals, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "one two", final: false }]);
+
+    stt.stop({ lastResultWaitMs: 600 });
+    expect(finals).toEqual([]);
+    expect(stt.isListeningActive()).toBe(false);
+    expect(stt.isAwaitingLastResult()).toBe(true);
+    expect(recognition.stopCalls).toBe(1);
+
+    recognition.emitResults([{ text: "one two three", final: true }]);
+    expect(stt.getFullTranscript()).toBe("one two three");
+    recognition.emitEnd();
+
+    expect(finals).toEqual(["one two three"]);
+    expect(stt.isAwaitingLastResult()).toBe(false);
+    expect(recognition.open).toBe(false); // not restarted
+  });
+
+  it("sends it when the time is up, and drops what comes later", () => {
+    const { stt, finals, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "one two", final: false }]);
+    stt.stop({ lastResultWaitMs: 600 });
+    vi.advanceTimersByTime(600);
+    expect(finals).toEqual(["one two"]);
+
+    recognition.emitResults([{ text: "one two three", final: true }]);
+    recognition.emitEnd();
+    expect(finals).toEqual(["one two"]);
+    expect(stt.getFullTranscript()).toBe("one two");
+  });
+
+  it("sends it once only", () => {
+    const { stt, finals, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello", final: true }]);
+    stt.stop({ lastResultWaitMs: 600 });
+    recognition.emitEnd();
+    vi.advanceTimersByTime(5000);
+    stt.deliverPendingTranscript();
+    expect(finals).toEqual(["hello"]);
+  });
+
+  it("sends it at once when asked to", () => {
+    const { stt, finals, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello", final: false }]);
+    stt.stop({ lastResultWaitMs: 600 });
+    stt.deliverPendingTranscript();
+    expect(finals).toEqual(["hello"]);
+    vi.advanceTimersByTime(5000);
+    expect(finals).toEqual(["hello"]);
+  });
+
+  it("sends it before a new session starts, and keeps the two apart", () => {
+    const { stt, finals, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "first", final: false }]);
+    stt.stop({ lastResultWaitMs: 600 });
+
+    stt.start(); // the old session is still closing
+    expect(finals).toEqual(["first"]);
+    expect(stt.isListeningActive()).toBe(true);
+    recognition.emitResults([{ text: "first and more", final: true }]);
+    expect(stt.getFullTranscript()).toBe("");
+
+    recognition.emitEnd();
+    expect(recognition.open).toBe(true); // the new session, opened by the end handler
+    recognition.emitStart();
+    recognition.emitResults([{ text: "second", final: true }]);
+    stt.stop();
+    expect(finals).toEqual(["first", "second"]);
+  });
+
+  it("lets the receiver of the transcript start listening again", () => {
+    const finals: string[] = [];
+    const stt: STTLogic = new STTLogic(
+      () => {},
+      (transcript) => {
+        finals.push(transcript);
+        stt.start();
+      },
+      {},
+    );
+    const recognition = FakeSpeechRecognition.last;
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello", final: true }]);
+    stt.stop({ lastResultWaitMs: 600 });
+    recognition.emitEnd();
+
+    expect(finals).toEqual(["hello"]);
+    expect(stt.isListeningActive()).toBe(true);
+    expect(recognition.open).toBe(true);
+    expect(recognition.startCalls).toBe(2);
+    expect(stt.getFullTranscript()).toBe("");
+  });
+
+  it("does not wait when no session is open", () => {
+    const { stt, finals, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello", final: true }]);
+    recognition.emitError("no-speech");
+    // The browser has ended the session; a silent restart is under way.
+    recognition.emitEnd();
+    stt.stop({ lastResultWaitMs: 600 });
+    expect(finals).toEqual(["hello"]);
+  });
+
+  it("stops the wait when destroyed", () => {
+    const { stt, finals, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello", final: false }]);
+    stt.stop({ lastResultWaitMs: 600 });
+    stt.destroy();
+    vi.advanceTimersByTime(5000);
+    expect(finals).toEqual([]);
+  });
+});
