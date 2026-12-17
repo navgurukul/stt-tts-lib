@@ -26,6 +26,8 @@ export class FakeSpeechRecognition {
   maxAlternatives = 1;
 
   open = false;
+  /** `stop()` or `abort()` was called and the session has not ended yet. */
+  stopping = false;
   startCalls = 0;
   stopCalls = 0;
   abortCalls = 0;
@@ -55,10 +57,19 @@ export class FakeSpeechRecognition {
 
   stop(): void {
     this.stopCalls++;
+    if (this.open) this.stopping = true;
   }
 
   abort(): void {
     this.abortCalls++;
+    if (this.open) this.stopping = true;
+  }
+
+  /** The browser finishes closing every session it was asked to close. */
+  static settle(): void {
+    for (const instance of FakeSpeechRecognition.instances) {
+      if (instance.open && instance.stopping) instance.emitEnd();
+    }
   }
 
   private dispatch(type: string, props: Record<string, unknown> = {}): void {
@@ -90,6 +101,7 @@ export class FakeSpeechRecognition {
   /** The browser closed the session. */
   emitEnd(): void {
     this.open = false;
+    this.stopping = false;
     this.dispatch("end");
   }
 }

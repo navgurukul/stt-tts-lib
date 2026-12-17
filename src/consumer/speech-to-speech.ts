@@ -11,7 +11,7 @@ import {
 } from "../stt/vad-controller.js";
 import { internalSpeechState } from "../internal/speech-state.js";
 import { speechRuntime } from "./runtime.js";
-import { trackSynthesis } from "./synthesis-state.js";
+import { isSynthesizingActive, trackSynthesis } from "./synthesis-state.js";
 import { initializeSpeechToText } from "./speech-to-text.js";
 import {
   createTextToSpeechControls,
@@ -65,6 +65,133 @@ const INTERRUPT_WORDS = [
  * a word could neither interrupt the assistant nor start a turn.
  */
 const CONVERSATION_MIN_SPEECH_MS = 250;
+
+/**
+ * Listening ahead (`stt.listenAhead`, `vad` mode): the recogniser is open
+ * while the conversation waits for the user, so that it has already heard
+ * the first words when the VAD reports speech.
+ */
+/** How often to look again when the assistant has stopped but may go on. */
+const LISTEN_AHEAD_RECHECK_MS = 250;
+/** Open anyway once the assistant has been silent this long. */
+const LISTEN_AHEAD_MAX_WAIT_MS = 1500;
+/** Stop listening ahead after this long with no turn. */
+const LISTEN_AHEAD_IDLE_MS = 120_000;
+/** How long the text heard while waiting is remembered, to find a turn's start. */
+const LISTEN_AHEAD_HISTORY_MS = 3000;
+/**
+ * How far back a turn can reach for its first words. The VAD confirms
+ * speech only once enough of it has added up, which for short words with
+ * gaps between them ("one ... two ... three") can be a second or two
+ * after the first one. Not further: a sound that has gone on for longer
+ * with so little speech in it is not this speaker.
+ */
+const TURN_REACH_BACK_MS = 2500;
+/**
+ * Words reported before the VAD noticed a sound are taken into a turn only
+ * as a new utterance: the recogniser had added no word for this long
+ * before the first of them. Words that carry on from earlier ones are the
+ * end of somebody else's sentence.
+ */
+const EARLY_WORDS_QUIET_MS = 500;
+/** The VAD notices a sound about this long after it began. */
+const SOUND_NOTICE_MS = 100;
+/**
+ * The VAD's own default for the pause that ends a turn. A turn that the
+ * VAD has confirmed also takes the words the recogniser reported up to one
+ * such pause before the VAD noticed a sound: the VAD can miss a soft first
+ * word ("one" of "one two three"), and a gap shorter than the pause that
+ * ends a turn does not start a new one either. Only a new utterance: see
+ * `EARLY_WORDS_QUIET_MS`.
+ */
+const DEFAULT_TURN_PAUSE_MS = 1200;
+/**
+ * A sound the VAD called too short ("yes", "no", "five") is a turn after
+ * all if the recogniser has words for it by this long after the VAD gave
+ * up on it.
+ */
+const SHORT_TURN_WAIT_MS = 800;
+/**
+ * ...and no more words than fit in a sound that short. More words than
+ * that from a sound with almost no speech in it are a faint or far voice.
+ */
+const SHORT_TURN_MAX_WORDS = 3;
+/**
+ * A turn taken from such a sound ends when the recogniser has reported no
+ * new word for this long. The VAD did not hear this speech, so it cannot
+ * say when it is over; ending the turn at once would cut off a speaker who
+ * is still talking.
+ */
+const SHORT_TURN_QUIET_MS = 800;
+/**
+ * How long the end of a turn waits for the recogniser to hand over its
+ * last result. The browser reports the last word, or a correction, after
+ * it has been told to stop; it usually closes the session well within
+ * this time, and the log says how long it took.
+ */
+const LAST_RESULT_WAIT_MS = 600;
+/** A sound's beginning is forgotten if the VAD has not ruled on it by then. */
+const STALE_SOUND_MS = 15_000;
+/**
+ * Say at most this often that words arrived with no sound noticed, and
+ * only for words that arrive this long after the VAD last noticed or
+ * ruled on a sound: later than that they are not that sound's words.
+ */
+const UNNOTICED_WORDS_LOG_MS = 2000;
+const UNNOTICED_WORDS_AFTER_SOUND_MS = 1500;
+
+/** Phones: two users of one microphone is not established to work there. */
+function isPhoneBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const agent = navigator.userAgent ?? "";
+  if (/Android|iPhone|iPad|iPod/i.test(agent)) return true;
+  // An iPad says it is a Mac; a Mac has no touch screen.
+  return /Macintosh/i.test(agent) && (navigator.maxTouchPoints ?? 0) > 1;
+}
+
+/**
+ * `text` without the words of `before` at its start.
+ *
+ * The recogniser may have rewritten some of those words since ("to" has
+ * become "two"). As many words as still match are removed. If at least
+ * half match and then differ, the rest of `before` is taken to have been
+ * rewritten word for word and is removed by count. If `text` does not
+ * begin with `before` at all, it is returned whole.
+ */
+export function textAfter(text: string, before: string): string {
+  const skip = spokenWords(before);
+  const trimmed = text.trim();
+  if (skip.length === 0) return trimmed;
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const wordsOf = tokens.map((token) => spokenWords(token));
+  const words = wordsOf.flat();
+  let matched = 0;
+  while (
+    matched < skip.length &&
+    matched < words.length &&
+    words[matched] === skip[matched]
+  ) {
+    matched += 1;
+  }
+  let cut = matched;
+  if (
+    matched < skip.length &&
+    matched >= Math.ceil(skip.length / 2) &&
+    words.length > skip.length
+  ) {
+    cut = skip.length;
+  }
+  if (cut === 0) return trimmed;
+  // Whole tokens only: a token that the cut ends inside is kept. (Text
+  // written without spaces is one token of many words.)
+  let used = 0;
+  let index = 0;
+  while (index < tokens.length && used + wordsOf[index].length <= cut) {
+    used += wordsOf[index].length;
+    index += 1;
+  }
+  return tokens.slice(index).join(" ");
+}
 
 /** The app's VAD options, with the conversation default filled in. */
 export function conversationVadOptions(
@@ -206,6 +333,10 @@ export function createSpeechToSpeechControls(
   const manualMode = (stsConfig.stt.mode ?? "vad") === "manual";
   const bargeIn = stsConfig.bargeIn !== false;
   const smartBargeIn = bargeIn && stsConfig.smartBargeIn !== false;
+  const listenAhead =
+    !manualMode && (stsConfig.stt.listenAhead ?? !isPhoneBrowser());
+  const minSpeechMs = conversationVadOptions(stsConfig.stt.vad).minSpeechMs!;
+  const turnPauseMs = stsConfig.stt.vad?.minSilenceMs ?? DEFAULT_TURN_PAUSE_MS;
   const maxHistoryTurns =
     heuristics?.maxHistoryTurns ?? DEFAULT_MAX_HISTORY_TURNS;
 
@@ -246,6 +377,48 @@ export function createSpeechToSpeechControls(
   /** Consumer paused Web Speech; VAD stays open. */
   let micPaused = false;
   let resumeWebSpeech = false;
+  /** The VAD reported speech we accepted, and that speech has not ended. */
+  let turnOpen = false;
+  /** The recogniser failed while only waiting; it is tried again at the next speech. */
+  let recogniserDown = false;
+  /** That failure, kept back from the app unless the next turn shows it still matters. */
+  let heldBackError: Parameters<NonNullable<SpeechToSpeechHandlers["onError"]>>[0] | null =
+    null;
+  /** Listening ahead ran into its idle limit; it starts again with the next turn. */
+  let listenAheadIdle = false;
+  /** What the recogniser heard before the user's turn began: not part of the turn. */
+  let turnBaseline = "";
+  /** Text heard while waiting, with the time each version arrived. */
+  let waitingHeard: Array<{ at: number; text: string }> = [];
+  /**
+   * When the sound the VAD is looking at began: set by its first frame of
+   * speech, cleared when the VAD has ruled on it and the ruling is acted on.
+   */
+  let soundBeganAt: number | null = null;
+  /** That sound began while the assistant was audible: it may be its echo. */
+  let soundOverReply = false;
+  /** Waiting for the recogniser's words for a sound the VAD called too short. */
+  let shortTurnTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The open turn was taken from a sound the VAD called too short. The
+   * recogniser going quiet ends it, unless the VAD confirms speech first
+   * and takes it over. Means nothing once the turn is closed.
+   */
+  let shortTurnOpen = false;
+  let shortTurnEndTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The words of the latest text from the recogniser, and when they last changed. */
+  let lastWords = "";
+  let lastWordsAt = 0;
+  /**
+   * The turn's speech has ended and the recogniser has been told to stop;
+   * its last result, and with it the turn's final, is still to come. The
+   * turn stays open until then.
+   */
+  let finalPending = false;
+  let lastSoundAt = 0;
+  let unnoticedWordsLoggedAt = 0;
+  let reopenTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const sdkHistory: SpeechConversationTurn[] = [];
 
   let micVad: VADController | null = speechRuntime.vad;
@@ -292,16 +465,213 @@ export function createSpeechToSpeechControls(
     return full;
   };
 
-  const deliverFinalTranscript = (transcript: string) => {
-    const trimmed = transcript.trim();
-    holdPlaybackUntilFinal = false;
+  const clearListenAheadTimers = () => {
+    if (reopenTimer) clearTimeout(reopenTimer);
+    if (idleTimer) clearTimeout(idleTimer);
+    if (shortTurnTimer) clearTimeout(shortTurnTimer);
+    if (shortTurnEndTimer) clearTimeout(shortTurnEndTimer);
+    reopenTimer = null;
+    idleTimer = null;
+    shortTurnTimer = null;
+    shortTurnEndTimer = null;
+  };
 
+  /** A final that is still waited for goes out now, with what has been reported. */
+  const settlePendingFinal = () => {
+    if (finalPending) stt.deliverPendingTranscript();
+  };
+
+  /** Close the recogniser and forget what it heard. Nothing is delivered. */
+  const discardRecogniserSession = () => {
+    suppressFinalTranscript = true;
+    if (stt.isListeningActive()) stt.stop();
+    suppressFinalTranscript = false;
+    stt.clearTranscript();
+    waitingHeard = [];
+    lastWords = "";
+    turnBaseline = "";
+    soundBeganAt = null;
+  };
+
+  /**
+   * Open the recogniser if the conversation is waiting for the user. The
+   * one place that opens it ahead of speech; safe to call at any time.
+   */
+  const listenAheadIfWaiting = (keepText = false) => {
+    if (!listenAhead || !conversationActive || !vadListeningActive) return;
+    if (micPaused || turnOpen || bargeHold) return;
+    if (recogniserDown || listenAheadIdle) return;
+    if (player.isPlaying() || stt.isListeningActive()) return;
+    waitingHeard = [];
+    lastWords = "";
+    turnBaseline = "";
+    stt.start({ fillers: false, preserveTranscript: keepText ? undefined : false });
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (turnOpen || bargeHold || !stt.isListeningActive()) return;
+      listenAheadIdle = true;
+      discardRecogniserSession();
+      log(
+        "[Listen-ahead] No turn for two minutes — the recogniser opens with the next speech",
+        "info",
+      );
+    }, LISTEN_AHEAD_IDLE_MS);
+  };
+
+  /** The assistant speaks, or the microphone is paused: stop listening ahead. */
+  const stopListeningAhead = () => {
+    clearListenAheadTimers();
+    if (!listenAhead || turnOpen || bargeHold) return;
+    if (stt.isListeningActive()) discardRecogniserSession();
+  };
+
+  /** The assistant went quiet: listen ahead once its reply is over. */
+  const listenAheadAfterPlayback = () => {
+    if (!listenAhead) return;
+    if (reopenTimer) clearTimeout(reopenTimer);
+    reopenTimer = null;
+    listenAheadIdle = false;
+    const quietSince = Date.now();
+    const look = () => {
+      reopenTimer = null;
+      if (player.isPlaying()) return;
+      const replyOver = player.getQueueSize() === 0 && !isSynthesizingActive();
+      if (replyOver || Date.now() - quietSince >= LISTEN_AHEAD_MAX_WAIT_MS) {
+        listenAheadIfWaiting();
+        return;
+      }
+      reopenTimer = setTimeout(look, LISTEN_AHEAD_RECHECK_MS);
+    };
+    look();
+  };
+
+  /** Text arrived while waiting: remember when, to tell a turn's words from earlier ones. */
+  const noteHeardWhileWaiting = (text: string) => {
+    const now = Date.now();
+    waitingHeard.push({ at: now, text });
+    // Keep the newest version older than the window too: it is the answer
+    // to "what had been heard by then" for every later moment.
+    // And everything since a sound the VAD is still looking at began.
+    const cutoff = Math.min(
+      now - LISTEN_AHEAD_HISTORY_MS,
+      Math.max(soundBeganAt ?? now, now - STALE_SOUND_MS),
+    );
+    while (waitingHeard.length > 1 && waitingHeard[1].at <= cutoff) {
+      waitingHeard.shift();
+    }
+    if (shortTurnTimer) {
+      // These may be the words for the short sound that is being waited
+      // on. Looked at after the recogniser has finished handing them over:
+      // taking the turn closes the recogniser.
+      if (wordsForSound() > 0) awaitShortTurn(0);
+      return;
+    }
+    if (
+      soundBeganAt === null &&
+      now - lastSoundAt > UNNOTICED_WORDS_AFTER_SOUND_MS &&
+      now - unnoticedWordsLoggedAt > UNNOTICED_WORDS_LOG_MS &&
+      spokenWords(text).length > 0
+    ) {
+      unnoticedWordsLoggedAt = now;
+      log(
+        "[Listen-ahead] The recogniser reports words, but the voice detector has noticed no speech — not taken as a turn",
+        "info",
+      );
+    }
+  };
+
+  /** The text the recogniser had reported by a moment in the wait. */
+  const heardBy = (moment: number): string => {
+    let text = "";
+    for (const entry of waitingHeard) {
+      if (entry.at <= moment) text = entry.text;
+    }
+    return text;
+  };
+
+  /**
+   * A turn begins. Words the recogniser had reported before the user began
+   * to speak are someone else's: results never arrive before the speech
+   * they are for. `beganAgoMs` is how long ago the turn is taken to have
+   * begun: see {@link turnBeganAgo}.
+   */
+  const markTurnStart = (beganAgoMs = minSpeechMs) => {
+    turnOpen = true;
+    shortTurnOpen = false;
+    listenAheadIdle = false;
+    clearListenAheadTimers();
+    turnBaseline = "";
+    if (!listenAhead) return;
+    // Text heard by a session that is no longer open is not in the
+    // transcript any more.
+    if (!stt.isListeningActive()) waitingHeard = [];
+    const now = Date.now();
+    const from = now - beganAgoMs;
+    turnBaseline = heardBy(from);
+    // When the VAD noticed the sound, or at the latest could have.
+    const soundAt = soundBeganAt ?? now - minSpeechMs;
+    if (from < soundAt) {
+      // The turn reaches back before the sound, for a first word the VAD
+      // missed. Only for a new utterance: words that follow earlier ones
+      // without a quiet moment carry on a sentence that began before this
+      // turn could have, somebody else's.
+      let lastWordAt = -Infinity;
+      let seen = "";
+      let reachTo = from;
+      for (const entry of waitingHeard) {
+        if (entry.at > soundAt) break;
+        const words = spokenWords(entry.text).join(" ");
+        if (words === seen) continue;
+        seen = words;
+        // Text that went away (a new recogniser session) is not a word.
+        if (!words) continue;
+        if (entry.at > from) {
+          if (entry.at - lastWordAt >= EARLY_WORDS_QUIET_MS) break;
+          reachTo = entry.at;
+        }
+        lastWordAt = entry.at;
+      }
+      turnBaseline = heardBy(reachTo);
+      // Whether the recogniser has settled the words says nothing here:
+      // Chrome settles single words in the middle of a sentence.
+      // Say when early words are taken, with the time, so that a log
+      // shows how often and how early this happens.
+      const early = waitingHeard.find(
+        (entry) =>
+          entry.at > reachTo &&
+          entry.at <= soundAt &&
+          spokenWords(textAfter(entry.text, turnBaseline)).length > 0,
+      );
+      if (early) {
+        log(
+          `[Listen-ahead] The turn begins with words the recogniser reported ${Math.round(soundAt - early.at)} ms before the voice detector noticed a sound`,
+          "info",
+        );
+      }
+    }
+    waitingHeard = [];
+    const soFar = textAfter(stt.getFullTranscript(), turnBaseline);
+    if (soFar) handlers.onInterimTranscript?.(soFar);
+  };
+
+  const deliverFinalTranscript = (transcript: string) => {
+    const trimmed = textAfter(transcript, turnBaseline);
+    turnBaseline = "";
+    holdPlaybackUntilFinal = false;
+    stt.cancelPendingFillers();
+
+    const unreported = heldBackError;
+    heldBackError = null;
     if (!trimmed) {
+      stt.clearTranscript();
       internalSpeechState.setSpeaking(false);
+      // The recogniser failed while waiting, and now a turn has produced
+      // nothing: the app needs to know after all.
+      if (unreported) handlers.onError?.(unreported);
       return;
     }
 
-    stt.cancelPendingFillers();
     handlers.onFinalTranscript?.(trimmed);
     appendSdkTurn({ role: "user", content: trimmed });
     stt.clearTranscript();
@@ -335,18 +705,40 @@ export function createSpeechToSpeechControls(
         beginBargeDuringPlayback();
       }
     }
-    handlers.onInterimTranscript?.(text);
+    if (listenAhead) {
+      const words = spokenWords(text).join(" ");
+      if (words !== lastWords) {
+        lastWords = words;
+        lastWordsAt = Date.now();
+        // New words in a turn that only the recogniser can end.
+        if (shortTurnOpen && turnOpen) holdShortTurn();
+      }
+    }
+    if (listenAhead && !turnOpen && !bargeHold) {
+      // Nobody is speaking yet as far as the VAD can tell. The app sees
+      // text only once a turn has begun.
+      noteHeardWhileWaiting(text);
+      return;
+    }
+    handlers.onInterimTranscript?.(
+      listenAhead ? textAfter(text, turnBaseline) : text,
+    );
   };
 
   const sttInstance = new STTLogic(
     (message, level) => log(message, level),
     (transcript) => {
-      if (suppressFinalTranscript) return;
-      if (manualMode && !pendingManualFinal && !bargeHold) {
-        return;
+      const awaited = finalPending;
+      finalPending = false;
+      if (!suppressFinalTranscript && (!manualMode || pendingManualFinal || bargeHold)) {
+        pendingManualFinal = false;
+        deliverFinalTranscript(transcript);
       }
-      pendingManualFinal = false;
-      deliverFinalTranscript(transcript);
+      if (awaited) {
+        // The turn that was kept open for this final is over now.
+        turnOpen = false;
+        listenAheadIfWaiting();
+      }
     },
     {
       continueOnSilence: true,
@@ -354,7 +746,24 @@ export function createSpeechToSpeechControls(
       preserveTranscriptOnStart: stsConfig.stt.preserveTranscriptOnStart,
       transcriptDedupe: stsConfig.stt.transcriptDedupe,
       cumulativeFinals: stsConfig.stt.cumulativeFinals,
-      onError: (error) => handlers.onError?.(error),
+      onError: (error) => {
+        if (listenAhead && !turnOpen && !bargeHold) {
+          // The recogniser failed while only waiting. The user did nothing
+          // to cause it: fall back to opening it when they speak, where a
+          // failure is reported as before.
+          recogniserDown = true;
+          heldBackError = error;
+          waitingHeard = [];
+          turnBaseline = "";
+          clearListenAheadTimers();
+          log(
+            `[Listen-ahead] ${error.message} The recogniser will be tried again at the next speech.`,
+            "warning",
+          );
+          return;
+        }
+        handlers.onError?.(error);
+      },
       onInterimTranscript: handleInterimTranscript,
       enableShortFiller: heuristics?.shortFillerWords ?? false,
       enableLongFiller: heuristics?.longFillerWords ?? false,
@@ -430,7 +839,20 @@ export function createSpeechToSpeechControls(
         setAgentState(manualTranscriptionOpen ? "listening" : "idle");
       }
     }
+    if (!ownPlayingListener) onPlayingForListenAhead(playing);
   });
+
+  const onPlayingForListenAhead = (playing: boolean) => {
+    if (!listenAhead || !conversationActive) return;
+    if (playing) stopListeningAhead();
+    else listenAheadAfterPlayback();
+  };
+  // A listener of our own where the player has them: the callback above is
+  // a single slot that an app may replace.
+  const ownPlayingListener =
+    listenAhead && typeof player.addPlayingChangeListener === "function"
+      ? player.addPlayingChangeListener(onPlayingForListenAhead)
+      : null;
 
   const shouldAcceptVadSpeechStart = (): boolean => {
     if (!conversationActive || !vadListeningActive) return false;
@@ -631,7 +1053,145 @@ export function createSpeechToSpeechControls(
     return beginManualTranscription();
   };
 
-  const onMicVadVoiceStart = () => {
+  /** The VAD's first frame of speech: a sound has begun, of whatever kind. */
+  const onMicVadSoundStart = () => {
+    const now = Date.now();
+    lastSoundAt = now;
+    // More sound while the words for a short one were awaited: the VAD
+    // rules again when this one ends, on both together.
+    if (shortTurnTimer) clearTimeout(shortTurnTimer);
+    shortTurnTimer = null;
+    // A beginning with no ruling after it (the VAD was stopped in the
+    // middle of a sound) is not kept for the next sound.
+    if (soundBeganAt === null || now - soundBeganAt > STALE_SOUND_MS) {
+      soundBeganAt = now - SOUND_NOTICE_MS;
+      soundOverReply = player.isPlaying();
+    }
+  };
+
+  /**
+   * How far back the turn that the VAD has just confirmed reaches for its
+   * words. To the first sound the VAD noticed: it reports speech at the
+   * earliest `minSpeechMs` after it began, and later when the first words
+   * were short. And one pause further: the VAD may not have noticed the
+   * first word at all, while the recogniser did.
+   */
+  const turnBeganAgo = (): number => {
+    const sinceSound =
+      soundBeganAt === null
+        ? minSpeechMs
+        : Math.max(minSpeechMs, Date.now() - soundBeganAt);
+    return Math.min(sinceSound + turnPauseMs, TURN_REACH_BACK_MS);
+  };
+
+  /** How many words the recogniser has for the sound the VAD is looking at. */
+  const wordsForSound = (): number => {
+    if (soundBeganAt === null) return 0;
+    const heard = textAfter(stt.getFullTranscript(), heardBy(soundBeganAt));
+    return spokenWords(heard).length;
+  };
+
+  const shortTurnPossible = (): boolean =>
+    listenAhead &&
+    conversationActive &&
+    vadListeningActive &&
+    !micPaused &&
+    !turnOpen &&
+    !bargeHold &&
+    soundBeganAt !== null &&
+    // A short sound over the assistant's voice is as likely its echo, and
+    // the words the recogniser has for it are then the assistant's own.
+    !soundOverReply &&
+    stt.isListeningActive() &&
+    !player.isPlaying();
+
+  /**
+   * The VAD called a sound too short to be speech. If the recogniser has
+   * a word or two for it, it was: a quick "yes" or "no" is shorter than
+   * the VAD's minimum. Returns true once the sound is dealt with.
+   */
+  const tryShortTurn = (): boolean => {
+    if (!shortTurnPossible()) return false;
+    const began = soundBeganAt!;
+    const words = wordsForSound();
+    if (words === 0) return false;
+    if (shortTurnTimer) clearTimeout(shortTurnTimer);
+    shortTurnTimer = null;
+    if (words > SHORT_TURN_MAX_WORDS) {
+      soundBeganAt = null;
+      log(
+        `[Listen-ahead] ${words} words for a sound the voice detector called too short — a faint or far voice, not taken as a turn`,
+        "info",
+      );
+      return true;
+    }
+    log(
+      "[Listen-ahead] Too short for the voice detector, but the recogniser heard words — taking it as a turn",
+      "info",
+    );
+    // Only the words for the sound itself: here the VAD has not said that
+    // anyone is speaking, so nothing from before the sound is taken.
+    onMicVadVoiceStart(Date.now() - began);
+    soundBeganAt = null;
+    if (turnOpen) {
+      shortTurnOpen = true;
+      holdShortTurn();
+    }
+    return true;
+  };
+
+  /**
+   * A turn taken from a short sound ends once the recogniser has reported
+   * no new word for a while. Until then the speaker may still be talking:
+   * the VAD, which did not hear this speech, cannot say.
+   */
+  const holdShortTurn = () => {
+    if (shortTurnEndTimer) clearTimeout(shortTurnEndTimer);
+    shortTurnEndTimer = null;
+    if (!shortTurnOpen || !turnOpen) return;
+    const quietFor = Date.now() - lastWordsAt;
+    if (quietFor < SHORT_TURN_QUIET_MS && stt.isListeningActive()) {
+      shortTurnEndTimer = setTimeout(holdShortTurn, SHORT_TURN_QUIET_MS - quietFor);
+      return;
+    }
+    shortTurnOpen = false;
+    onMicVadVoiceStop();
+  };
+
+  /**
+   * Give the recogniser a moment to report the words for a short sound.
+   * With `waitMs` 0 the words are there, and are taken on the next tick.
+   */
+  const awaitShortTurn = (waitMs = SHORT_TURN_WAIT_MS) => {
+    if (shortTurnTimer) clearTimeout(shortTurnTimer);
+    shortTurnTimer = null;
+    if (!shortTurnPossible()) {
+      soundBeganAt = null;
+      return;
+    }
+    if (waitMs > 0 && tryShortTurn()) return;
+    shortTurnTimer = setTimeout(() => {
+      shortTurnTimer = null;
+      if (tryShortTurn()) return;
+      soundBeganAt = null;
+      log("[VAD] A short sound, and the recogniser heard no words in it — ignored", "info");
+    }, waitMs);
+  };
+
+  const onMicVadVoiceStart = (beganAgoMs?: number) => {
+    if (shortTurnOpen && turnOpen && !micPaused) {
+      // The VAD now hears the speaker whose turn began with a short sound.
+      // It is the same turn, and from here the VAD says when it ends.
+      shortTurnOpen = false;
+      if (shortTurnEndTimer) clearTimeout(shortTurnEndTimer);
+      shortTurnEndTimer = null;
+      log("[VAD] Valid speech — the turn that began with a short sound goes on", "info");
+      return;
+    }
+    // Speech again while the last turn's final is still awaited: that
+    // final goes out first, with what the recogniser had reported.
+    settlePendingFinal();
+    beganAgoMs ??= turnBeganAgo();
     const playbackActive = player.isPlaying() || player.getQueueSize() > 0;
     if (micPaused && !playbackActive) return;
     if (!shouldAcceptVadSpeechStart()) return;
@@ -647,6 +1207,9 @@ export function createSpeechToSpeechControls(
 
     bargeInAnnounced = false;
     agentQueueAtVoiceStart = agentQueueSize();
+    recogniserDown = false;
+    const alreadyListening = stt.isListeningActive();
+    markTurnStart(beganAgoMs);
 
     if (
       bargeIn &&
@@ -667,18 +1230,33 @@ export function createSpeechToSpeechControls(
     setAgentState("listening");
     holdPlaybackUntilFinal = false;
 
-    if (!stt.isListeningActive()) {
-      log("[VAD] Valid speech — starting Web Speech", "info");
-    }
+    log(
+      alreadyListening
+        ? "[VAD] Valid speech — the recogniser was already listening"
+        : "[VAD] Valid speech — starting Web Speech",
+      "info",
+    );
     beginUserUtterance();
   };
 
   const onMicVadVoiceStop = () => {
+    // The VAD has ruled on the sound: whatever comes next is a new one.
+    soundBeganAt = null;
+    lastSoundAt = Date.now();
     if (micPaused) return;
+    // The end of speech whose start was not accepted (it began while the
+    // microphone was paused, or over a reply with interruptions off) ends
+    // nothing.
+    if (!turnOpen) return;
+    // The turn stays open until its final is out: releasing the speaking
+    // state can start a queued filler at once, and the recogniser must
+    // not be taken for one that is only listening ahead and closed.
     if (bargeHold) {
       const heard = transcriptSinceBarge();
       if (isRealInterrupt(heard)) confirmBarge();
       else resumeAfterFalseBarge();
+      turnOpen = false;
+      listenAheadIfWaiting();
       return;
     }
 
@@ -691,7 +1269,7 @@ export function createSpeechToSpeechControls(
       // More of the assistant's reply arrived while the user was speaking:
       // the assistant was between two sentences when they began, so
       // nothing was sounding and no interrupt was started.
-      const heard = stt.getFullTranscript();
+      const heard = textAfter(stt.getFullTranscript(), turnBaseline);
       const interrupts = smartBargeIn
         ? isRealInterrupt(heard)
         : spokenWords(heard).length > 0;
@@ -708,13 +1286,30 @@ export function createSpeechToSpeechControls(
       // reply is left alone, as before.
     }
 
-    holdPlaybackUntilFinal = true;
     handlers.onSpeakingChange?.(false);
-    if (!conversationActive || !stt.isListeningActive()) return;
+    if (!conversationActive || !stt.isListeningActive()) {
+      // The recogniser is not listening (it failed during the turn), so no
+      // final will come. Do not wait for one.
+      holdPlaybackUntilFinal = false;
+      turnOpen = false;
+      internalSpeechState.setSpeaking(false);
+      listenAheadIfWaiting();
+      return;
+    }
 
+    holdPlaybackUntilFinal = true;
     log("[VAD] Speech ended — stopping Web Speech", "info");
     suppressFinalTranscript = false;
-    stt.stop();
+    // Listening ahead, the final waits a moment for the recogniser's last
+    // result: the speaker's last word is often reported only after the stop.
+    stt.stop({ lastResultWaitMs: listenAhead ? LAST_RESULT_WAIT_MS : 0 });
+    if (stt.isAwaitingLastResult()) {
+      // The turn stays open until its final is out.
+      finalPending = true;
+      return;
+    }
+    turnOpen = false;
+    listenAheadIfWaiting();
   };
 
   if (!manualMode) {
@@ -724,15 +1319,42 @@ export function createSpeechToSpeechControls(
         speechRuntime.vad = micVad;
       }
       vadUnsubs.push(
-        micVad.onVoiceStart(onMicVadVoiceStart),
+        micVad.onVoiceStart(() => onMicVadVoiceStart()),
         micVad.onVoiceStop(onMicVadVoiceStop),
+        // Optional: a stand-in VAD in a test or an app need not have it.
+        micVad.onSoundStart?.(onMicVadSoundStart) ?? (() => {}),
         micVad.onVoiceMisfire(() => {
-          if (micPaused) return;
-          if (bargeHold) {
-            log("[Barge-in] Misfire — resuming audio", "info");
-            resumeAfterFalseBarge();
+          lastSoundAt = Date.now();
+          if (micPaused) {
+            soundBeganAt = null;
             return;
           }
+          if (finalPending || (shortTurnOpen && turnOpen)) {
+            // A short sound after the end of a turn whose final is still
+            // awaited, or during a turn that the recogniser will end: it
+            // changes nothing.
+            soundBeganAt = null;
+            return;
+          }
+          const wasTurn = turnOpen;
+          turnOpen = false;
+          if (bargeHold) {
+            soundBeganAt = null;
+            log("[Barge-in] Misfire — resuming audio", "info");
+            resumeAfterFalseBarge();
+            listenAheadIfWaiting();
+            return;
+          }
+          if (listenAhead && !wasTurn) {
+            // Too short for the VAD, and no turn was opened. The recogniser
+            // stays as it is. If it has words for the sound, that was a
+            // short answer; if not, what it made of the sound is cut off
+            // when the next turn begins.
+            stt.cancelPendingFillers();
+            awaitShortTurn();
+            return;
+          }
+          soundBeganAt = null;
           log("[VAD] Misfire (utterance too short) — resetting STT", "warning");
           holdPlaybackUntilFinal = false;
           internalSpeechState.setSpeaking(false);
@@ -753,6 +1375,8 @@ export function createSpeechToSpeechControls(
           vadListeningActive = false;
           bargeHold = false;
           holdPlaybackUntilFinal = false;
+          turnOpen = false;
+          clearListenAheadTimers();
           stt.cancelPendingFillers();
           if (stt.isListeningActive()) {
             suppressFinalTranscript = true;
@@ -794,13 +1418,32 @@ export function createSpeechToSpeechControls(
     manualUtteranceFinalized = false;
     manualTranscriptionArmed = false;
     vadListeningActive = false;
+    turnOpen = false;
+    shortTurnOpen = false;
+    finalPending = false;
+    recogniserDown = false;
+    heldBackError = null;
+    listenAheadIdle = false;
+    turnBaseline = "";
+    waitingHeard = [];
+    clearListenAheadTimers();
   };
 
   return {
     startConversation: async () => {
+      settlePendingFinal();
       conversationActive = true;
       manualTranscriptionArmed = false;
       manualBargeListen = false;
+      turnOpen = false;
+      bargeHold = false;
+      bargeQueuedBefore = 0;
+      bargeTranscriptBaseline = "";
+      holdPlaybackUntilFinal = false;
+      recogniserDown = false;
+      heldBackError = null;
+      listenAheadIdle = false;
+      clearListenAheadTimers();
       stt.cancelPendingFillers();
       if (stt.isListeningActive()) {
         suppressFinalTranscript = true;
@@ -811,6 +1454,8 @@ export function createSpeechToSpeechControls(
       }
       setAgentState("idle");
       internalSpeechState.setSpeaking(false);
+      // Called again on a conversation that is already listening.
+      listenAheadIfWaiting();
       log(
         manualMode
           ? "[Manual] Conversation session open — no mic until startTranscription()"
@@ -855,9 +1500,14 @@ export function createSpeechToSpeechControls(
         vadListeningActive = true;
         setAgentState("listening");
         log(
-          "[VAD] Mic active — speak clearly; Web Speech opens after validated speech",
+          listenAhead
+            ? "[VAD] Mic active — Web Speech listens ahead while waiting for speech"
+            : "[VAD] Mic active — speak clearly; Web Speech opens after validated speech",
           "info",
         );
+        recogniserDown = false;
+        listenAheadIdle = false;
+        listenAheadIfWaiting();
         return true;
       } catch (error) {
         const failure = describeVadFailure(error);
@@ -874,6 +1524,10 @@ export function createSpeechToSpeechControls(
       manualMode ? pauseManualTranscription() : false,
     pauseMicrophone: () => {
       if (!conversationActive || micPaused) return false;
+      settlePendingFinal();
+      // A turn in progress keeps its words, as before. A recogniser that
+      // was only listening ahead is closed and its text forgotten.
+      const onlyWaiting = listenAhead && !turnOpen && !bargeHold;
       micPaused = true;
       resumeWebSpeech =
         manualTranscriptionOpen && stt.isListeningActive();
@@ -881,7 +1535,10 @@ export function createSpeechToSpeechControls(
       bargeHold = false;
       bargeQueuedBefore = 0;
       manualBargeListen = false;
-      if (stt.isListeningActive()) {
+      if (onlyWaiting) {
+        stopListeningAhead();
+      } else if (stt.isListeningActive()) {
+        clearListenAheadTimers();
         stt.pauseMicrophone();
       }
       handlers.onMicrophonePauseChange?.(true);
@@ -909,6 +1566,15 @@ export function createSpeechToSpeechControls(
         }
       }
       resumeWebSpeech = false;
+      if (listenAhead) {
+        // The end of a turn that was paused half-way was not seen, so
+        // there is no turn now. Its words stay in the transcript.
+        turnOpen = false;
+        stt.cancelPendingFillers();
+        internalSpeechState.setSpeaking(false);
+        listenAheadIdle = false;
+        listenAheadIfWaiting(true);
+      }
       handlers.onMicrophonePauseChange?.(false);
       log(
         manualMode
@@ -920,6 +1586,8 @@ export function createSpeechToSpeechControls(
     },
     stopConversation: () => {
       conversationActive = false;
+      // A turn that had just ended still gets its final, as it always did.
+      settlePendingFinal();
       resetSessionFlags();
       stt.cancelPendingFillers();
       suppressFinalTranscript = true;
@@ -933,7 +1601,17 @@ export function createSpeechToSpeechControls(
       internalSpeechState.setSpeaking(false);
       setAgentState("idle");
     },
-    clearTranscription: () => stt.clearTranscript(),
+    clearTranscription: () => {
+      settlePendingFinal();
+      if (listenAhead && !turnOpen && !bargeHold && stt.isListeningActive()) {
+        // Clearing a recogniser session that is still open brings its
+        // results back with the next one. Start a new session instead.
+        discardRecogniserSession();
+        listenAheadIfWaiting();
+        return;
+      }
+      stt.clearTranscript();
+    },
     setConversationHistory: (turns) => {
       if (handlers.getConversationHistory) return;
       sdkHistory.length = 0;
@@ -953,6 +1631,7 @@ export function createSpeechToSpeechControls(
         stt.stop();
       }
       suppressFinalTranscript = false;
+      ownPlayingListener?.();
       teardownVad();
       stt.destroy();
       speechRuntime.stt = null;

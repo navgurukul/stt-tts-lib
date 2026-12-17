@@ -81,6 +81,9 @@ function fakePlayer() {
     play: () => {
       player.current = player.queue.shift() ?? null;
       onPlaying?.(player.current !== null);
+      // A recogniser that was listening ahead is closed when the assistant
+      // starts. Let the browser finish closing it.
+      FakeSpeechRecognition.settle();
     },
     /** A filler arrives from the filler manager. */
     filler: (id: string) => player.queue.push({ id, kind: "filler" }),
@@ -108,7 +111,11 @@ function fakeVad() {
   return {
     vad: vad as unknown as VADController,
     voiceStart: () => listeners.start.forEach((fn) => fn()),
-    voiceStop: () => listeners.stop.forEach((fn) => fn()),
+    /** The VAD reports the end of speech, and the browser closes the stopped session. */
+    voiceStop: () => {
+      listeners.stop.forEach((fn) => fn());
+      FakeSpeechRecognition.settle();
+    },
   };
 }
 
@@ -116,9 +123,9 @@ async function setup(config: Partial<SpeechToSpeechInitConfig> = {}) {
   const player = fakePlayer();
   const mic = fakeVad();
   speechRuntime.stsInit = {
-    stt: { mode: "vad" },
     tts: {},
     ...config,
+    stt: { mode: "vad", listenAhead, ...config.stt },
   } as SpeechToSpeechInitConfig;
   speechRuntime.stt = null;
   speechRuntime.vad = mic.vad;
@@ -176,6 +183,17 @@ afterEach(() => {
   speechRuntime.vad = null;
   speechRuntime.stt = null;
   internalSpeechState.setSpeaking(false);
+});
+
+/** Every conversation test runs twice: recogniser opened on speech, and listening ahead. */
+let listenAhead = false;
+
+describe.each([
+  ["opened on speech", false],
+  ["listening ahead", true],
+])("recogniser %s", (_name, ahead) => {
+beforeEach(() => {
+  listenAhead = ahead;
 });
 
 describe("interrupting the assistant", () => {
@@ -588,4 +606,5 @@ describe("speaking while the assistant is between two sentences", () => {
     expect(t.events).toEqual(["final:tell me more about that"]);
     expect(t.player.ids()).toEqual(["a1"]);
   });
+});
 });

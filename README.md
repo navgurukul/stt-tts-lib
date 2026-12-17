@@ -452,7 +452,26 @@ See [Quick Start](#quick-start) for config fields, handlers, and examples.
 | `heuristics` | Filler LLM: **`apiEndpoint`**, **`apiKey`**, **`model`**, `shortFillerWords`, `longFillerWords`, delays, `fillerRequestTimeoutMs`, prompts, `maxHistoryTurns`. Optional `completeFiller`. Alias: `llmEndpoint` → `apiEndpoint`. |
 | `language`   | Web Speech BCP-47 tag (default `en-US`).                                                                                                                                                                                        |
 
+| `listenAhead` | `vad` mode. Keep Web Speech open while the conversation waits for the user, so the first words of a turn are heard. Default **`true`** on desktop, `false` on Android and iOS. See below. |
+
 `continueOnSilence` / `silenceThresholdMs` apply to **`useSpeechToText` only**, not STS (VAD defines utterance ends).
+
+#### `listenAhead`: hearing the first words
+
+In `vad` mode the VAD reports speech only after it has heard `minSpeechMs` of it (250 ms), and the browser then needs a few hundred milliseconds more before Web Speech captures audio. If Web Speech is opened only then, it never hears the start of the turn: "My name is Ravi" arrives as "Ravi", and a lone "yes" may not arrive at all.
+
+With `listenAhead` Web Speech is already open while the conversation waits for the user. The VAD still decides when a turn starts and ends, and nothing else about turns changes:
+
+- Text is shown to the app (`onInterimTranscript`) only once the VAD has reported speech.
+- Words that Web Speech reported before the user began to speak (someone else in the room) are left out of the turn. If Web Speech has rewritten those words in the meantime, some of them can remain. "Began to speak" is the first sound the VAD noticed: short words with gaps between them ("one ... two ... three") are confirmed only by the second or third word, and the first ones still belong to the turn.
+- The VAD can miss a soft first word altogether. So a turn the VAD has confirmed also takes the words Web Speech reported up to one pause (`vad.minSilenceMs`, 1.2 seconds by default) before the VAD noticed a sound. Only a new utterance counts: words that follow earlier ones with less than half a second between them carry on somebody else's sentence, and are left out. The cost: a short remark by someone else that begins and ends in that last moment before the user speaks is taken as the start of the turn. In all, a turn reaches back at most 2.5 seconds from the moment the VAD confirmed speech. The log says when early words were taken, and how early they were.
+- A sound the VAD calls too short to be speech (a quick "yes", "no", "five") is still delivered as a turn when Web Speech has one to three words for it, at the latest 0.8 seconds after the VAD gave up on it. With no words, or more than three, it is ignored as before. Only the words for that sound are taken, none from before it. Such a turn ends when Web Speech has reported no new word for 0.8 seconds, so a speaker who is still talking is not cut off; if the VAD confirms speech meanwhile, it is one turn and the VAD ends it as usual. It is not done for a sound that began while the assistant was audible. With `listenAhead: false` such a word is lost, as it always was.
+- At the end of a turn `onFinalTranscript` waits for the browser to close the Web Speech session, at most 0.6 seconds. The browser reports the last word, or a correction, after it has been told to stop; without the wait that word was dropped. The log says how long the browser took each time (`The recogniser closed … ms after the stop`). With `listenAhead: false` the final is sent at once, as before.
+- Web Speech is closed while the assistant speaks, and opens again when its reply is over. An answer that starts within about a second of the assistant's last sound can still lose its first word (in the simulated bench: every time at 0.3 s, 5 of 14 at 0.9 s, none at 1.0 s).
+- After two minutes with no turn Web Speech is closed until the user next speaks.
+- If Web Speech fails while only waiting, nothing is reported at that moment: it is tried again when the user speaks. `onError` is called if it fails again then, or if that turn comes out empty.
+
+**Privacy and cost.** With the browser's online recogniser, microphone audio now goes to its speech service whenever the conversation is waiting for the user, not only once speech has been detected. `manual` mode and `useSpeechToText` already work that way. Set `listenAhead: false` to open Web Speech only on detected speech, as before.
 
 ### Deprecated
 
@@ -1116,6 +1135,7 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 | Repeated words are kept ("no no no" stays "no no no"). | Nothing, unless you relied on the old collapsing: `transcriptDedupe: "aggressive"`. |
 | A denied or missing microphone, an unsupported language, or repeated browser failures stop listening and call `onError`. Before, the library restarted silently for ever. | Handle `onError` and show the user why listening stopped. |
 | The console shows only warnings and errors. | `setSpeechLogLevel("debug")` for the old output. |
+| Speech-to-speech in `vad` mode on desktop keeps Web Speech open while waiting for the user (`listenAhead`), so the first words of a turn are heard. Microphone audio therefore reaches the browser's speech service while waiting, not only after speech is detected. `onFinalTranscript` then waits for the browser's last result, at most 0.6 seconds, so that the last word of a turn is not dropped. | Nothing, or `stt: { listenAhead: false }` for the old behaviour. |
 | `wasmPaths.onnxWasm` is used when you pass it (it was ignored before). | Check that the URL serves the WASM files of the `onnxruntime-web` version you have installed. |
 
 - **Transcripts keep repeated words.** "no no no" is no longer turned into "no". Only text repeated across a browser recognition restart is removed. New option **`transcriptDedupe`** (`"boundary"` default, `"aggressive"` for the old behaviour, `"off"`).
