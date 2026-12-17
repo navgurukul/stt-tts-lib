@@ -12,6 +12,7 @@ import {
 import { internalSpeechState } from "../internal/speech-state.js";
 import { speechRuntime } from "./runtime.js";
 import { isSynthesizingActive, trackSynthesis } from "./synthesis-state.js";
+import { EchoGuard, OUTPUT_SILENT } from "./echo-guard.js";
 import { initializeSpeechToText } from "./speech-to-text.js";
 import {
   createTextToSpeechControls,
@@ -139,6 +140,13 @@ const STALE_SOUND_MS = 15_000;
  */
 const UNNOTICED_WORDS_LOG_MS = 2000;
 const UNNOTICED_WORDS_AFTER_SOUND_MS = 1500;
+
+/** How often the echo guard compares the microphone with the assistant's output. */
+const ECHO_SAMPLE_MS = 50;
+/** After the assistant goes quiet, the room still rings for about this long. */
+const ECHO_TAIL_MS = 200;
+/** Keep comparing this long after the assistant stops: it may only be pausing. */
+const ECHO_WATCH_AFTER_MS = 2000;
 
 /** Phones: two users of one microphone is not established to work there. */
 function isPhoneBrowser(): boolean {
@@ -334,7 +342,9 @@ export function createSpeechToSpeechControls(
   const bargeIn = stsConfig.bargeIn !== false;
   const smartBargeIn = bargeIn && stsConfig.smartBargeIn !== false;
   const listenAhead =
-    !manualMode && (stsConfig.stt.listenAhead ?? !isPhoneBrowser());
+    !manualMode && Boolean(stsConfig.stt.listenAhead ?? !isPhoneBrowser());
+  /** Also while the assistant speaks. */
+  const listenAlways = listenAhead && stsConfig.stt.listenAhead === "always";
   const minSpeechMs = conversationVadOptions(stsConfig.stt.vad).minSpeechMs!;
   const turnPauseMs = stsConfig.stt.vad?.minSilenceMs ?? DEFAULT_TURN_PAUSE_MS;
   const maxHistoryTurns =
@@ -419,6 +429,17 @@ export function createSpeechToSpeechControls(
   let unnoticedWordsLoggedAt = 0;
   let reopenTimer: ReturnType<typeof setTimeout> | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The VAD reported speech during a reply and the echo guard took it for
+   * the assistant's own voice. The VAD will not report a second start
+   * while that stretch of speech lasts, so the guard keeps looking.
+   */
+  let echoSuspected = false;
+  let echoTimer: ReturnType<typeof setInterval> | null = null;
+  /** When the assistant's output was last audible. */
+  let outputHeardAt = 0;
+  /** How long ago the speech the echo guard has just judged began. */
+  let speechBeganAgoMs = 0;
   const sdkHistory: SpeechConversationTurn[] = [];
 
   let micVad: VADController | null = speechRuntime.vad;
@@ -456,14 +477,8 @@ export function createSpeechToSpeechControls(
 
   let stt: STTLogic;
 
-  const transcriptSinceBarge = (): string => {
-    const full = stt.getFullTranscript().trim();
-    if (!bargeTranscriptBaseline) return full;
-    if (full.startsWith(bargeTranscriptBaseline)) {
-      return full.slice(bargeTranscriptBaseline.length).trim();
-    }
-    return full;
-  };
+  const transcriptSinceBarge = (): string =>
+    textAfter(stt.getFullTranscript(), bargeTranscriptBaseline);
 
   const clearListenAheadTimers = () => {
     if (reopenTimer) clearTimeout(reopenTimer);
@@ -501,7 +516,8 @@ export function createSpeechToSpeechControls(
     if (!listenAhead || !conversationActive || !vadListeningActive) return;
     if (micPaused || turnOpen || bargeHold) return;
     if (recogniserDown || listenAheadIdle) return;
-    if (player.isPlaying() || stt.isListeningActive()) return;
+    if (stt.isListeningActive()) return;
+    if (player.isPlaying() && !listenAlways) return;
     waitingHeard = [];
     lastWords = "";
     turnBaseline = "";
@@ -594,9 +610,10 @@ export function createSpeechToSpeechControls(
    * A turn begins. Words the recogniser had reported before the user began
    * to speak are someone else's: results never arrive before the speech
    * they are for. `beganAgoMs` is how long ago the turn is taken to have
-   * begun: see {@link turnBeganAgo}.
+   * begun: see {@link turnBeganAgo}. `early`: that reaches back before
+   * the sound the VAD noticed, for a first word it missed.
    */
-  const markTurnStart = (beganAgoMs = minSpeechMs) => {
+  const markTurnStart = (beganAgoMs = minSpeechMs, early = false) => {
     turnOpen = true;
     shortTurnOpen = false;
     listenAheadIdle = false;
@@ -611,7 +628,7 @@ export function createSpeechToSpeechControls(
     turnBaseline = heardBy(from);
     // When the VAD noticed the sound, or at the latest could have.
     const soundAt = soundBeganAt ?? now - minSpeechMs;
-    if (from < soundAt) {
+    if (early && from < soundAt) {
       // The turn reaches back before the sound, for a first word the VAD
       // missed. Only for a new utterance: words that follow earlier ones
       // without a quiet moment carry on a sentence that began before this
@@ -839,19 +856,25 @@ export function createSpeechToSpeechControls(
         setAgentState(manualTranscriptionOpen ? "listening" : "idle");
       }
     }
-    if (!ownPlayingListener) onPlayingForListenAhead(playing);
+    if (!ownPlayingListener) onPlayingChanged(playing);
   });
+
+  const onPlayingChanged = (playing: boolean) => {
+    if (!conversationActive) return;
+    if (playing) startEchoWatch();
+    onPlayingForListenAhead(playing);
+  };
 
   const onPlayingForListenAhead = (playing: boolean) => {
     if (!listenAhead || !conversationActive) return;
-    if (playing) stopListeningAhead();
-    else listenAheadAfterPlayback();
+    if (!playing) listenAheadAfterPlayback();
+    else if (!listenAlways) stopListeningAhead();
   };
   // A listener of our own where the player has them: the callback above is
   // a single slot that an app may replace.
   const ownPlayingListener =
-    listenAhead && typeof player.addPlayingChangeListener === "function"
-      ? player.addPlayingChangeListener(onPlayingForListenAhead)
+    !manualMode && typeof player.addPlayingChangeListener === "function"
+      ? player.addPlayingChangeListener(onPlayingChanged)
       : null;
 
   const shouldAcceptVadSpeechStart = (): boolean => {
@@ -954,7 +977,12 @@ export function createSpeechToSpeechControls(
     if (pausePlayback) {
       player.pauseKeepingPosition();
       bargeHold = true;
-      bargeTranscriptBaseline = stt.getFullTranscript().trim();
+      // With the recogniser already open, the user's first word ("stop")
+      // was heard before the VAD reported speech: it counts. What was
+      // heard before they began to speak does not.
+      bargeTranscriptBaseline = listenAlways
+        ? turnBaseline
+        : stt.getFullTranscript().trim();
       bargeQueuedBefore = player.getQueueSize();
       log("[Barge-in] Paused audio — listening for a real interrupt", "info");
     } else if (duringPlayback) {
@@ -1053,6 +1081,97 @@ export function createSpeechToSpeechControls(
     return beginManualTranscription();
   };
 
+  const echoGuardConfig = stsConfig.echoGuard;
+  const echoGuard =
+    !manualMode && bargeIn && echoGuardConfig !== false
+      ? new EchoGuard(
+          typeof echoGuardConfig === "object" && echoGuardConfig !== null
+            ? echoGuardConfig.marginDb
+            : undefined,
+        )
+      : null;
+  /** Both levels can be read: the guard has something to compare. */
+  const echoLevels = (): { mic: number | null; out: number } | null => {
+    const vad = micVad;
+    if (!echoGuard || !vad) return null;
+    if (typeof player.getOutputLevel !== "function") return null;
+    if (typeof vad.getInputLevel !== "function") return null;
+    // Frames arrive in bursts: look back far enough to always find some.
+    return { mic: vad.getInputLevel(ECHO_SAMPLE_MS * 3), out: player.getOutputLevel() };
+  };
+
+  const stopEchoWatch = () => {
+    if (echoTimer) clearInterval(echoTimer);
+    echoTimer = null;
+    echoSuspected = false;
+    echoGuard?.clearLevels();
+  };
+
+  /**
+   * Is the speech the VAD hears the user's? `false`: it is, as far as can
+   * be told, the assistant's own voice. `null`: the guard cannot tell
+   * (it has learnt nothing yet, or has nothing to compare).
+   */
+  const userIsSpeaking = (): boolean | null => {
+    if (!echoGuard || !echoTimer || echoGuard.coupling() === null) return null;
+    const over = echoGuard.userOverEcho();
+    if (over !== null) {
+      // Louder for 150 ms, measured over a window of 400.
+      speechBeganAgoMs = 400;
+      return over;
+    }
+    // The assistant is silent at the moment. The room, and the VAD, are
+    // still full of its last words for a little while: only speech heard
+    // after that is the user's.
+    const quietFrom = outputHeardAt + echoGuard.lagMs() + ECHO_TAIL_MS;
+    const now = Date.now();
+    if (now < quietFrom) return false;
+    speechBeganAgoMs = now - quietFrom;
+    // The VAD itself reports speech a frame or two short of minSpeechMs.
+    return (micVad?.getSpeechMsSince?.(quietFrom) ?? 0) >= minSpeechMs * 0.8;
+  };
+
+  const echoTick = () => {
+    const levels = echoLevels();
+    if (!levels || !conversationActive) {
+      stopEchoWatch();
+      return;
+    }
+    const now = Date.now();
+    if (levels.out >= OUTPUT_SILENT) outputHeardAt = now;
+    if (levels.mic === null || !vadListeningActive) {
+      // No microphone frames (it is not open yet, or has stalled). That is
+      // not silence: nothing can be learnt from it, and the two series are
+      // no longer lined up.
+      echoGuard!.clearLevels();
+    } else {
+      // Sampled through pauses too, so that the levels stay lined up in time.
+      echoGuard!.sample(levels.mic, levels.out);
+    }
+
+    if (echoSuspected && !turnOpen && !micPaused && userIsSpeaking() === true) {
+      echoSuspected = false;
+      log("[Echo guard] The user is speaking — taking it as speech", "info");
+      // They began before now: the words heard since then are theirs.
+      acceptVoiceStart(speechBeganAgoMs);
+    }
+    // A suspicion is normally ended by the VAD (its stretch of speech
+    // ends) or by the user speaking. It is not kept for ever.
+    const quietMs = player.isPlaying() ? 0 : now - outputHeardAt;
+    if (
+      quietMs > ECHO_WATCH_AFTER_MS * 3 ||
+      (!echoSuspected && quietMs > ECHO_WATCH_AFTER_MS)
+    ) {
+      stopEchoWatch();
+    }
+  };
+
+  const startEchoWatch = () => {
+    if (echoTimer || !echoLevels()) return;
+    outputHeardAt = Date.now();
+    echoTimer = setInterval(echoTick, ECHO_SAMPLE_MS);
+  };
+
   /** The VAD's first frame of speech: a sound has begun, of whatever kind. */
   const onMicVadSoundStart = () => {
     const now = Date.now();
@@ -1077,10 +1196,16 @@ export function createSpeechToSpeechControls(
    * first word at all, while the recogniser did.
    */
   const turnBeganAgo = (): number => {
+    // A sound that began over the assistant's voice began as its echo:
+    // where in it the user started is not known.
+    if (soundOverReply) return minSpeechMs;
     const sinceSound =
       soundBeganAt === null
         ? minSpeechMs
         : Math.max(minSpeechMs, Date.now() - soundBeganAt);
+    // Where the recogniser listens through the assistant's replies, the
+    // words before a sound may be the assistant's own: none are taken.
+    if (listenAlways) return Math.min(sinceSound, TURN_REACH_BACK_MS);
     return Math.min(sinceSound + turnPauseMs, TURN_REACH_BACK_MS);
   };
 
@@ -1105,6 +1230,10 @@ export function createSpeechToSpeechControls(
     stt.isListeningActive() &&
     !player.isPlaying();
 
+  /** A sound that began this early may be the last of the assistant's own voice. */
+  const withinEchoTail = (at: number): boolean =>
+    echoGuard !== null && at < outputHeardAt + echoGuard.lagMs() + ECHO_TAIL_MS;
+
   /**
    * The VAD called a sound too short to be speech. If the recogniser has
    * a word or two for it, it was: a quick "yes" or "no" is shorter than
@@ -1125,13 +1254,20 @@ export function createSpeechToSpeechControls(
       );
       return true;
     }
+    if (withinEchoTail(began)) {
+      soundBeganAt = null;
+      log("[Echo guard] A short sound as the assistant's voice ended — ignored", "info");
+      return true;
+    }
     log(
       "[Listen-ahead] Too short for the voice detector, but the recogniser heard words — taking it as a turn",
       "info",
     );
+    // Not through the echo guard: it judges by loudness now, and this
+    // sound is over. When it began is what tells it from the echo.
     // Only the words for the sound itself: here the VAD has not said that
     // anyone is speaking, so nothing from before the sound is taken.
-    onMicVadVoiceStart(Date.now() - began);
+    acceptVoiceStart(Date.now() - began);
     soundBeganAt = null;
     if (turnOpen) {
       shortTurnOpen = true;
@@ -1191,7 +1327,27 @@ export function createSpeechToSpeechControls(
     // Speech again while the last turn's final is still awaited: that
     // final goes out first, with what the recogniser had reported.
     settlePendingFinal();
-    beganAgoMs ??= turnBeganAgo();
+    echoSuspected = false;
+    if (
+      conversationActive &&
+      vadListeningActive &&
+      !turnOpen &&
+      !micPaused &&
+      userIsSpeaking() === false
+    ) {
+      // No louder than the assistant's own voice coming back: not the
+      // user, as far as can be told. The VAD reports no second start while
+      // this stretch of speech lasts, so the watch keeps looking.
+      echoSuspected = true;
+      log("[Echo guard] Speech no louder than the assistant's echo — ignored", "info");
+      return;
+    }
+    // Words from before the sound are looked for only when the VAD itself
+    // has confirmed speech, not for a start whose time was worked out.
+    acceptVoiceStart(beganAgoMs ?? turnBeganAgo(), beganAgoMs === undefined);
+  };
+
+  const acceptVoiceStart = (beganAgoMs = minSpeechMs, early = false) => {
     const playbackActive = player.isPlaying() || player.getQueueSize() > 0;
     if (micPaused && !playbackActive) return;
     if (!shouldAcceptVadSpeechStart()) return;
@@ -1209,7 +1365,7 @@ export function createSpeechToSpeechControls(
     agentQueueAtVoiceStart = agentQueueSize();
     recogniserDown = false;
     const alreadyListening = stt.isListeningActive();
-    markTurnStart(beganAgoMs);
+    markTurnStart(beganAgoMs, early);
 
     if (
       bargeIn &&
@@ -1240,6 +1396,8 @@ export function createSpeechToSpeechControls(
   };
 
   const onMicVadVoiceStop = () => {
+    // The VAD's stretch of speech is over, whoever's it was.
+    echoSuspected = false;
     // The VAD has ruled on the sound: whatever comes next is a new one.
     soundBeganAt = null;
     lastSoundAt = Date.now();
@@ -1247,7 +1405,10 @@ export function createSpeechToSpeechControls(
     // The end of speech whose start was not accepted (it began while the
     // microphone was paused, or over a reply with interruptions off) ends
     // nothing.
-    if (!turnOpen) return;
+    if (!turnOpen) {
+      echoSuspected = false;
+      return;
+    }
     // The turn stays open until its final is out: releasing the speaking
     // state can start a queued filler at once, and the recogniser must
     // not be taken for one that is only listening ahead and closed.
@@ -1324,6 +1485,7 @@ export function createSpeechToSpeechControls(
         // Optional: a stand-in VAD in a test or an app need not have it.
         micVad.onSoundStart?.(onMicVadSoundStart) ?? (() => {}),
         micVad.onVoiceMisfire(() => {
+          echoSuspected = false;
           lastSoundAt = Date.now();
           if (micPaused) {
             soundBeganAt = null;
@@ -1427,6 +1589,7 @@ export function createSpeechToSpeechControls(
     turnBaseline = "";
     waitingHeard = [];
     clearListenAheadTimers();
+    stopEchoWatch();
   };
 
   return {
@@ -1435,6 +1598,8 @@ export function createSpeechToSpeechControls(
       conversationActive = true;
       manualTranscriptionArmed = false;
       manualBargeListen = false;
+      // Perhaps another room or another device since the last conversation.
+      echoGuard?.reset();
       turnOpen = false;
       bargeHold = false;
       bargeQueuedBefore = 0;
@@ -1508,6 +1673,8 @@ export function createSpeechToSpeechControls(
         recogniserDown = false;
         listenAheadIdle = false;
         listenAheadIfWaiting();
+        // The assistant may already be speaking (an introduction).
+        if (player.isPlaying()) startEchoWatch();
         return true;
       } catch (error) {
         const failure = describeVadFailure(error);
@@ -1529,6 +1696,7 @@ export function createSpeechToSpeechControls(
       // was only listening ahead is closed and its text forgotten.
       const onlyWaiting = listenAhead && !turnOpen && !bargeHold;
       micPaused = true;
+      echoSuspected = false;
       resumeWebSpeech =
         manualTranscriptionOpen && stt.isListeningActive();
       manualTranscriptionOpen = false;

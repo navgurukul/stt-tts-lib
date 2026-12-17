@@ -67,7 +67,9 @@ const micCtx = new AudioContext();
 const micBus = micCtx.createGain();
 /** What the assistant plays, as picked up by the microphone. 0 = headphones. */
 const echoGain = micCtx.createGain();
-echoGain.gain.value = 0;
+/** ?echo=-12 feeds the assistant back into the microphone in every scenario. */
+const echoAlways = params.get("echo") ? 10 ** (Number(params.get("echo")) / 20) : 0;
+echoGain.gain.value = echoAlways;
 const echoDelay = micCtx.createDelay(1);
 echoDelay.delayTime.value = 0.04;
 echoDelay.connect(echoGain).connect(micBus);
@@ -474,6 +476,9 @@ async function openConversation(vad?: Record<string, unknown>): Promise<Session>
       note("barge-in confirmed");
     },
     onError: (error) => session.errors.push(String((error as { code?: string }).code ?? error)),
+    onLog: (message) => {
+      if (params.get("log")) note(message);
+    },
   }, { player });
   const tts = createTextToSpeechControls({ player });
   session.speak = (ids) =>
@@ -724,7 +729,9 @@ async function overAssistant(
   // A pause is the conversation layer telling the player to pause, not a
   // silence: the assistant is also silent between two sentences.
   const quietAt = session.pauses.find((t) => t >= said.start - 50) ?? null;
-  const confirmedAt = session.bargeIns[0] ?? null;
+  // An interruption confirmed before the user's clip began was not theirs.
+  const confirmedAt = session.bargeIns.find((t) => t >= said.start - 50) ?? null;
+  const selfInterrupted = session.bargeIns.some((t) => t < said.start - 50);
   // "Resumed" means the assistant was heard again after it was paused.
   const resumed = quietAt !== null && agentSoundedBetween(quietAt + QUIET_MS, watchUntil);
   const final = session.finals[0];
@@ -734,6 +741,7 @@ async function overAssistant(
     paused: quietAt !== null,
     quietAfterMs: quietAt !== null ? Math.round(quietAt - said.start) : null,
     confirmed: confirmedAt !== null,
+    selfInterrupted,
     confirmedAfterMs: confirmedAt !== null ? Math.round(confirmedAt - said.start) : null,
     resumed,
     heard: final?.text ?? "",
@@ -743,8 +751,10 @@ async function overAssistant(
   await sleep(300);
 }
 
+/** Echo levels tried, in dB. ?echoLevels=-12 for one. */
+const DBS = (params.get("echoLevels") ?? "-6,-12,-20,-30,-40").split(",").map(Number);
 async function echo(): Promise<void> {
-  for (const db of [-6, -12, -20, -30, -40]) {
+  for (const db of DBS) {
     echoGain.gain.value = Math.pow(10, db / 20);
     const session = await openConversation();
     const from = now();
@@ -763,7 +773,7 @@ async function echo(): Promise<void> {
       heard: session.finals.map((f) => f.text).join(" | "),
     });
     session.close();
-    echoGain.gain.value = 0;
+    echoGain.gain.value = echoAlways;
     await sleep(300);
   }
 }
@@ -832,7 +842,14 @@ async function run() {
   if (wanted("backchannel")) for (const id of clipIds("backchannel")) await overAssistant("backchannel", id, () => say(id));
   if (wanted("noise")) for (const name of Object.keys(noises)) await overAssistant("noise", name, () => playSound(noises[name]));
   if (wanted("echo")) await echo();
-  return { model, stt: sttOverrides, sts: stsOverrides, summary: summarise(), rows };
+  return {
+    model,
+    stt: sttOverrides,
+    sts: stsOverrides,
+    summary: summarise(),
+    rows,
+    ...(params.get("log") ? { log: logLines } : {}),
+  };
 }
 
 run().then(

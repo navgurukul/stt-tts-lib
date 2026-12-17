@@ -99,9 +99,16 @@ export interface SpeechToSpeechSttConfig {
    * not only once speech is detected (as `manual` mode and
    * `useSpeechToText` already do).
    *
+   * `"always"` also keeps it open while the assistant speaks, so that a
+   * single word said over the assistant ("stop") is heard, and an answer
+   * given the moment the assistant finishes keeps its first word. Use it
+   * with headphones, or where you have checked that the recogniser does
+   * not pick up the loudspeaker: words of the assistant's that it hears
+   * can be taken for the user's.
+   *
    * @default true on desktop browsers, false on Android and iOS
    */
-  listenAhead?: boolean;
+  listenAhead?: boolean | "always";
   heuristics?: SpeechToSpeechHeuristics;
 }
 
@@ -268,6 +275,23 @@ export interface SpeechToSpeechInitConfig {
    * more words interrupt anyway.
    */
   interruptWords?: string[];
+  /**
+   * `vad` mode: do not let the assistant's own voice, heard back through
+   * the loudspeaker, count as the user speaking.
+   *
+   * The voice detector reports the assistant's voice as speech however
+   * faint it is. The guard compares how loud the microphone is with how
+   * loud the assistant is playing, learns how much of the loudspeaker
+   * reaches the microphone, and takes speech during a reply as the user's
+   * only when the microphone is louder than that echo by `marginDb`.
+   *
+   * A user who is no louder at the microphone than the loudspeaker is
+   * cannot interrupt while the guard is on; headphones or a lower volume
+   * fix that.
+   *
+   * @default true (margin 6 dB)
+   */
+  echoGuard?: boolean | { marginDb?: number };
 }
 
 /** Second argument to `useSpeechToSpeech`. */
@@ -402,6 +426,12 @@ export interface SharedAudioPlayer {
   discardFillers: (queuedBefore?: number) => void;
   /** Queued clips of the assistant's reply (fillers not counted). */
   getAgentQueueSize: () => number;
+  /**
+   * How loud the audio being played is right now (RMS, full scale 1).
+   * Optional: a player of your own may leave it out, and the echo guard
+   * is then off.
+   */
+  getOutputLevel?: () => number;
   waitUntilIdle: () => Promise<void>;
   setVolume: (volume: number) => void;
   setStatusCallback: (cb: (status: string) => void) => void;

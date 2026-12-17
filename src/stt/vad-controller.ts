@@ -160,6 +160,8 @@ export class VADController {
   private lastCheckAt = 0;
   /** When the microphone was last reopened after going away. */
   private reopenedAt: number[] = [];
+  /** The last second of microphone frames: when, how loud, speech or not. */
+  private recentFrames: Array<{ at: number; ms: number; rms: number; speech: boolean }> = [];
   private voiceStartListeners = new Set<() => void>();
   private voiceStopListeners = new Set<() => void>();
   private voiceMisfireListeners = new Set<() => void>();
@@ -194,6 +196,9 @@ export class VADController {
     const onnxWASMBasePath = this.getOnnxWasmBasePath();
     const live = () => !session.disposed && this.session === session;
 
+    const speechThreshold =
+      this.options?.positiveSpeechThreshold ??
+      defaults.positiveSpeechThreshold;
     return {
       ...defaults,
       model: "v5",
@@ -212,10 +217,14 @@ export class VADController {
       getStream: () => this.openStream(session),
       resumeStream: () => this.openStream(session),
       pauseStream: async (stream) => this.closeStream(session, stream),
-      onFrameProcessed: () => {
+      onFrameProcessed: (probabilities, frame) => {
         if (!live()) return;
         this.lastAliveAt = Date.now();
         this.framesSinceRecovery = true;
+        this.noteFrame(
+          frame,
+          (probabilities?.isSpeech ?? 0) >= (speechThreshold ?? 0.3),
+        );
       },
       onSpeechStart: () => {
         // Early hint only — STT gating uses onSpeechRealStart (validated speech).
@@ -438,9 +447,52 @@ export class VADController {
     return pausing;
   }
 
+  private noteFrame(frame: Float32Array | undefined, speech: boolean): void {
+    if (!frame || frame.length === 0) return;
+    let sum = 0;
+    for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+    const at = Date.now();
+    this.recentFrames.push({
+      at,
+      ms: frame.length / 16, // frames are 16 kHz
+      rms: Math.sqrt(sum / frame.length),
+      speech,
+    });
+    while (this.recentFrames.length > 0 && this.recentFrames[0].at < at - 1000) {
+      this.recentFrames.shift();
+    }
+  }
+
+  /**
+   * How loud the microphone has been over the last `windowMs` (RMS, full
+   * scale 1). `null` when no frames arrived in that time: the microphone
+   * is not open, or has stalled. That is not the same as silence.
+   */
+  public getInputLevel(windowMs = 100): number | null {
+    const since = Date.now() - windowMs;
+    let sum = 0;
+    let count = 0;
+    for (const frame of this.recentFrames) {
+      if (frame.at < since) continue;
+      sum += frame.rms * frame.rms;
+      count += 1;
+    }
+    return count === 0 ? null : Math.sqrt(sum / count);
+  }
+
+  /** Milliseconds of speech the detector has heard since `time` (at most the last second). */
+  public getSpeechMsSince(time: number): number {
+    let total = 0;
+    for (const frame of this.recentFrames) {
+      if (frame.at >= time && frame.speech) total += frame.ms;
+    }
+    return total;
+  }
+
   public stop(): void {
     this.wantRunning = false;
     this.running = false;
+    this.recentFrames = [];
     this.stopWatchdog();
     // A start or a recovery in flight pauses itself once the microphone is
     // open. Pausing here would race with it and could leave the mic on.

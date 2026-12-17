@@ -95,9 +95,9 @@ const mocks = vi.hoisted(() => {
     };
 
     /** The audio thread delivering one frame. */
-    frame() {
+    frame(samples: Float32Array | null = null, isSpeech = 0) {
       if (!this.listening || !this.hearing) return false;
-      this.options.onFrameProcessed({ isSpeech: 0, notSpeech: 1 }, null);
+      this.options.onFrameProcessed({ isSpeech, notSpeech: 1 - isSpeech }, samples);
       return true;
     }
   }
@@ -826,5 +826,58 @@ describe("VADController: audio context", () => {
 
     expect(context.resumeCalls).toBe(1);
     controller.stop();
+  });
+});
+
+describe("VADController: how loud the microphone is", () => {
+  /** One 32 ms frame at a steady level. */
+  const frameAt = (level: number) => new Float32Array(512).fill(level);
+
+  it("says nothing, not silence, when no frames have arrived", async () => {
+    vi.useFakeTimers();
+    const controller = new VADController();
+    expect(controller.getInputLevel()).toBeNull();
+    await controller.start();
+    expect(controller.getInputLevel()).toBeNull();
+    vadAt(0).frame(frameAt(0.2));
+    expect(controller.getInputLevel()).toBeCloseTo(0.2, 5);
+    // The microphone stalls: the old level is not reported for ever.
+    vi.advanceTimersByTime(300);
+    expect(controller.getInputLevel()).toBeNull();
+    controller.destroy();
+  });
+
+  it("reports the level of the frames in the window asked for", async () => {
+    vi.useFakeTimers();
+    const controller = new VADController();
+    await controller.start();
+    vadAt(0).frame(frameAt(0.5));
+    vi.advanceTimersByTime(200);
+    vadAt(0).frame(frameAt(0.1));
+    vadAt(0).frame(frameAt(0.1));
+    expect(controller.getInputLevel(100)).toBeCloseTo(0.1, 5);
+    expect(controller.getInputLevel(500)!).toBeGreaterThan(0.25);
+    controller.destroy();
+  });
+
+  it("counts the speech heard since a moment, frame by frame", async () => {
+    vi.useFakeTimers();
+    const controller = new VADController();
+    await controller.start();
+    for (let i = 0; i < 5; i++) {
+      vadAt(0).frame(frameAt(0.1), 0.9);
+      vi.advanceTimersByTime(32);
+    }
+    const mark = Date.now();
+    vadAt(0).frame(frameAt(0.1), 0.1); // not speech
+    vi.advanceTimersByTime(32);
+    for (let i = 0; i < 3; i++) {
+      vadAt(0).frame(frameAt(0.1), 0.9);
+      vi.advanceTimersByTime(32);
+    }
+    expect(controller.getSpeechMsSince(mark)).toBe(96);
+    expect(controller.getSpeechMsSince(mark - 1000)).toBe(256);
+    expect(controller.getSpeechMsSince(Date.now() + 1)).toBe(0);
+    controller.destroy();
   });
 });

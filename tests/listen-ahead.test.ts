@@ -1147,3 +1147,65 @@ describe("textAfter", () => {
     expect(textAfter("Dinner is ready.", "dinner is ready")).toBe("");
   });
 });
+
+describe('listening ahead: "always", also while the assistant speaks', () => {
+  it("keeps the recogniser open when the assistant starts", async () => {
+    const t = await setup({ listenAhead: "always" });
+    t.player.starts();
+    expect(t.rec().stopCalls).toBe(0);
+    expect(t.rec().open).toBe(true);
+  });
+
+  it("lets a single 'stop' interrupt, though it was said before the VAD reported speech", async () => {
+    const t = await setup({ listenAhead: "always" });
+    t.player.starts();
+    vi.advanceTimersByTime(1000);
+    t.hears("stop");
+    vi.advanceTimersByTime(50);
+    t.mic.voiceStart();
+    t.speechEnds();
+    expect(t.finals).toEqual(["stop"]);
+  });
+
+  it("takes no words from before the sound: they may be the assistant's own", async () => {
+    const t = await setup({ listenAhead: "always" });
+    // The assistant's last word, heard through the loudspeaker.
+    t.hears("okay");
+    vi.advanceTimersByTime(500);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.hears("okay my name is Ravi");
+    t.speechEnds();
+    expect(t.finals).toEqual(["my name is Ravi"]);
+  });
+
+  it("does not count what was heard before the user spoke as an interruption", async () => {
+    const t = await setup({ listenAhead: "always" });
+    t.player.starts();
+    t.hears("the capital of France"); // the loudspeaker, heard by the recogniser
+    vi.advanceTimersByTime(900);
+    t.mic.voiceStart();
+    t.hears("the capital of France okay");
+    t.speechEnds();
+    expect(t.finals).toEqual([]); // one ordinary word: the reply carries on
+  });
+
+  it("keeps the first word of an answer given as the assistant finishes", async () => {
+    const t = await setup({ listenAhead: "always" });
+    t.player.starts();
+    t.player.ends();
+    t.mic.voiceStart();
+    t.hears("forty two");
+    t.speechEnds();
+    expect(t.finals).toEqual(["forty two"]);
+    expect(t.rec().stopCalls).toBe(1); // only the end of the turn closed it
+  });
+
+  it("still closes while the microphone is paused", async () => {
+    const t = await setup({ listenAhead: "always" });
+    t.player.starts();
+    t.controls.pauseMicrophone();
+    expect(t.rec().stopCalls).toBe(1);
+  });
+});
