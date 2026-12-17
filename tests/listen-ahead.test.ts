@@ -130,8 +130,10 @@ async function setup(
   const finals: string[] = [];
   const interims: string[] = [];
   const errors: string[] = [];
+  const logs: string[] = [];
   const controls = createSpeechToSpeechControls(
     {
+      onLog: (message) => logs.push(message),
       onFinalTranscript: (text) => finals.push(text),
       onInterimTranscript: (text) => interims.push(text),
       onError: (error) => errors.push((error as { code: string }).code),
@@ -154,7 +156,7 @@ async function setup(
     mic.voiceStop();
     FakeSpeechRecognition.settle();
   };
-  return { controls, player, mic, finals, interims, errors, rec, hears, speechEnds };
+  return { controls, player, mic, finals, interims, errors, logs, rec, hears, speechEnds };
 }
 
 beforeEach(() => {
@@ -232,7 +234,7 @@ describe("listening ahead: the recogniser is open before the user speaks", () =>
   it("leaves out what was heard before the user began to speak", async () => {
     const t = await setup();
     t.hears("Dinner is ready");
-    vi.advanceTimersByTime(900);
+    vi.advanceTimersByTime(2000);
     t.mic.voiceStart();
     t.hears("Dinner is ready my name is Ravi");
     t.speechEnds();
@@ -246,7 +248,7 @@ describe("listening ahead: the recogniser is open before the user speaks", () =>
   it("delivers nothing when only earlier words were heard", async () => {
     const t = await setup();
     t.hears("Dinner is ready");
-    vi.advanceTimersByTime(900);
+    vi.advanceTimersByTime(2000);
     t.mic.voiceStart();
     t.speechEnds();
     expect(t.finals).toEqual([]);
@@ -256,7 +258,7 @@ describe("listening ahead: the recogniser is open before the user speaks", () =>
   it("still leaves out earlier words whose last word the recogniser rewrote", async () => {
     const t = await setup();
     t.hears("dinner is ready at to");
-    vi.advanceTimersByTime(900);
+    vi.advanceTimersByTime(2000);
     t.mic.voiceStart();
     t.hears("dinner is ready at two my name is Ravi");
     t.speechEnds();
@@ -266,7 +268,7 @@ describe("listening ahead: the recogniser is open before the user speaks", () =>
   it("delivers the whole text when the recogniser rewrote the earlier words from the start", async () => {
     const t = await setup();
     t.hears("dinner is ready");
-    vi.advanceTimersByTime(900);
+    vi.advanceTimersByTime(2000);
     t.mic.voiceStart();
     t.hears("in a steady my name is Ravi");
     t.speechEnds();
@@ -328,7 +330,7 @@ describe("listening ahead: first words said before the VAD confirmed speech", ()
   it("still leaves out what was heard before the sound began", async () => {
     const t = await setup();
     t.hears("Dinner is ready");
-    vi.advanceTimersByTime(900);
+    vi.advanceTimersByTime(1500);
     t.mic.soundStart();
     vi.advanceTimersByTime(600);
     t.hears("Dinner is ready one");
@@ -361,7 +363,7 @@ describe("listening ahead: first words said before the VAD confirmed speech", ()
     expect(t.finals).toEqual(["first"]);
 
     t.hears("Dinner is ready");
-    vi.advanceTimersByTime(900);
+    vi.advanceTimersByTime(2000);
     t.mic.voiceStart(); // a VAD that reports no beginning: as before
     t.hears("Dinner is ready second");
     t.speechEnds();
@@ -396,9 +398,13 @@ describe("listening ahead: a word the VAD called too short", () => {
     expect(t.finals).toEqual([]);
     vi.advanceTimersByTime(400);
     t.hears("no");
-    // Taken once the recogniser has finished handing the words over.
+    // Taken once the recogniser has finished handing the words over, and
+    // delivered once it has added nothing for a moment.
     expect(t.rec().stopCalls).toBe(0);
     vi.advanceTimersByTime(1);
+    expect(t.interims.at(-1)).toBe("no");
+    expect(t.rec().stopCalls).toBe(0);
+    vi.advanceTimersByTime(800);
     FakeSpeechRecognition.settle();
     expect(t.finals).toEqual(["no"]);
   });
@@ -491,6 +497,416 @@ describe("listening ahead: a word the VAD called too short", () => {
     tooShort(t);
     vi.advanceTimersByTime(2000);
     expect(t.finals).toEqual([]);
+  });
+});
+
+describe("listening ahead: a first word the VAD did not notice", () => {
+  it("keeps a word the recogniser reported before the VAD noticed any sound", async () => {
+    const t = await setup();
+    // "one two three four five": the VAD missed "one" and noticed "two".
+    t.hears("one");
+    vi.advanceTimersByTime(500);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.hears("one two three four five");
+    t.speechEnds();
+
+    expect(t.finals).toEqual(["one two three four five"]);
+    expect(t.logs.join("\n")).toMatch(
+      /The turn begins with words the recogniser reported 4\d\d ms before the voice detector noticed a sound/,
+    );
+  });
+
+  it("keeps it up to the pause that would end a turn, and no further", async () => {
+    const t = await setup();
+    t.hears("Dinner is ready");
+    vi.advanceTimersByTime(800);
+    t.hears("Dinner is ready one");
+    vi.advanceTimersByTime(700); // "Dinner is ready" is now 1.5 s old
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.hears("Dinner is ready one two three");
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two three"]);
+  });
+
+  it("keeps a first word the recogniser had already settled when the VAD noticed the next one", async () => {
+    const t = await setup();
+    // Chrome settles single words in the middle of a sentence: "one" is
+    // reported and settled before the VAD notices "two".
+    t.rec().emitStart();
+    t.rec().emitResults([{ text: "one", final: false }]);
+    vi.advanceTimersByTime(500);
+    t.rec().emitResults([{ text: "One", final: true }]);
+    vi.advanceTimersByTime(400);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.rec().emitResults([
+      { text: "One", final: true },
+      { text: "two three", final: false },
+    ]);
+    t.speechEnds();
+    expect(t.finals).toEqual(["One two three"]);
+  });
+
+  it("leaves out the end of a sentence that was going on before the turn could have begun", async () => {
+    const t = await setup();
+    // A far voice the VAD does not hear says "wait, tell me about that".
+    // The recogniser reports it word by word and has not settled it when
+    // the user speaks, 0.6 s after its last word.
+    t.rec().emitStart();
+    t.rec().emitResults([{ text: "wait tell", final: false }]);
+    vi.advanceTimersByTime(300);
+    t.rec().emitResults([{ text: "wait tell me", final: false }]);
+    vi.advanceTimersByTime(300);
+    t.rec().emitResults([{ text: "wait tell me about", final: false }]);
+    vi.advanceTimersByTime(300);
+    t.rec().emitResults([{ text: "wait tell me about that", final: false }]);
+    vi.advanceTimersByTime(600);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.rec().emitResults([{ text: "wait tell me about that my name is Ravi", final: false }]);
+    t.speechEnds();
+    expect(t.finals).toEqual(["my name is Ravi"]);
+    expect(t.logs.join("\n")).not.toContain("The turn begins with words");
+  });
+
+  it("keeps a first word that came after such a sentence and a quiet moment", async () => {
+    const t = await setup();
+    t.rec().emitStart();
+    t.rec().emitResults([{ text: "wait tell", final: false }]);
+    vi.advanceTimersByTime(300);
+    t.rec().emitResults([{ text: "wait tell me", final: false }]);
+    vi.advanceTimersByTime(300);
+    t.rec().emitResults([{ text: "wait tell me about that", final: false }]);
+    // The far voice stops. 0.6 s later the user's "one", which the VAD
+    // misses; it notices "two".
+    vi.advanceTimersByTime(600);
+    t.rec().emitResults([{ text: "wait tell me about that one", final: false }]);
+    vi.advanceTimersByTime(400);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.rec().emitResults([{ text: "wait tell me about that one two three", final: false }]);
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two three"]);
+  });
+
+  it("keeps an unsettled first word that follows settled words", async () => {
+    const t = await setup();
+    t.rec().emitStart();
+    t.rec().emitResults([{ text: "Tell me about that.", final: true }]);
+    vi.advanceTimersByTime(3000);
+    t.rec().emitResults([
+      { text: "Tell me about that.", final: true },
+      { text: "one", final: false },
+    ]);
+    vi.advanceTimersByTime(400);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.rec().emitResults([
+      { text: "Tell me about that.", final: true },
+      { text: "one two three", final: false },
+    ]);
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two three"]);
+  });
+
+  it("follows the app's own pause length", async () => {
+    const t = await setup({ vad: { minSilenceMs: 400 } });
+    t.hears("one");
+    vi.advanceTimersByTime(600);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.hears("one two three");
+    t.speechEnds();
+    expect(t.finals).toEqual(["two three"]);
+  });
+
+  it("says nothing in the log when the first words came after the sound", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.hears("one");
+    t.mic.voiceStart();
+    t.hears("one two");
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two"]);
+    expect(t.logs.join("\n")).not.toContain("The turn begins with words");
+  });
+});
+
+describe("listening ahead: a turn taken from a short sound ends when the recogniser goes quiet", () => {
+  it("does not end the turn while new words still arrive", async () => {
+    const t = await setup();
+    // The VAD heard only a moment of "two three four five" and gave up.
+    t.mic.soundStart();
+    vi.advanceTimersByTime(1300);
+    t.mic.misfire();
+    vi.advanceTimersByTime(300);
+    t.hears("two three four");
+    vi.advanceTimersByTime(1); // taken as a turn
+    expect(t.interims.at(-1)).toBe("two three four");
+    vi.advanceTimersByTime(500);
+    expect(t.rec().stopCalls).toBe(0); // still open
+    t.hears("two three four five");
+    vi.advanceTimersByTime(799);
+    expect(t.rec().stopCalls).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(t.rec().stopCalls).toBe(1);
+    FakeSpeechRecognition.settle();
+
+    expect(t.finals).toEqual(["two three four five"]);
+    expect(t.rec().open).toBe(true); // listening ahead again
+    expect(internalSpeechState.isSpeaking()).toBe(false);
+  });
+
+  it("makes one turn, not two, of a word and the words that follow it", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(1000);
+    t.hears("one");
+    vi.advanceTimersByTime(300);
+    t.mic.misfire(); // "one" is 300 ms old: the speaker may be going on
+    expect(t.rec().stopCalls).toBe(0);
+    vi.advanceTimersByTime(400);
+    t.hears("one four five");
+    vi.advanceTimersByTime(800);
+    FakeSpeechRecognition.settle();
+    expect(t.finals).toEqual(["one four five"]);
+  });
+
+  it("does not count a change of capitals or a full stop as a new word", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.hears("yes");
+    vi.advanceTimersByTime(700);
+    t.rec().emitResults([{ text: "Yes.", final: true }]);
+    vi.advanceTimersByTime(300);
+    t.mic.misfire(); // 1 s after the word: over
+    expect(t.rec().stopCalls).toBe(1);
+    FakeSpeechRecognition.settle();
+    expect(t.finals).toEqual(["Yes."]);
+  });
+
+  it("hands the turn to the VAD when the VAD confirms speech after all", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(1300);
+    t.mic.misfire();
+    vi.advanceTimersByTime(200);
+    t.hears("yes I");
+    vi.advanceTimersByTime(1); // taken as a turn
+    vi.advanceTimersByTime(300);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart(); // the VAD hears the speaker now
+    vi.advanceTimersByTime(3000); // a long word: the quiet rule no longer applies
+    expect(t.rec().stopCalls).toBe(0);
+    t.hears("yes I agree with that");
+    t.speechEnds();
+
+    expect(t.finals).toEqual(["yes I agree with that"]);
+    expect(t.interims.filter((text) => text === "")).toEqual([]);
+  });
+
+  it("is not disturbed by another short sound during the turn", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(1300);
+    t.mic.misfire();
+    vi.advanceTimersByTime(200);
+    t.hears("two three");
+    vi.advanceTimersByTime(300);
+    t.mic.soundStart();
+    t.mic.misfire();
+    t.hears("two three four");
+    vi.advanceTimersByTime(800);
+    FakeSpeechRecognition.settle();
+    expect(t.finals).toEqual(["two three four"]);
+  });
+
+  it("is dropped, with no final, when the conversation stops", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    vi.advanceTimersByTime(1300);
+    t.mic.misfire();
+    t.hears("yes");
+    vi.advanceTimersByTime(1);
+    t.controls.stopConversation();
+    vi.advanceTimersByTime(5000);
+    FakeSpeechRecognition.settle();
+    expect(t.finals).toEqual([]);
+  });
+});
+
+describe("listening ahead: the last word of a turn", () => {
+  it("delivers a word the recogniser reports only after it was told to stop", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("one two three four");
+    t.mic.voiceStop();
+    // The final waits for the browser to close the session.
+    expect(t.rec().stopCalls).toBe(1);
+    expect(t.finals).toEqual([]);
+
+    t.rec().emitResults([{ text: "one two three four five", final: true }]);
+    expect(t.interims.at(-1)).toBe("one two three four five");
+    t.rec().emitEnd();
+
+    expect(t.finals).toEqual(["one two three four five"]);
+    expect(t.rec().open).toBe(true); // listening ahead again
+    expect(t.logs.join("\n")).toMatch(
+      /The recogniser closed \d+ ms after the stop — its last result changed the text/,
+    );
+  });
+
+  it("delivers a word the recogniser had settled without, and reports next", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("two three");
+    // The browser settles "two" alone; "three" is to follow in its next result.
+    t.rec().emitResults([{ text: "Two", final: true }]);
+    t.mic.voiceStop();
+    t.rec().emitResults([
+      { text: "Two", final: true },
+      { text: "three", final: true },
+    ]);
+    t.rec().emitEnd();
+    expect(t.finals).toEqual(["Two three"]);
+  });
+
+  it("delivers a quick 'yes' that the recogniser had not reported at all by the end of speech", async () => {
+    const t = await setup();
+    t.mic.soundStart();
+    t.mic.voiceStart();
+    t.mic.voiceStop();
+    expect(t.finals).toEqual([]);
+    t.rec().emitStart();
+    t.rec().emitResults([{ text: "yes", final: true }]);
+    t.rec().emitEnd();
+    expect(t.finals).toEqual(["yes"]);
+  });
+
+  it("waits no longer than 600 ms, then delivers what was reported", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("one two three four");
+    t.mic.voiceStop();
+    vi.advanceTimersByTime(599);
+    expect(t.finals).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(t.finals).toEqual(["one two three four"]);
+    expect(t.logs.join("\n")).toContain("had not closed 600 ms after the stop");
+
+    // What the old session reports now is too late, and is not carried
+    // into the next turn.
+    const old = t.rec();
+    old.emitResults([{ text: "one two three four five", final: true }]);
+    expect(t.finals).toEqual(["one two three four"]);
+    old.emitEnd();
+    expect(t.rec().open).toBe(true);
+    t.mic.voiceStart();
+    t.hears("next");
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two three four", "next"]);
+  });
+
+  it("sends the final at once when the user speaks again before it has come", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("first turn");
+    t.mic.voiceStop();
+    expect(t.finals).toEqual([]);
+
+    t.mic.soundStart();
+    t.mic.voiceStart();
+    expect(t.finals).toEqual(["first turn"]);
+
+    FakeSpeechRecognition.settle(); // the old session closes; the new one opens
+    t.hears("second turn");
+    t.speechEnds();
+    expect(t.finals).toEqual(["first turn", "second turn"]);
+  });
+
+  it("ignores a short sound while the final is awaited", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("hello there");
+    t.mic.voiceStop();
+    t.mic.soundStart();
+    t.mic.misfire();
+    vi.advanceTimersByTime(100);
+    FakeSpeechRecognition.settle();
+    expect(t.finals).toEqual(["hello there"]);
+    expect(t.rec().open).toBe(true);
+  });
+
+  it("keeps the assistant quiet and shows the turn as open until the final is out", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("hello");
+    t.mic.voiceStop();
+    // Words reported now still belong to the turn and are shown to the app.
+    t.rec().emitResults([{ text: "hello there", final: false }]);
+    expect(t.interims.at(-1)).toBe("hello there");
+    t.rec().emitEnd();
+    expect(t.finals).toEqual(["hello there"]);
+  });
+
+  it("still delivers the final of a turn that had ended when the conversation is stopped", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("goodbye");
+    t.mic.voiceStop();
+    t.controls.stopConversation();
+    expect(t.finals).toEqual(["goodbye"]);
+    FakeSpeechRecognition.settle();
+    vi.advanceTimersByTime(5000);
+    expect(t.finals).toEqual(["goodbye"]);
+    expect(t.rec().open).toBe(false);
+  });
+
+  it("delivers it before the microphone is paused or the transcript is cleared", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("one");
+    t.mic.voiceStop();
+    t.controls.pauseMicrophone();
+    expect(t.finals).toEqual(["one"]);
+
+    await t.controls.resumeMicrophone();
+    FakeSpeechRecognition.settle();
+    t.mic.voiceStart();
+    t.hears("two");
+    t.mic.voiceStop();
+    t.controls.clearTranscription();
+    expect(t.finals).toEqual(["one", "two"]);
+  });
+
+  it("does not throw when destroyed while the final is awaited", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("hello");
+    t.mic.voiceStop();
+    t.controls.destroy();
+    vi.advanceTimersByTime(5000);
+    expect(t.finals).toEqual([]);
+  });
+
+  it("does not wait with listenAhead off: the final is sent at once, as before", async () => {
+    const t = await setup({ listenAhead: false });
+    t.mic.voiceStart();
+    t.hears("hello");
+    t.mic.voiceStop();
+    expect(t.finals).toEqual(["hello"]);
   });
 });
 
@@ -749,6 +1165,19 @@ describe('listening ahead: "always", also while the assistant speaks', () => {
     t.mic.voiceStart();
     t.speechEnds();
     expect(t.finals).toEqual(["stop"]);
+  });
+
+  it("takes no words from before the sound: they may be the assistant's own", async () => {
+    const t = await setup({ listenAhead: "always" });
+    // The assistant's last word, heard through the loudspeaker.
+    t.hears("okay");
+    vi.advanceTimersByTime(500);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.hears("okay my name is Ravi");
+    t.speechEnds();
+    expect(t.finals).toEqual(["my name is Ravi"]);
   });
 
   it("does not count what was heard before the user spoke as an interruption", async () => {

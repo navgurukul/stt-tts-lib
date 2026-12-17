@@ -111,7 +111,11 @@ function fakeVad() {
   return {
     vad: vad as unknown as VADController,
     voiceStart: () => listeners.start.forEach((fn) => fn()),
-    voiceStop: () => listeners.stop.forEach((fn) => fn()),
+    /** The VAD reports the end of speech, and the browser closes the stopped session. */
+    voiceStop: () => {
+      listeners.stop.forEach((fn) => fn());
+      FakeSpeechRecognition.settle();
+    },
   };
 }
 
