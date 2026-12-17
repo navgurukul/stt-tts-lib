@@ -349,6 +349,16 @@ export class ResetSTTLogic {
   /** That session ended before the restart finished; restart once more. */
   private restartAgain = false;
   private lastResultTimestamp: number = 0;
+  /**
+   * `stop()` was asked to wait for the browser's last result: the browser
+   * has been told to stop, and the transcript goes out when it has closed
+   * the session or the wait is over.
+   */
+  private lastResultWait: {
+    since: number;
+    textAtStop: string;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   private freezeCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private sessionStartTime: number = 0;
   private static readonly FREEZE_RESTART_STALL_MS = 2000;
@@ -459,6 +469,19 @@ export class ResetSTTLogic {
 
   public getFullTranscript(): string {
     return this.composeTranscript(true);
+  }
+
+  /** `stop()` is waiting for the browser's last result. */
+  public isAwaitingLastResult(): boolean {
+    return this.lastResultWait !== null;
+  }
+
+  /**
+   * Stop waiting for the browser's last result and send the transcript
+   * now. Does nothing when no `stop()` is waiting.
+   */
+  public deliverPendingTranscript(): void {
+    this.finishStop("asked");
   }
 
   public clearTranscript(): void {
@@ -741,9 +764,12 @@ export class ResetSTTLogic {
       // The old session is over, so anything after this is new speech.
       this.ignoreStaleResults = false;
 
-      // Consumer explicitly stopped — do nothing.
+      // Consumer explicitly stopped — nothing to restart. If the stop is
+      // waiting for the last result, this is the moment: none can follow.
       if (!this.isListening) {
         this.restartStartFailed = false;
+        // Last: the transcript's receiver may start listening again.
+        this.finishStop("closed");
         return;
       }
       // The restart tried to start before the old session had ended. It has
@@ -1045,6 +1071,11 @@ export class ResetSTTLogic {
     preserveTranscript?: boolean;
   }): void {
     if (this.isListening) return;
+    // A stop that is still waiting for its last result belongs to the
+    // session before this one: its transcript goes out first.
+    this.finishStop("asked");
+    // Whoever received that transcript may have started listening again.
+    if (this.isListening) return;
 
     try {
       this.isListening = true;
@@ -1125,7 +1156,19 @@ export class ResetSTTLogic {
     }
   }
 
-  public stop(): void {
+  /**
+   * Stop listening and send the transcript through `onTranscript`, once.
+   *
+   * @param options.lastResultWaitMs Wait up to this long for the browser to
+   *   close the session before the transcript is sent. After `stop()` the
+   *   browser still reports what it makes of the audio it has already taken
+   *   in: often the speaker's last word, sometimes a correction. Without a
+   *   wait (the default) the transcript is sent at once, with the words
+   *   reported so far, and anything reported later is dropped. With a wait,
+   *   `onTranscript` is called later, from a timer or the browser's `end`
+   *   event, and `isListeningActive()` is false meanwhile.
+   */
+  public stop(options?: { lastResultWaitMs?: number }): void {
     if (!this.isListening) return;
 
     try {
@@ -1137,41 +1180,106 @@ export class ResetSTTLogic {
       this.silenceAutoStopScheduled = true;
       this.stopMicTimer();
 
-      // Fold the active session (finals + interim) into the committed
-      // transcript before emitting. This is the one and only place the
-      // consumer-facing `onTranscript` callback is invoked.
-      this.commitCurrentSession();
-      const finalTranscript = this.committedTranscript.trim();
-
-      this.stopBrowserSession();
-
-      this.onLog(
-        `Stopped listening (total mic time: ${(this.micOnTime / 1000).toFixed(
-          1,
-        )}s, restarts: ${this.restartCount})`,
-        "info",
-      );
-      logger.debug(
-        `%c[STT] ⏹️  Explicit STOP — emitting onTranscript once (len=${finalTranscript.length}, silent restarts during session=${this.restartCount})`,
-        "color:#2c3e50;font-weight:bold",
-      );
-
-      // Emit the final transcript exactly once.
-      try {
-        this.onTranscript(finalTranscript);
-      } catch (e) {
-        this.onLog(`onTranscript callback threw: ${e}`, "warning");
-      }
-
-      if (this.onWordsUpdate) {
-        const words = finalTranscript.split(/\s+/).filter((w) => w.length > 0);
-        this.heardWords = words;
+      const waitMs = options?.lastResultWaitMs ?? 0;
+      // Only a session that is open can still report something. During a
+      // silent restart there is none.
+      if (waitMs > 0 && this.isRecognitionRunning && !this.isRestarting) {
+        this.lastResultWait = {
+          since: Date.now(),
+          textAtStop: this.composeTranscript(true),
+          timer: setTimeout(() => this.finishStop("timeout"), waitMs),
+        };
         try {
-          this.onWordsUpdate(words);
-        } catch {}
+          this.recognition.stop();
+        } catch {
+          // The session had already ended: nothing more will come.
+          this.finishStop("closed");
+        }
+        return;
       }
+
+      // Fold the active session (finals + interim) into the committed
+      // transcript before emitting.
+      this.commitCurrentSession();
+      this.stopBrowserSession();
+      this.emitStopped();
     } catch (error) {
       this.onLog(`Failed to stop: ${error}`, "error");
+    }
+  }
+
+  /**
+   * The wait for the browser's last result is over: because the browser
+   * closed the session, because the time is up, or because the caller
+   * asked for the transcript now.
+   */
+  private finishStop(reason: "closed" | "timeout" | "asked"): void {
+    const wait = this.lastResultWait;
+    if (!wait) return;
+    clearTimeout(wait.timer);
+    this.lastResultWait = null;
+    this.clearFreezeCheckTimer();
+    if (reason === "closed") {
+      this.isRecognitionRunning = false;
+    } else {
+      // The session is still closing. What it reports from here on is for
+      // a transcript that has already gone out.
+      this.ignoreStaleResults = true;
+      this.isRecognitionRunning = false;
+    }
+
+    const waited = Date.now() - wait.since;
+    this.commitCurrentSession();
+    const changed = this.committedTranscript.trim() !== wait.textAtStop.trim();
+    const what = changed
+      ? "its last result changed the text"
+      : "the text did not change";
+    this.onLog(
+      reason === "closed"
+        ? `[STT] The recogniser closed ${waited} ms after the stop — ${what}`
+        : reason === "timeout"
+          ? `[STT] The recogniser had not closed ${waited} ms after the stop — sending what it had reported (${what})`
+          : `[STT] Not waiting for the recogniser to close any longer (${waited} ms) — ${what}`,
+      "info",
+    );
+    try {
+      this.emitStopped();
+    } catch (error) {
+      this.onLog(`Failed to stop: ${error}`, "error");
+    }
+  }
+
+  /**
+   * Send the committed transcript: the one and only place the
+   * consumer-facing `onTranscript` callback is invoked.
+   */
+  private emitStopped(): void {
+    const finalTranscript = this.committedTranscript.trim();
+
+    this.onLog(
+      `Stopped listening (total mic time: ${(this.micOnTime / 1000).toFixed(
+        1,
+      )}s, restarts: ${this.restartCount})`,
+      "info",
+    );
+    logger.debug(
+      `%c[STT] ⏹️  Explicit STOP — emitting onTranscript once (len=${finalTranscript.length}, silent restarts during session=${this.restartCount})`,
+      "color:#2c3e50;font-weight:bold",
+    );
+
+    // Emit the final transcript exactly once.
+    try {
+      this.onTranscript(finalTranscript);
+    } catch (e) {
+      this.onLog(`onTranscript callback threw: ${e}`, "warning");
+    }
+
+    if (this.onWordsUpdate) {
+      const words = finalTranscript.split(/\s+/).filter((w) => w.length > 0);
+      this.heardWords = words;
+      try {
+        this.onWordsUpdate(words);
+      } catch {}
     }
   }
 
@@ -1220,6 +1328,10 @@ export class ResetSTTLogic {
 
   public destroy(): void {
     this.clearFreezeCheckTimer();
+    if (this.lastResultWait) {
+      clearTimeout(this.lastResultWait.timer);
+      this.lastResultWait = null;
+    }
     this.isListening = false;
     this.stopMicTimer();
 
