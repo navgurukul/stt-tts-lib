@@ -645,7 +645,11 @@ async function stray(): Promise<void> {
     rows.push({
       scenario: "stray",
       clip: id,
-      strayDelivered: normalise(heard).join(" ").includes(far.words.slice(0, 3).join(" ")),
+      // Any of the far voice's words: the turn starts before the user's
+      // own first word, or has the far voice's opening in it.
+      strayDelivered:
+        normalise(heard).indexOf(said.words[0]) > 0 ||
+        normalise(heard).join(" ").includes(far.words.slice(0, 3).join(" ")),
       finals: session.finals.length,
       leadWordsLost: leadLost,
       wordsLost: missing,
@@ -673,7 +677,11 @@ async function pauses(): Promise<void> {
         const first = say(`${pair}a_${voice}`);
         const second = say(`${pair}b_${voice}`, first.end - now() + gap);
         await sleep(second.end - now() + 4000);
-        const cutOff = session.finals.some((f) => f.t < second.start);
+        // The turn ended in the pause: a final arrived before the second
+        // half began, or (the final of a turn can arrive a little after
+        // the turn has ended) the sentence came in more than one part.
+        const cutOff =
+          session.finals.length > 1 || session.finals.some((f) => f.t < second.start);
         const actualPauseMs = Math.round(second.start - first.end);
         const all = session.finals.map((f) => f.text).join(" | ");
         const { missing } = compare([...first.words, ...second.words], all);

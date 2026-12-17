@@ -532,6 +532,91 @@ describe("listening ahead: a first word the VAD did not notice", () => {
     expect(t.finals).toEqual(["one two three"]);
   });
 
+  it("keeps a first word the recogniser had already settled when the VAD noticed the next one", async () => {
+    const t = await setup();
+    // Chrome settles single words in the middle of a sentence: "one" is
+    // reported and settled before the VAD notices "two".
+    t.rec().emitStart();
+    t.rec().emitResults([{ text: "one", final: false }]);
+    vi.advanceTimersByTime(500);
+    t.rec().emitResults([{ text: "One", final: true }]);
+    vi.advanceTimersByTime(400);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.rec().emitResults([
+      { text: "One", final: true },
+      { text: "two three", final: false },
+    ]);
+    t.speechEnds();
+    expect(t.finals).toEqual(["One two three"]);
+  });
+
+  it("leaves out the end of a sentence that was going on before the turn could have begun", async () => {
+    const t = await setup();
+    // A far voice the VAD does not hear says "wait, tell me about that".
+    // The recogniser reports it word by word and has not settled it when
+    // the user speaks, 0.6 s after its last word.
+    t.rec().emitStart();
+    t.rec().emitResults([{ text: "wait tell", final: false }]);
+    vi.advanceTimersByTime(300);
+    t.rec().emitResults([{ text: "wait tell me", final: false }]);
+    vi.advanceTimersByTime(300);
+    t.rec().emitResults([{ text: "wait tell me about", final: false }]);
+    vi.advanceTimersByTime(300);
+    t.rec().emitResults([{ text: "wait tell me about that", final: false }]);
+    vi.advanceTimersByTime(600);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.rec().emitResults([{ text: "wait tell me about that my name is Ravi", final: false }]);
+    t.speechEnds();
+    expect(t.finals).toEqual(["my name is Ravi"]);
+    expect(t.logs.join("\n")).not.toContain("The turn begins with words");
+  });
+
+  it("keeps a first word that came after such a sentence and a quiet moment", async () => {
+    const t = await setup();
+    t.rec().emitStart();
+    t.rec().emitResults([{ text: "wait tell", final: false }]);
+    vi.advanceTimersByTime(300);
+    t.rec().emitResults([{ text: "wait tell me", final: false }]);
+    vi.advanceTimersByTime(300);
+    t.rec().emitResults([{ text: "wait tell me about that", final: false }]);
+    // The far voice stops. 0.6 s later the user's "one", which the VAD
+    // misses; it notices "two".
+    vi.advanceTimersByTime(600);
+    t.rec().emitResults([{ text: "wait tell me about that one", final: false }]);
+    vi.advanceTimersByTime(400);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.rec().emitResults([{ text: "wait tell me about that one two three", final: false }]);
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two three"]);
+  });
+
+  it("keeps an unsettled first word that follows settled words", async () => {
+    const t = await setup();
+    t.rec().emitStart();
+    t.rec().emitResults([{ text: "Tell me about that.", final: true }]);
+    vi.advanceTimersByTime(3000);
+    t.rec().emitResults([
+      { text: "Tell me about that.", final: true },
+      { text: "one", final: false },
+    ]);
+    vi.advanceTimersByTime(400);
+    t.mic.soundStart();
+    vi.advanceTimersByTime(300);
+    t.mic.voiceStart();
+    t.rec().emitResults([
+      { text: "Tell me about that.", final: true },
+      { text: "one two three", final: false },
+    ]);
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two three"]);
+  });
+
   it("follows the app's own pause length", async () => {
     const t = await setup({ vad: { minSilenceMs: 400 } });
     t.hears("one");

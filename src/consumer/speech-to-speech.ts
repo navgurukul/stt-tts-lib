@@ -87,6 +87,13 @@ const LISTEN_AHEAD_HISTORY_MS = 3000;
  * with so little speech in it is not this speaker.
  */
 const TURN_REACH_BACK_MS = 2500;
+/**
+ * Words reported before the VAD noticed a sound are taken into a turn only
+ * as a new utterance: the recogniser had added no word for this long
+ * before the first of them. Words that carry on from earlier ones are the
+ * end of somebody else's sentence.
+ */
+const EARLY_WORDS_QUIET_MS = 500;
 /** The VAD notices a sound about this long after it began. */
 const SOUND_NOTICE_MS = 100;
 /**
@@ -94,7 +101,8 @@ const SOUND_NOTICE_MS = 100;
  * VAD has confirmed also takes the words the recogniser reported up to one
  * such pause before the VAD noticed a sound: the VAD can miss a soft first
  * word ("one" of "one two three"), and a gap shorter than the pause that
- * ends a turn does not start a new one either.
+ * ends a turn does not start a new one either. Only a new utterance: see
+ * `EARLY_WORDS_QUIET_MS`.
  */
 const DEFAULT_TURN_PAUSE_MS = 1200;
 /**
@@ -598,20 +606,46 @@ export function createSpeechToSpeechControls(
     // Text heard by a session that is no longer open is not in the
     // transcript any more.
     if (!stt.isListeningActive()) waitingHeard = [];
-    const from = Date.now() - beganAgoMs;
+    const now = Date.now();
+    const from = now - beganAgoMs;
     turnBaseline = heardBy(from);
-    if (soundBeganAt !== null && from < soundBeganAt) {
-      // Words reported before the VAD noticed any sound: say so, with the
-      // time, so that a log shows how often and how early this happens.
+    // When the VAD noticed the sound, or at the latest could have.
+    const soundAt = soundBeganAt ?? now - minSpeechMs;
+    if (from < soundAt) {
+      // The turn reaches back before the sound, for a first word the VAD
+      // missed. Only for a new utterance: words that follow earlier ones
+      // without a quiet moment carry on a sentence that began before this
+      // turn could have, somebody else's.
+      let lastWordAt = -Infinity;
+      let seen = "";
+      let reachTo = from;
+      for (const entry of waitingHeard) {
+        if (entry.at > soundAt) break;
+        const words = spokenWords(entry.text).join(" ");
+        if (words === seen) continue;
+        seen = words;
+        // Text that went away (a new recogniser session) is not a word.
+        if (!words) continue;
+        if (entry.at > from) {
+          if (entry.at - lastWordAt >= EARLY_WORDS_QUIET_MS) break;
+          reachTo = entry.at;
+        }
+        lastWordAt = entry.at;
+      }
+      turnBaseline = heardBy(reachTo);
+      // Whether the recogniser has settled the words says nothing here:
+      // Chrome settles single words in the middle of a sentence.
+      // Say when early words are taken, with the time, so that a log
+      // shows how often and how early this happens.
       const early = waitingHeard.find(
         (entry) =>
-          entry.at > from &&
-          entry.at <= soundBeganAt! &&
+          entry.at > reachTo &&
+          entry.at <= soundAt &&
           spokenWords(textAfter(entry.text, turnBaseline)).length > 0,
       );
       if (early) {
         log(
-          `[Listen-ahead] The turn begins with words the recogniser reported ${Math.round(soundBeganAt - early.at)} ms before the voice detector noticed a sound`,
+          `[Listen-ahead] The turn begins with words the recogniser reported ${Math.round(soundAt - early.at)} ms before the voice detector noticed a sound`,
           "info",
         );
       }
