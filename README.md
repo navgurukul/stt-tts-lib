@@ -711,7 +711,7 @@ In `vad` mode the same `onError` also reports problems with voice detection, whi
 
 | `code`          | When                                                                                                                                         |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not-allowed`   | The microphone permission was denied. `startTranscription()` resolves `false`; call it again after the user allows the microphone.              |
+| `not-allowed`   | The microphone permission was denied. `startTranscription()` resolves `false`; call it again after the user allows the microphone. If the user chose Block, the browser does not ask a second time: tell them to allow the microphone from the icon beside the address bar. |
 | `audio-capture` | No working microphone, or during the conversation the microphone was lost or audio stopped arriving and could not be brought back. Listening has stopped. |
 | `vad-failed`    | Voice detection itself could not load or start (for example the `/vad/` or `/ort/` files are missing). `message` carries the reason.          |
 
