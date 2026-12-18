@@ -23,10 +23,15 @@ export type {
   ResetStats,
 } from "./reset-stt-logic.js";
 
-export { VADController, VoiceActivityDetector } from "./vad-controller.js";
+export {
+  VADController,
+  VoiceActivityDetector,
+  describeVadFailure,
+} from "./vad-controller.js";
 export type {
   VADControllerOptions,
   VadAssetPaths,
+  VadFailure,
 } from "./vad-controller.js";
 
 export { STTLogic } from "./stt-logic.js";
