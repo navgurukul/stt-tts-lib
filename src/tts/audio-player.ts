@@ -39,7 +39,14 @@ export interface AudioPlayerConfig {
 export interface QueuedAudio {
   audioData: Float32Array;
   sampleRate: number;
+  /**
+   * `"filler"` for the short "hmm, let me think" clips the library makes
+   * while the user is speaking. Everything else is the assistant's reply.
+   */
+  kind?: QueuedAudioKind;
 }
+
+export type QueuedAudioKind = "filler";
 
 export type AudioPlayerStatusCallback = (status: string) => void;
 export type PlayingStateCallback = (playing: boolean) => void;
@@ -315,7 +322,11 @@ export class AudioPlayer {
    * Add audio to the queue
    * Note: If user is speaking, audio is queued but NOT played until user stops
    */
-  addAudioIntoQueue(audioData: Float32Array, sampleRate?: number): void {
+  addAudioIntoQueue(
+    audioData: Float32Array,
+    sampleRate?: number,
+    kind?: QueuedAudioKind,
+  ): void {
     const rate =
       typeof sampleRate === "number" && Number.isFinite(sampleRate)
         ? sampleRate
@@ -324,6 +335,7 @@ export class AudioPlayer {
       audioData,
       sampleRate: rate,
     };
+    if (kind) audio.kind = kind;
     this.audioQueue.push(audio);
     this.notifyQueueChange();
     this.log(
@@ -395,7 +407,7 @@ export class AudioPlayer {
         if (audio) {
           this.notifyQueueChange();
           this.setPlayingState(true);
-          await this.play(audio.audioData, audio.sampleRate);
+          await this.play(audio.audioData, audio.sampleRate, audio.kind);
         }
       }
     } catch (error) {
@@ -410,7 +422,11 @@ export class AudioPlayer {
   /**
    * Play audio data directly
    */
-  async play(audioData: Float32Array, sampleRate: number): Promise<void> {
+  async play(
+    audioData: Float32Array,
+    sampleRate: number,
+    kind?: QueuedAudioKind,
+  ): Promise<void> {
     const ctx = this.getAudioContext();
 
     if (ctx.state === "suspended") {
@@ -450,6 +466,7 @@ export class AudioPlayer {
     gainNode.connect(ctx.destination);
 
     this.activeClip = { audioData, sampleRate: rate };
+    if (kind) this.activeClip.kind = kind;
     this.activeClipStartedAt = ctx.currentTime;
     this.currentSource = source;
     source.start(0);
@@ -479,10 +496,12 @@ export class AudioPlayer {
       );
       const rest = clip.audioData.subarray(played);
       if (rest.length > clip.sampleRate * 0.03) {
-        this.audioQueue.unshift({
+        const tail: QueuedAudio = {
           audioData: new Float32Array(rest),
           sampleRate: clip.sampleRate,
-        });
+        };
+        if (clip.kind) tail.kind = clip.kind;
+        this.audioQueue.unshift(tail);
         this.notifyQueueChange();
       }
     }
@@ -543,6 +562,54 @@ export class AudioPlayer {
       this.notifyQueueChange();
       this.log(
         `[AudioPlayer] Barge-in: removed ${drop} agent clip(s), ${this.audioQueue.length} remaining in queue`,
+      );
+    }
+    this.queuePlaybackHalted = false;
+  }
+
+  /**
+   * A false alarm: drop the fillers queued after the first `queuedBefore`
+   * clips. They were made for a turn that did not happen.
+   */
+  discardFillers(queuedBefore = 0): void {
+    const keep = Number.isFinite(queuedBefore) ? Math.max(0, queuedBefore) : 0;
+    const before = this.audioQueue.length;
+    this.audioQueue = this.audioQueue.filter(
+      (clip, index) => index < keep || clip.kind !== "filler",
+    );
+    if (this.audioQueue.length !== before) this.notifyQueueChange();
+  }
+
+  /** How many queued clips belong to the assistant's reply (not fillers). */
+  getAgentQueueSize(): number {
+    let count = 0;
+    for (const clip of this.audioQueue) {
+      if (clip.kind !== "filler") count += 1;
+    }
+    return count;
+  }
+
+  /**
+   * The user interrupted: stop what is sounding and drop every queued clip
+   * of the assistant's reply, wherever it sits in the queue. Fillers made
+   * for the user's new turn are kept.
+   *
+   * `queuedBefore` is how many clips were queued when the interruption
+   * began. Those are dropped whatever they are: a filler among them
+   * belongs to the turn before, not to the new one.
+   */
+  discardAgentAudio(queuedBefore = 0): void {
+    this.stop();
+    const before = this.audioQueue.length;
+    const stale = Number.isFinite(queuedBefore) ? Math.max(0, queuedBefore) : 0;
+    this.audioQueue = this.audioQueue.filter(
+      (clip, index) => index >= stale && clip.kind === "filler",
+    );
+    const dropped = before - this.audioQueue.length;
+    if (dropped > 0) {
+      this.notifyQueueChange();
+      this.log(
+        `[AudioPlayer] Barge-in: removed ${dropped} agent clip(s), ${this.audioQueue.length} remaining in queue`,
       );
     }
     this.queuePlaybackHalted = false;
@@ -669,8 +736,11 @@ export const sharedAudioPlayer = {
   getInstance: () => AudioPlayer.getInstance(),
 
   /** Add audio to the shared queue */
-  addAudioIntoQueue: (audioData: Float32Array, sampleRate?: number) =>
-    AudioPlayer.getInstance().addAudioIntoQueue(audioData, sampleRate),
+  addAudioIntoQueue: (
+    audioData: Float32Array,
+    sampleRate?: number,
+    kind?: QueuedAudioKind,
+  ) => AudioPlayer.getInstance().addAudioIntoQueue(audioData, sampleRate, kind),
 
   /** Play audio directly */
   play: (audioData: Float32Array, sampleRate: number) =>
@@ -703,6 +773,17 @@ export const sharedAudioPlayer = {
   /** Remove first N queue items (smart barge-in agent discard) */
   discardQueuedBefore: (count: number) =>
     AudioPlayer.getInstance().discardQueuedBefore(count),
+
+  /** Drop every queued clip of the assistant's reply; keep fillers */
+  discardAgentAudio: (queuedBefore?: number) =>
+    AudioPlayer.getInstance().discardAgentAudio(queuedBefore),
+
+  /** Drop fillers queued after the first `queuedBefore` clips */
+  discardFillers: (queuedBefore?: number) =>
+    AudioPlayer.getInstance().discardFillers(queuedBefore),
+
+  /** Queued clips of the assistant's reply (fillers not counted) */
+  getAgentQueueSize: () => AudioPlayer.getInstance().getAgentQueueSize(),
 
   /** Wait for completion */
   waitForQueueCompletion: () =>

@@ -25,10 +25,106 @@ import type {
   SpeechToSpeechHandlers,
   SpeechToSpeechInitConfig,
   SpeechToSpeechUseOptions,
+  SpeechToSpeechVadConfig,
 } from "./types.js";
 
 const DEFAULT_MAX_HISTORY_TURNS = 10;
-const INTERRUPT_WORDS = new Set(["stop", "wait", "no", "hey", "hold"]);
+/**
+ * Single words that interrupt the assistant on their own. English, and the
+ * Hindi equivalents in Devanagari and as the recogniser spells them in
+ * Latin letters.
+ */
+const INTERRUPT_WORDS = [
+  "stop",
+  "wait",
+  "no",
+  "hey",
+  "hold",
+  "pause",
+  "रुको",
+  "रुकिए",
+  "रुक",
+  "बस",
+  "नहीं",
+  "ruko",
+  "rukiye",
+  "ruk",
+  "bas",
+  "nahi",
+  "nahin",
+];
+
+/**
+ * How much speech the VAD must hear before it reports that the user is
+ * speaking, in a conversation. The VAD's own default of 400 ms never
+ * reports a lone "no", "stop" or "wait" (200 to 350 ms of speech), so such
+ * a word could neither interrupt the assistant nor start a turn.
+ */
+const CONVERSATION_MIN_SPEECH_MS = 250;
+
+/** The app's VAD options, with the conversation default filled in. */
+export function conversationVadOptions(
+  vad: SpeechToSpeechVadConfig | undefined,
+): SpeechToSpeechVadConfig {
+  return {
+    ...vad,
+    minSpeechMs: vad?.minSpeechMs ?? CONVERSATION_MIN_SPEECH_MS,
+  };
+}
+
+/**
+ * The words of a transcript, lower-cased, without punctuation. Letters,
+ * combining marks and digits of every script are kept: Devanagari words
+ * are words too.
+ */
+function spokenWords(transcript: string): string[] {
+  const text = transcript.normalize("NFC").toLowerCase();
+  return roughWords(text)
+    .map((word) => word.replace(/[^\p{L}\p{M}\p{N}']/gu, ""))
+    .filter(Boolean);
+}
+
+/**
+ * Splits text into words. Chinese, Japanese and Thai are written without
+ * spaces, so where the browser can find word boundaries itself it does;
+ * otherwise words are what stands between spaces.
+ */
+function roughWords(text: string): string[] {
+  const Segmenter = (
+    Intl as unknown as {
+      Segmenter?: new (
+        locale: undefined,
+        options: { granularity: "word" },
+      ) => {
+        segment(input: string): Iterable<{ segment: string; isWordLike?: boolean }>;
+      };
+    }
+  ).Segmenter;
+  const runs = text.trim().split(/\s+/);
+  if (!Segmenter) return runs;
+  const segmenter = new Segmenter(undefined, { granularity: "word" });
+  const words: string[] = [];
+  for (const run of runs) {
+    // Only for those scripts: elsewhere the segmenter would also split
+    // "uh-huh" in two and make a murmur look like a sentence.
+    if (!UNSPACED_SCRIPT.test(run)) {
+      words.push(run);
+      continue;
+    }
+    let parts = 0;
+    for (const part of segmenter.segment(run)) {
+      if (part.isWordLike) {
+        words.push(part.segment);
+        parts += 1;
+      }
+    }
+    if (parts === 0) words.push(run);
+  }
+  return words;
+}
+
+const UNSPACED_SCRIPT =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
 function trimHistory(
   turns: SpeechConversationTurn[],
@@ -63,7 +159,7 @@ export async function initializeSpeechToSpeech(
   speechRuntime.vad?.destroy();
   speechRuntime.vad = null;
   if (sttMode === "vad") {
-    speechRuntime.vad = new VADController(vadOptions);
+    speechRuntime.vad = new VADController(conversationVadOptions(vadOptions));
     await speechRuntime.vad.prepare();
   }
 }
@@ -131,8 +227,16 @@ export function createSpeechToSpeechControls(
   let bargeHold = false;
   /** Full transcript when smart barge-in started — only count new words as interrupt. */
   let bargeTranscriptBaseline = "";
-  /** Queue length right after pausing agent audio; older clips are dropped on confirmed barge. */
-  let bargeAgentQueueLength = 0;
+  /**
+   * Clips queued when the interruption began (the paused reply, and any
+   * filler left from the turn before). All of them go on a confirmed
+   * interrupt; fillers queued after this point are for the new turn.
+   */
+  let bargeQueuedBefore = 0;
+  /** Reply clips queued when the user began to speak (VAD mode). */
+  let agentQueueAtVoiceStart = 0;
+  /** `onBargeIn` has already fired for the utterance in progress. */
+  let bargeInAnnounced = false;
   /** VAD ended but final not yet emitted — keep filler queue paused; suppress playback barge. */
   let holdPlaybackUntilFinal = false;
   /** Consumer paused Web Speech; VAD stays open. */
@@ -328,14 +432,41 @@ export function createSpeechToSpeechControls(
     return true;
   };
 
+  const extraInterruptWords = Array.isArray(stsConfig.interruptWords)
+    ? stsConfig.interruptWords
+    : [];
+  const interruptWords = new Set<string>();
+  for (const entry of [...INTERRUPT_WORDS, ...extraInterruptWords]) {
+    if (typeof entry !== "string") continue;
+    const words = spokenWords(entry);
+    // One word per entry. Two or more words interrupt anyway, and "hold
+    // on" must not make a lone "on" an interruption.
+    if (words.length === 1) interruptWords.add(words[0]);
+  }
+
+  /** A player written against an older version may lack the newer methods. */
+  const agentQueueSize = (): number =>
+    typeof player.getAgentQueueSize === "function"
+      ? player.getAgentQueueSize()
+      : 0;
+  const discardAgentAudio = (queuedBefore: number) => {
+    if (typeof player.discardAgentAudio === "function") {
+      player.discardAgentAudio(queuedBefore);
+    } else {
+      player.discardQueuedBefore(queuedBefore);
+    }
+  };
+  /** The reply is over: tell the app, and stop anything still being synthesised. */
+  const announceBargeIn = () => {
+    speechRuntime.bargeEpoch += 1;
+    bargeInAnnounced = true;
+    handlers.onBargeIn?.();
+  };
+
   const isRealInterrupt = (transcript: string): boolean => {
-    const words = transcript
-      .trim()
-      .split(/\s+/)
-      .map((word) => word.toLowerCase().replace(/[^a-z']/g, ""))
-      .filter(Boolean);
+    const words = spokenWords(transcript);
     if (words.length >= 2) return true;
-    return words.length === 1 && INTERRUPT_WORDS.has(words[0]);
+    return words.length === 1 && interruptWords.has(words[0]);
   };
 
   const resumeAfterFalseBarge = () => {
@@ -346,7 +477,13 @@ export function createSpeechToSpeechControls(
     handlers.onInterimTranscript?.("");
     bargeHold = false;
     bargeTranscriptBaseline = "";
-    bargeAgentQueueLength = 0;
+    // No filler for a turn that did not happen: none still to come, and
+    // none of those already queued for it.
+    stt.cancelPendingFillers();
+    if (typeof player.discardFillers === "function") {
+      player.discardFillers(bargeQueuedBefore);
+    }
+    bargeQueuedBefore = 0;
     internalSpeechState.setSpeaking(false);
     handlers.onSpeakingChange?.(false);
     log("[Barge-in] Not enough speech — resuming audio", "info");
@@ -355,9 +492,11 @@ export function createSpeechToSpeechControls(
   const confirmBarge = () => {
     bargeHold = false;
     bargeTranscriptBaseline = "";
-    player.discardQueuedBefore(bargeAgentQueueLength);
-    bargeAgentQueueLength = 0;
-    handlers.onBargeIn?.();
+    // Everything the assistant had queued is now out of date, including
+    // what was synthesised while the user was interrupting.
+    discardAgentAudio(bargeQueuedBefore);
+    bargeQueuedBefore = 0;
+    announceBargeIn();
     log(
       "[Barge-in] Interrupt confirmed — agent audio removed, filler queue kept",
       "info",
@@ -388,12 +527,11 @@ export function createSpeechToSpeechControls(
       player.pauseKeepingPosition();
       bargeHold = true;
       bargeTranscriptBaseline = stt.getFullTranscript().trim();
-      bargeAgentQueueLength = player.getQueueSize();
+      bargeQueuedBefore = player.getQueueSize();
       log("[Barge-in] Paused audio — listening for a real interrupt", "info");
     } else if (duringPlayback) {
       player.stopAndClear();
-      bargeAgentQueueLength = 0;
-      handlers.onBargeIn?.();
+      announceBargeIn();
       log("[Barge-in] Stopped audio", "info");
     }
     internalSpeechState.setSpeaking(true);
@@ -501,12 +639,17 @@ export function createSpeechToSpeechControls(
       );
     }
 
+    bargeInAnnounced = false;
+    agentQueueAtVoiceStart = agentQueueSize();
+
     if (
       bargeIn &&
       player.isPlaying() &&
       !holdPlaybackUntilFinal
     ) {
       beginBargeDuringPlayback();
+      // An instant barge has just emptied the queue.
+      agentQueueAtVoiceStart = agentQueueSize();
       if (!manualMode) {
         beginUserUtterance();
       }
@@ -533,6 +676,32 @@ export function createSpeechToSpeechControls(
       return;
     }
 
+    if (
+      bargeIn &&
+      conversationActive &&
+      stt.isListeningActive() &&
+      agentQueueSize() > agentQueueAtVoiceStart
+    ) {
+      // More of the assistant's reply arrived while the user was speaking:
+      // the assistant was between two sentences when they began, so
+      // nothing was sounding and no interrupt was started.
+      const heard = stt.getFullTranscript();
+      const interrupts = smartBargeIn
+        ? isRealInterrupt(heard)
+        : spokenWords(heard).length > 0;
+      if (interrupts) {
+        discardAgentAudio(0);
+        if (!bargeInAnnounced) announceBargeIn();
+        log(
+          "[Barge-in] Spoke over a reply in progress — its remaining audio removed",
+          "info",
+        );
+      }
+      // One ordinary word said into silence is far more likely an answer
+      // ("yes", "five") than a noise: it stays a turn of its own, and the
+      // reply is left alone, as before.
+    }
+
     holdPlaybackUntilFinal = true;
     handlers.onSpeakingChange?.(false);
     if (!conversationActive || !stt.isListeningActive()) return;
@@ -545,7 +714,7 @@ export function createSpeechToSpeechControls(
   if (!manualMode) {
     try {
       if (!micVad) {
-        micVad = new VADController(stsConfig.stt.vad);
+        micVad = new VADController(conversationVadOptions(stsConfig.stt.vad));
         speechRuntime.vad = micVad;
       }
       vadUnsubs.push(
@@ -589,8 +758,8 @@ export function createSpeechToSpeechControls(
 
   const resetSessionFlags = () => {
     bargeHold = false;
+    bargeQueuedBefore = 0;
     bargeTranscriptBaseline = "";
-    bargeAgentQueueLength = 0;
     holdPlaybackUntilFinal = false;
     micPaused = false;
     resumeWebSpeech = false;
@@ -672,7 +841,7 @@ export function createSpeechToSpeechControls(
         manualTranscriptionOpen && stt.isListeningActive();
       manualTranscriptionOpen = false;
       bargeHold = false;
-      bargeAgentQueueLength = 0;
+      bargeQueuedBefore = 0;
       manualBargeListen = false;
       if (stt.isListeningActive()) {
         stt.pauseMicrophone();

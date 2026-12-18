@@ -27,7 +27,7 @@
 import { globalSingleton } from "../internal/global-singleton.js";
 import { logger } from "../internal/logger.js";
 import { TtsSession, HF_BASE, PATH_MAP, WASM_BASE } from "@realtimex/piper-tts-web";
-import { AudioPlayer, sharedAudioPlayer } from "./audio-player";
+import { AudioPlayer, sharedAudioPlayer, type QueuedAudioKind } from "./audio-player";
 import { ensureWasmCached, type WasmPaths } from "./wasm-cache.js";
 import {
   ensureVoiceStored,
@@ -150,13 +150,17 @@ export class TTSLogic {
   /**
    * Add audio to the queue (uses shared player by default, or custom if set)
    */
-  addInternalAudioToQueue(audio: Float32Array, sampleRate?: number): void {
+  addInternalAudioToQueue(
+    audio: Float32Array,
+    sampleRate?: number,
+    kind?: QueuedAudioKind,
+  ): void {
     if (this.audioPlayer) {
       // Use custom player if explicitly set
-      this.audioPlayer.addAudioIntoQueue(audio, sampleRate);
+      this.audioPlayer.addAudioIntoQueue(audio, sampleRate, kind);
     } else if (this.useSharedPlayer) {
       // Use shared singleton player
-      sharedAudioPlayer.addAudioIntoQueue(audio, sampleRate);
+      sharedAudioPlayer.addAudioIntoQueue(audio, sampleRate, kind);
     }
   }
 
@@ -380,12 +384,15 @@ export class TTSLogic {
   /**
    * Synthesize text and add to queue (uses shared player by default)
    */
-  async synthesizeAndAddToQueue(text: string): Promise<void> {
+  async synthesizeAndAddToQueue(
+    text: string,
+    kind?: QueuedAudioKind,
+  ): Promise<void> {
     if (!this.audioPlayer && !this.useSharedPlayer) {
       throw new Error("No AudioPlayer set and shared player is disabled");
     }
     const result = await this.synthesize(text);
-    this.addInternalAudioToQueue(result.audio, result.sampleRate);
+    this.addInternalAudioToQueue(result.audio, result.sampleRate, kind);
   }
 
   /**
