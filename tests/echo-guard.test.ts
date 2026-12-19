@@ -642,6 +642,27 @@ describe("the echo guard and a lone stop word heard by the recogniser", () => {
     expect(t.finals).toEqual(["no"]);
   });
 
+  // A pause that turned out to be the assistant's own voice is no
+  // evidence of a voice at the microphone, unlike any other false pause.
+  it("does not believe a stop word after a pause for the assistant's own echo", async () => {
+    const t = await always();
+    t.state.said = ["First, the sun heats the oceans.", "No."];
+    t.assistantSpeaks();
+    t.state.user = 0.3; // something louder than the echo
+    vi.advanceTimersByTime(300);
+    t.voiceStart();
+    expect(t.paused.length).toBe(1);
+    t.hears("first the sun"); // and the recogniser wrote the assistant's words
+    t.state.user = 0;
+    vi.advanceTimersByTime(600);
+    t.voiceStop(); // its own echo: the reply carries on
+    t.assistantSpeaks(1000);
+    t.hears("first the sun no"); // the assistant's own "No."
+    vi.advanceTimersByTime(2000);
+    expect(t.paused.length).toBe(1);
+    expect(t.finals).toEqual([]);
+  });
+
   it("does not believe it when that voice was more than 2.2 s before the report", async () => {
     const t = await always();
     t.assistantSpeaks();

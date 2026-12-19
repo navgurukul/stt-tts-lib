@@ -19,6 +19,7 @@ vi.mock("onnxruntime-web/wasm", () => ({ env: { wasm: {} } }));
 
 import {
   createSpeechToSpeechControls,
+  isRunOf,
   textAfter,
 } from "../src/consumer/speech-to-speech";
 import { speechRuntime } from "../src/consumer/runtime";
@@ -1610,6 +1611,123 @@ describe('listening ahead: "always", a stop word the assistant has just said its
     const audio = new Float32Array(4);
     t.controls.enqueueAudioIntoPlayer(audio, 22050, "No.");
     expect(t.player.enqueued).toEqual([[audio, 22050, "No."]]);
+  });
+});
+
+describe("words that follow one another in what the assistant said", () => {
+  const said = "first the sun heats the oceans and the water turns into vapour".split(" ");
+
+  it("finds a run of two or more words, anywhere", () => {
+    expect(isRunOf(["first", "the", "sun"], said)).toBe(true);
+    expect(isRunOf(["into", "vapour"], said)).toBe(true);
+    expect(isRunOf(said, said)).toBe(true);
+  });
+
+  it("does not take one word, words in another order, or a run with a word of the user's in it", () => {
+    expect(isRunOf(["sun"], said)).toBe(false);
+    expect(isRunOf(["sun", "the", "first"], said)).toBe(false);
+    expect(isRunOf(["the", "sun", "wait"], said)).toBe(false);
+    expect(isRunOf(["the", "oceans"], [])).toBe(false);
+    expect(isRunOf([...said, "stop"], said)).toBe(false);
+  });
+
+  it("lets a longer word be one letter out, and a short one not", () => {
+    expect(isRunOf(["into", "vapor"], said)).toBe(true); // one letter fewer
+    expect(isRunOf(["the", "oceans", "end"], said)).toBe(false); // "and"
+    expect(isRunOf(["the", "son"], said)).toBe(false);
+    expect(isRunOf(["heats", "the", "motions"], said)).toBe(false); // two letters
+  });
+
+  it("takes words a recogniser writes the same way", () => {
+    expect(isRunOf(["i", "no"], ["i", "know", "that"])).toBe(true);
+  });
+});
+
+describe('listening ahead: "always", a pause for the assistant\'s own voice', () => {
+  // The recogniser hears the loudspeaker, and something (an echo guard
+  // that was fooled, a detector that took the echo for speech) has paused
+  // the reply. The words heard are then the assistant's own.
+  const resumed = (t: Awaited<ReturnType<typeof setup>>) =>
+    t.logs.filter((line) => line.includes("Not enough speech")).length;
+  const echoes = (t: Awaited<ReturnType<typeof setup>>) =>
+    t.logs.filter((line) => line.includes("taken for its echo")).length;
+  /** The VAD pauses the reply, the recogniser reports `heard`, the sound ends. */
+  const pausedFor = async (said: string[], heard: string) => {
+    const t = await setup({ listenAhead: "always" });
+    t.player.said = said;
+    t.player.starts();
+    vi.advanceTimersByTime(1000);
+    t.mic.voiceStart();
+    expect(t.player.pauses).toBe(1);
+    t.hears(heard);
+    vi.advanceTimersByTime(600);
+    t.speechEnds();
+    return t;
+  };
+  const REPLY = [
+    "The water cycle describes how water moves around our planet.",
+    "First, the sun heats the oceans and the water turns into vapour.",
+  ];
+
+  it("lets the reply carry on when the words heard are a run of its own", async () => {
+    const t = await pausedFor(REPLY, "first the sun");
+    expect(t.barges).toHaveLength(0);
+    expect(t.finals).toEqual([]);
+    expect(echoes(t)).toBe(1);
+    expect(resumed(t)).toBe(1);
+    expect(t.player.discards).toBe(0);
+    expect(t.player.askedFor).toEqual([8000]);
+  });
+
+  it("does so for a run that goes from one clip into the next", async () => {
+    const t = await pausedFor(REPLY, "our planet first the sun");
+    expect(t.barges).toHaveLength(0);
+    expect(echoes(t)).toBe(1);
+  });
+
+  it("is an interruption as soon as one word is not the assistant's", async () => {
+    const t = await pausedFor(REPLY, "first the sun wait");
+    expect(t.barges).toHaveLength(1);
+    expect(t.finals).toEqual(["first the sun wait"]);
+    expect(echoes(t)).toBe(0);
+  });
+
+  it("is an interruption when the user says other words", async () => {
+    const t = await pausedFor(REPLY, "can you explain that again");
+    expect(t.barges).toHaveLength(1);
+    expect(t.finals).toEqual(["can you explain that again"]);
+  });
+
+  it("leaves a single stop word to the rules for single words", async () => {
+    const t = await pausedFor(["Stop the tap.", "Then wait."], "stop");
+    expect(t.barges).toHaveLength(1);
+    expect(t.finals).toEqual(["stop"]);
+  });
+
+  it("is an interruption with a player that does not keep track of its words", async () => {
+    const t = await setup({ listenAhead: "always" });
+    t.player.said = REPLY;
+    delete (t.player as Partial<typeof t.player>).getRecentlySpokenText;
+    t.player.starts();
+    vi.advanceTimersByTime(1000);
+    t.mic.voiceStart();
+    t.hears("first the sun");
+    vi.advanceTimersByTime(600);
+    t.speechEnds();
+    expect(t.barges).toHaveLength(1);
+  });
+
+  it("keeps the recogniser open afterwards, and a real interruption still works", async () => {
+    const t = await pausedFor(REPLY, "first the sun");
+    expect(t.rec().open).toBe(true);
+    t.player.starts();
+    vi.advanceTimersByTime(1000);
+    t.mic.voiceStart();
+    t.hears("first the sun no that is wrong");
+    vi.advanceTimersByTime(600);
+    t.speechEnds();
+    expect(t.barges).toHaveLength(1);
+    expect(t.finals).toEqual(["no that is wrong"]);
   });
 });
 

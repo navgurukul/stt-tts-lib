@@ -147,6 +147,12 @@ const INTERRUPT_WORD_EVIDENCE_MS = 2200;
  */
 const INTERRUPT_WORD_OWN_WORDS_MS = 3000;
 /**
+ * Words heard while a reply is paused are compared with what the
+ * assistant said in the clips that sounded within this long. The
+ * recogniser reports words late, and the pause itself takes a moment.
+ */
+const OWN_ECHO_WINDOW_MS = 8000;
+/**
  * What a recogniser may write when it is the assistant that speaks: words
  * in one group count as the same word. Each group also joins the two
  * scripts a Hindi word is written in.
@@ -175,6 +181,35 @@ function soundsLike(spoken: string, stop: string): boolean {
     spoken.startsWith(stop) &&
     spoken.length - stop.length <= 4
   );
+}
+
+/** The same word, one written the same way, or one letter apart ("sun", "son" is not: too short). */
+function nearlySameWord(a: string, b: string): boolean {
+  if (a === b) return true;
+  for (const group of SOUND_ALIKE) {
+    if (group.includes(a) && group.includes(b)) return true;
+  }
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length < 4 || long.length - short.length > 1) return false;
+  let i = 0;
+  while (i < short.length && short[i] === long[i]) i += 1;
+  // One letter changed, or one letter more in the longer word.
+  const rest = short.length === long.length ? i + 1 : i;
+  return short.slice(rest) === long.slice(i + 1);
+}
+
+/**
+ * Are the words in `heard`, two or more, a run of consecutive words in
+ * `said`? Exported for tests.
+ */
+export function isRunOf(heard: string[], said: string[]): boolean {
+  if (heard.length < 2 || heard.length > said.length) return false;
+  for (let from = 0; from + heard.length <= said.length; from += 1) {
+    let k = 0;
+    while (k < heard.length && nearlySameWord(heard[k], said[from + k])) k += 1;
+    if (k === heard.length) return true;
+  }
+  return false;
 }
 /**
  * How long the end of a turn waits for the recogniser to hand over its
@@ -1027,7 +1062,43 @@ export function createSpeechToSpeechControls(
     return words.length === 1 && interruptWords.has(words[0]);
   };
 
-  const resumeAfterFalseBarge = () => {
+  /**
+   * The words heard while the reply was paused: are they only what the
+   * assistant itself has just said, coming back from the loudspeaker? Two
+   * or more words that follow one another in its own clips are. The price:
+   * a user who says nothing but a run of the assistant's last words does
+   * not interrupt it. One word more, or one word different, and they do.
+   */
+  const isOwnEcho = (heard: string): boolean => {
+    if (typeof player.getRecentlySpokenText !== "function") return false;
+    const words = spokenWords(heard);
+    if (words.length < 2) return false;
+    const texts = player.getRecentlySpokenText(OWN_ECHO_WINDOW_MS);
+    if (!Array.isArray(texts)) return false;
+    const said = texts.flatMap((text) =>
+      typeof text === "string" ? spokenWords(text) : [],
+    );
+    return isRunOf(words, said);
+  };
+
+  /** The reply is paused and the sound is over: was it an interruption? */
+  const ruleOnPause = () => {
+    const heard = transcriptSinceBarge();
+    if (!isRealInterrupt(heard)) {
+      resumeAfterFalseBarge();
+    } else if (isOwnEcho(heard)) {
+      log(
+        `[Barge-in] "${heard}" is what the assistant itself said in the last ${OWN_ECHO_WINDOW_MS} ms — taken for its echo`,
+        "info",
+      );
+      resumeAfterFalseBarge(true);
+    } else {
+      confirmBarge();
+    }
+  };
+
+  /** `ownEcho`: the sound that paused the reply was the assistant's own voice. */
+  const resumeAfterFalseBarge = (ownEcho = false) => {
     if (listenAlways && stt.isListeningActive()) {
       // The recogniser stays open. Its word for this sound may still be on
       // the way (the browser reports a short word late), and is then
@@ -1035,8 +1106,10 @@ export function createSpeechToSpeechControls(
       // heard so far belongs to no turn.
       waitingHeard = [{ at: 0, text: stt.getFullTranscript() }];
       // While the reply was paused there was no echo to compare with. The
-      // sound that paused it counts as a voice at the microphone.
-      voiceEvidenceAt = Date.now();
+      // sound that paused it counts as a voice at the microphone. Not so
+      // when it has just been found to be the assistant's own: then
+      // nothing in this stretch was a voice.
+      voiceEvidenceAt = ownEcho ? 0 : Date.now();
       armIdleLimit();
       log(
         "[Listen-ahead] The recogniser stays open: a word for that sound may still come",
@@ -1175,9 +1248,7 @@ export function createSpeechToSpeechControls(
     }
 
     if (bargeHold) {
-      const heard = transcriptSinceBarge();
-      if (isRealInterrupt(heard)) confirmBarge();
-      else resumeAfterFalseBarge();
+      ruleOnPause();
       return true;
     }
 
@@ -1697,9 +1768,7 @@ export function createSpeechToSpeechControls(
     // state can start a queued filler at once, and the recogniser must
     // not be taken for one that is only listening ahead and closed.
     if (bargeHold) {
-      const heard = transcriptSinceBarge();
-      if (isRealInterrupt(heard)) confirmBarge();
-      else resumeAfterFalseBarge();
+      ruleOnPause();
       turnOpen = false;
       listenAheadIfWaiting();
       return;
