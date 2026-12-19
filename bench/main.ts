@@ -778,6 +778,52 @@ async function echo(): Promise<void> {
   }
 }
 
+/**
+ * The assistant's reply begins with a stop word of its own ("No. The water
+ * cycle…"), and the recogniser hears the loudspeaker. The first moments of
+ * a reply are where the echo guard has learnt least. Does the assistant
+ * take its own word for the user's and stop itself?
+ */
+async function ownWord(): Promise<void> {
+  const hearsBefore = model.hearsAssistant;
+  model.hearsAssistant = true;
+  // The stop words in the assistant's voice, whichever voices the run uses.
+  const ids = [...new Set(clipIds("stop").map((stop) => stop.replace(/_[^_]+$/, "_f")))];
+  try {
+  for (const db of DBS) {
+    for (const id of ids) {
+      const word = clips.get(id);
+      // One word only: two interrupt by the other path.
+      if (!word || word.timed.length !== 1) continue;
+      agentClipByText.set(word.text, word);
+      echoGain.gain.value = Math.pow(10, db / 20);
+      const session = await openConversation();
+      const from = now();
+      const reply = [id, ...REPLY.slice(0, 3)];
+      const speaking = session.speak(reply);
+      speaking.catch((error) => note(`speak failed: ${error}`));
+      await waitForAgent();
+      const replyMs = reply.reduce((a, clip) => a + clips.get(clip)!.buffer.duration * 1000, 0);
+      await sleep(replyMs + 4000);
+      rows.push({
+        scenario: "own-word",
+        clip: `"${word.text}" at ${db} dB`,
+        selfPauses: session.pauses.filter((t) => t >= from).length,
+        selfInterrupts: session.bargeIns.length,
+        userTurnsInvented: session.finals.length,
+        heard: session.finals.map((f) => f.text).join(" | "),
+      });
+      session.close();
+      echoGain.gain.value = echoAlways;
+      await sleep(300);
+    }
+  }
+  } finally {
+    model.hearsAssistant = hearsBefore;
+    echoGain.gain.value = echoAlways;
+  }
+}
+
 function summarise() {
   const of = (scenario: string) => rows.filter((r) => r.scenario === scenario);
   const share = (list: Row[], test: (r: Row) => boolean) =>
@@ -829,6 +875,16 @@ function summarise() {
   for (const r of of("echo")) {
     summary[`echo at ${r.clip}: self-pauses / self-interruptions`] = `${r.selfPauses} / ${r.selfInterrupts}`;
   }
+  if (of("own-word").length > 0) {
+    summary["the assistant's own stop word, heard by the recogniser: it stopped itself"] = share(
+      of("own-word"),
+      (r) => (r.selfInterrupts as number) > 0,
+    );
+    summary["the assistant's own stop word, heard by the recogniser: it paused itself"] = share(
+      of("own-word"),
+      (r) => (r.selfPauses as number) > 0,
+    );
+  }
   summary["recogniser sessions opened"] = recogniserSessions;
   return summary;
 }
@@ -847,6 +903,7 @@ async function run() {
   if (wanted("backchannel")) for (const id of clipIds("backchannel")) await overAssistant("backchannel", id, () => say(id));
   if (wanted("noise")) for (const name of Object.keys(noises)) await overAssistant("noise", name, () => playSound(noises[name]));
   if (wanted("echo")) await echo();
+  if (wanted("own-word")) await ownWord();
   return {
     model,
     stt: sttOverrides,

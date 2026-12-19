@@ -133,10 +133,49 @@ const SHORT_TURN_QUIET_MS = 800;
  */
 const INTERRUPT_WORD_SETTLE_MS = 300;
 /**
- * Such a word is believed only if a voice was at the microphone this
- * recently. The recogniser reports a short word well after it was said.
+ * Such a word is believed only if a voice was at the microphone within
+ * this long before the recogniser reported it: the recogniser reports a
+ * short word well after it was said. A sound that comes after the report
+ * cannot have been the word, and does not count.
  */
-const INTERRUPT_WORD_EVIDENCE_MS = 2500;
+const INTERRUPT_WORD_EVIDENCE_MS = 2200;
+/**
+ * Where the echo guard cannot tell whose voice it was, such a word is not
+ * believed if a clip that sounded within this long holds the same word:
+ * it is then taken for the assistant's own, coming back from the
+ * loudspeaker. Reasoned, not measured, like the two above.
+ */
+const INTERRUPT_WORD_OWN_WORDS_MS = 3000;
+/**
+ * What a recogniser may write when it is the assistant that speaks: words
+ * in one group count as the same word. Each group also joins the two
+ * scripts a Hindi word is written in.
+ */
+const SOUND_ALIKE: readonly (readonly string[])[] = [
+  ["no", "know", "nope"],
+  ["wait", "weight"],
+  ["hey", "hay"],
+  ["pause", "paws"],
+  ["bas", "bus", "बस"],
+  ["nahi", "nahin", "नहीं", "नही"],
+  ["ruko", "rukiye", "ruk", "रुको", "रुकिए", "रुक"],
+];
+/**
+ * Could `spoken`, a word of the assistant's, come back from the recogniser
+ * as the stop word `stop`? The same word, one that sounds like it, or a
+ * longer form of it ("stopped", "waiting").
+ */
+function soundsLike(spoken: string, stop: string): boolean {
+  if (spoken === stop) return true;
+  for (const group of SOUND_ALIKE) {
+    if (group.includes(stop) && group.includes(spoken)) return true;
+  }
+  return (
+    stop.length >= 4 &&
+    spoken.startsWith(stop) &&
+    spoken.length - stop.length <= 4
+  );
+}
 /**
  * How long the end of a turn waits for the recogniser to hand over its
  * last result. The browser reports the last word, or a correction, after
@@ -444,7 +483,14 @@ export function createSpeechToSpeechControls(
    * A single stop word heard while a reply is in progress, not yet taken:
    * the words before it, and when it was reported.
    */
-  let interruptWord: { word: string; base: string; at: number } | null = null;
+  let interruptWord: {
+    word: string;
+    base: string;
+    /** When the recogniser reported it. */
+    at: number;
+    /** `voiceEvidenceAt` as it stood then. */
+    evidenceAt: number;
+  } | null = null;
   let interruptWordTimer: ReturnType<typeof setTimeout> | null = null;
   /** When a voice was last known to be at the microphone during a reply. */
   let voiceEvidenceAt = 0;
@@ -1426,9 +1472,30 @@ export function createSpeechToSpeechControls(
    * Was a voice at the microphone a moment ago? `null`: the echo guard
    * cannot tell (it is off, has learnt nothing yet, or is not watching).
    */
-  const voiceAtMicrophone = (): boolean | null => {
+  const voiceAtMicrophone = (candidate: {
+    at: number;
+    evidenceAt: number;
+  }): boolean | null => {
     if (!echoGuard || !echoTimer || echoGuard.coupling() === null) return null;
-    return Date.now() - voiceEvidenceAt <= INTERRUPT_WORD_EVIDENCE_MS;
+    return candidate.at - candidate.evidenceAt <= INTERRUPT_WORD_EVIDENCE_MS;
+  };
+
+  /**
+   * Has a clip that sounded a moment ago this word in it? Known only for
+   * audio that was queued with its words (`speak`, `speakSentences`, or
+   * `enqueueAudioIntoPlayer` with its third argument), and only where the
+   * player keeps track of them.
+   */
+  const assistantSaidLately = (word: string): boolean => {
+    if (typeof player.getRecentlySpokenText !== "function") return false;
+    const texts = player.getRecentlySpokenText(INTERRUPT_WORD_OWN_WORDS_MS);
+    // A player of the app's own: take nothing for granted about its answer.
+    if (!Array.isArray(texts)) return false;
+    return texts.some(
+      (text) =>
+        typeof text === "string" &&
+        spokenWords(text).some((spoken) => soundsLike(spoken, word)),
+    );
   };
 
   /**
@@ -1460,7 +1527,12 @@ export function createSpeechToSpeechControls(
       return;
     }
     if (interruptWord) return;
-    interruptWord = { word: said[0], base: utteranceBase, at: now };
+    interruptWord = {
+      word: said[0],
+      base: utteranceBase,
+      at: now,
+      evidenceAt: voiceEvidenceAt,
+    };
     log(
       `[Stop word] "${said[0]}" heard while the assistant speaks — taken if nothing follows for ${INTERRUPT_WORD_SETTLE_MS} ms`,
       "info",
@@ -1482,10 +1554,23 @@ export function createSpeechToSpeechControls(
       );
       return;
     }
-    if (voiceAtMicrophone() === false) {
+    const voice = voiceAtMicrophone(candidate);
+    if (voice === false) {
       interruptWord = null;
       log(
-        `[Stop word] "${candidate.word}" ignored — nothing at the microphone was louder than the assistant's echo in the last ${INTERRUPT_WORD_EVIDENCE_MS} ms`,
+        `[Stop word] "${candidate.word}" ignored — nothing at the microphone was louder than the assistant's echo in the ${INTERRUPT_WORD_EVIDENCE_MS} ms before the recogniser reported it`,
+        "info",
+      );
+      return;
+    }
+    // The echo guard cannot say whose voice it was. Then the assistant's
+    // own words decide: a stop word it has just said itself is its echo.
+    // Where the guard did hear a voice louder than the echo, the word is
+    // the user's even if the assistant was saying the same one.
+    if (voice === null && assistantSaidLately(candidate.word)) {
+      interruptWord = null;
+      log(
+        `[Stop word] "${candidate.word}" ignored — the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms, and the echo guard cannot tell whose voice this was`,
         "info",
       );
       return;
@@ -2005,8 +2090,11 @@ export function createSpeechToSpeechControls(
       player.stopAndClear();
       setAgentState("idle");
     },
-    enqueueAudioIntoPlayer: (audio: Float32Array, sampleRate?: number) =>
-      player.enqueue(audio, sampleRate),
+    enqueueAudioIntoPlayer: (
+      audio: Float32Array,
+      sampleRate?: number,
+      text?: string,
+    ) => player.enqueue(audio, sampleRate, text),
     startSpeaking: () => player.playAudiosFromQueue(),
     stopSpeaking: () => player.stop(),
     resumeSpeaking: () => player.resume(),

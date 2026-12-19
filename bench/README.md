@@ -56,6 +56,7 @@ If you measure any of these on a real browser, change the default and say how yo
 | `backchannel` | "Okay", "right" over the reply. | should pause and carry on, not count as an interruption |
 | `noise` | A burst, claps, a tone, key clicks, a hum over the reply. | should neither pause nor stop the assistant |
 | `echo` | The assistant's own voice fed back into the microphone at -6, -12, -20, -30 and -40 dB with nobody speaking, and no echo cancellation. | times it paused itself, times it interrupted itself |
+| `own-word` | The assistant's reply begins with a stop word of its own ("Stop.", "Wait.", "No.", "Pause."), nobody speaks, and the recogniser is set to hear the loudspeaker, at each of the echo levels. Says something only with `--stt='{"listenAhead":"always"}'`. Add `--sts='{"echoGuard":false}'` for the case where the echo guard cannot tell whose voice it was. | times it paused itself, times it stopped itself, anything delivered as the user's words |
 
 The echo scenario is harsher than a laptop, where the browser cancels most of the echo, and it is not the same as one.
 

@@ -42,6 +42,16 @@ function fakePlayer() {
     pauses: 0,
     stops: 0,
     discards: 0,
+    /** What `enqueue` was called with. */
+    enqueued: [] as unknown[][],
+    /** The words of the clips that sounded lately, as the test sets them. */
+    said: [] as string[],
+    /** The time spans `getRecentlySpokenText` was asked for. */
+    askedFor: [] as number[],
+    getRecentlySpokenText: (withinMs: number) => {
+      player.askedFor.push(withinMs);
+      return player.said;
+    },
     isPlaying: () => player.playing,
     getQueueSize: () => player.queue,
     getAgentQueueSize: () => player.queue,
@@ -52,8 +62,9 @@ function fakePlayer() {
       listeners.add(cb);
       return () => listeners.delete(cb);
     },
-    enqueue: () => {
+    enqueue: (...args: unknown[]) => {
       player.queue += 1;
+      player.enqueued.push(args);
     },
     pauseKeepingPosition: () => {
       player.pauses += 1;
@@ -1495,6 +1506,110 @@ describe('listening ahead: "always", one stop word that the VAD does not report'
       expect(t.player.pauses).toBe(0);
       expect(t.barges).toHaveLength(0);
     }
+  });
+});
+
+describe('listening ahead: "always", a stop word the assistant has just said itself', () => {
+  // This player cannot report its level, so the echo guard cannot tell
+  // whose voice it is. Then the words of the clips that have just sounded
+  // decide: a lone stop word among them is the assistant's own echo.
+  /** The assistant has been speaking for a second; these clips sounded lately. */
+  const speaking = async (said: string[]) => {
+    const t = await setup({ listenAhead: "always" });
+    t.player.said = said;
+    t.player.starts();
+    vi.advanceTimersByTime(1000);
+    return t;
+  };
+  const quiet = (ms: number) => {
+    vi.advanceTimersByTime(ms);
+    FakeSpeechRecognition.settle();
+  };
+  const ownWord = (t: Awaited<ReturnType<typeof setup>>) =>
+    t.logs.filter((line) => line.includes("the assistant said it")).length;
+  const leftAlone = (t: Awaited<ReturnType<typeof setup>>) => {
+    quiet(2000);
+    expect(t.player.pauses).toBe(0);
+    expect(t.barges).toHaveLength(0);
+    expect(t.finals).toEqual([]);
+    expect(ownWord(t)).toBe(1);
+  };
+  const taken = (t: Awaited<ReturnType<typeof setup>>, word: string) => {
+    quiet(300);
+    expect(t.player.pauses).toBe(1);
+    quiet(500);
+    expect(t.finals).toEqual([word]);
+    expect(ownWord(t)).toBe(0);
+  };
+
+  it("leaves a lone 'no' alone when the reply holds a 'No.'", async () => {
+    const t = await speaking(["That is a good question.", "No."]);
+    t.hears("no");
+    leftAlone(t);
+  });
+
+  it("looks at the clips of the last 3 s", async () => {
+    const t = await speaking(["No."]);
+    t.hears("no");
+    quiet(300);
+    expect(t.player.askedFor).toEqual([3000]);
+  });
+
+  it("leaves it alone when the reply holds a word a recogniser writes the same way", async () => {
+    const know = await speaking(["I know the answer."]);
+    know.hears("no");
+    leftAlone(know);
+
+    const weight = await speaking(["Your weight is fine."]);
+    weight.hears("wait");
+    leftAlone(weight);
+
+    const stopped = await speaking(["It stopped raining."]);
+    stopped.hears("stop");
+    leftAlone(stopped);
+  });
+
+  it("leaves a Hindi stop word alone in either script", async () => {
+    const latin = await speaking(["नहीं, ऐसा नहीं है।"]);
+    latin.hears("nahi");
+    leftAlone(latin);
+
+    const devanagari = await speaking(["Ruko, ek minute."]);
+    devanagari.hears("रुको");
+    leftAlone(devanagari);
+  });
+
+  it("takes the word when the reply holds no such word", async () => {
+    // "not", "snowing" and "now" are not "no".
+    const t = await speaking(["It is not snowing now."]);
+    t.hears("no");
+    taken(t, "no");
+  });
+
+  it("takes another stop word than the one the assistant said", async () => {
+    const t = await speaking(["No."]);
+    t.hears("stop");
+    taken(t, "stop");
+  });
+
+  it("takes the word when nothing has sounded with known words", async () => {
+    const t = await speaking([]);
+    t.hears("no");
+    taken(t, "no");
+  });
+
+  it("takes the word with a player that does not keep track of its words", async () => {
+    const t = await speaking(["No."]);
+    delete (t.player as Partial<typeof t.player>).getRecentlySpokenText;
+    t.hears("no");
+    taken(t, "no");
+  });
+
+  it("hands the words of an app's own audio to the player", async () => {
+    const t = await setup({ listenAhead: "always" });
+    const audio = new Float32Array(4);
+    t.controls.enqueueAudioIntoPlayer(audio, 22050, "No.");
+    expect(t.player.enqueued).toEqual([[audio, 22050, "No."]]);
   });
 });
 

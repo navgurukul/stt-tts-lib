@@ -391,7 +391,16 @@ export interface SpeechToSpeechControls {
   /** Append a turn after the consumer processes an LLM reply (SDK-managed history only). */
   appendConversationTurn: (turn: SpeechConversationTurn) => void;
   /** Agent TTS: prefer `useTextToSpeech({ player }).speak()` with the same `player`. */
-  enqueueAudioIntoPlayer: (audio: Float32Array, sampleRate?: number) => void;
+  /**
+   * `text`: the words spoken in this audio, if you know them. They are used
+   * for one thing: a lone stop word that the assistant has just said itself
+   * is not taken for the user's where the echo guard cannot tell.
+   */
+  enqueueAudioIntoPlayer: (
+    audio: Float32Array,
+    sampleRate?: number,
+    text?: string,
+  ) => void;
   /** Resume queue drain after {@link stopSpeaking}. */
   startSpeaking: () => void;
   /** Pause playback; keeps queued audio. */
@@ -421,7 +430,8 @@ export interface SpeechAudioState {
 
 export interface SharedAudioPlayer {
   configure: (config: SharedAudioPlayerConfig) => void;
-  enqueue: (audio: Float32Array, sampleRate?: number) => void;
+  /** `text`: the words spoken in this audio, if they are known. */
+  enqueue: (audio: Float32Array, sampleRate?: number, text?: string) => void;
   playAudiosFromQueue: () => void;
   stop: () => void;
   /** Pause the sounding clip and keep its unplayed tail at the front of the queue. */
@@ -448,6 +458,13 @@ export interface SharedAudioPlayer {
    * is then off.
    */
   getOutputLevel?: () => number;
+  /**
+   * The words of the clips that are sounding now or stopped sounding within
+   * the last `withinMs`, for clips queued with their words. Optional: a
+   * player of your own may leave it out, and the assistant's own words are
+   * then not known.
+   */
+  getRecentlySpokenText?: (withinMs: number) => string[];
   waitUntilIdle: () => Promise<void>;
   setVolume: (volume: number) => void;
   setStatusCallback: (cb: (status: string) => void) => void;

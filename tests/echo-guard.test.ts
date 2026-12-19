@@ -209,6 +209,8 @@ async function conversation(
     speechFrom: null as number | null,
     /** Are frames arriving from the microphone? */
     micOpen: true,
+    /** The words of the clips that sounded lately. */
+    said: [] as string[],
   };
   const listeners = new Set<(playing: boolean) => void>();
   const paused: number[] = [];
@@ -222,6 +224,7 @@ async function conversation(
       return () => listeners.delete(cb);
     },
     enqueue: () => {},
+    getRecentlySpokenText: () => state.said,
     pauseKeepingPosition: () => {
       paused.push(Date.now());
       state.playing = false;
@@ -607,7 +610,39 @@ describe("the echo guard and a lone stop word heard by the recogniser", () => {
     expect(t.finals).toEqual(["stop"]);
   });
 
-  it("does not believe it when that voice was more than 2.5 s ago", async () => {
+  // The recogniser cannot report a word before it is said.
+  it("does not count a sound that comes after the recogniser's report", async () => {
+    const t = await always();
+    t.assistantSpeaks();
+    t.hears("no"); // the assistant's own "No.", through the loudspeaker
+    t.state.user = 0.3; // then a cough, while the word settles
+    vi.advanceTimersByTime(300);
+    t.state.user = 0;
+    vi.advanceTimersByTime(2000);
+    expect(t.paused).toEqual([]);
+    expect(t.finals).toEqual([]);
+  });
+
+  // The guard heard a voice, so the word is the user's, whatever the
+  // assistant was saying. Its own words decide only where the guard
+  // cannot tell.
+  it("believes a voice louder than the echo even when the assistant was saying the same word", async () => {
+    const t = await always();
+    t.state.said = ["No, that is not right."];
+    t.assistantSpeaks();
+    t.state.user = 0.3;
+    vi.advanceTimersByTime(300);
+    t.state.user = 0;
+    vi.advanceTimersByTime(400);
+    t.hears("no");
+    vi.advanceTimersByTime(300);
+    expect(t.paused.length).toBe(1);
+    vi.advanceTimersByTime(500);
+    FakeSpeechRecognition.settle();
+    expect(t.finals).toEqual(["no"]);
+  });
+
+  it("does not believe it when that voice was more than 2.2 s before the report", async () => {
     const t = await always();
     t.assistantSpeaks();
     t.state.user = 0.3;
@@ -622,7 +657,7 @@ describe("the echo guard and a lone stop word heard by the recogniser", () => {
   // While the reply is paused there is no echo to compare with, so the
   // guard says nothing. The VAD having taken the sound for speech is the
   // evidence then. The price: after a cough that pauses the reply, a lone
-  // stop word in the assistant's own echo is believed for 2.5 s.
+  // stop word in the assistant's own echo is believed for 2.2 s.
   it("believes a word that arrives after the VAD paused the reply for it and found no words", async () => {
     const t = await always();
     t.assistantSpeaks();
