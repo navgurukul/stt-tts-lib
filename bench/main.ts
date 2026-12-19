@@ -814,6 +814,11 @@ function summarise() {
   }
   const good = (r: Row) => r.confirmed === true && r.resumed === false;
   summary["one-word interruptions that stopped the assistant"] = share(of("stop-word"), good);
+  // The recogniser's word came after the VAD had let the reply carry on.
+  summary["one-word interruptions that stopped it only after it had carried on"] = share(
+    of("stop-word"),
+    (r) => r.confirmed === true && r.resumed === true,
+  );
   summary["sentence interruptions that stopped the assistant"] = share(of("interrupt"), good);
   summary["assistant quiet, median ms after the user starts"] = median(
     [...of("stop-word"), ...of("interrupt")].map((r) => Number(r.quietAfterMs ?? NaN)),

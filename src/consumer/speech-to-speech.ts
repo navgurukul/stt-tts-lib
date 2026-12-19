@@ -125,6 +125,19 @@ const SHORT_TURN_MAX_WORDS = 3;
  */
 const SHORT_TURN_QUIET_MS = 800;
 /**
+ * Where the recogniser listens through the assistant's replies: a single
+ * stop word it reports is taken once nothing has followed it for this
+ * long. The first word of a sentence (the assistant's own, coming back
+ * from the loudspeaker) is followed by the next within this time. Reasoned,
+ * not measured: the log lines say how late words come.
+ */
+const INTERRUPT_WORD_SETTLE_MS = 300;
+/**
+ * Such a word is believed only if a voice was at the microphone this
+ * recently. The recogniser reports a short word well after it was said.
+ */
+const INTERRUPT_WORD_EVIDENCE_MS = 2500;
+/**
  * How long the end of a turn waits for the recogniser to hand over its
  * last result. The browser reports the last word, or a correction, after
  * it has been told to stop; it usually closes the session well within
@@ -423,6 +436,19 @@ export function createSpeechToSpeechControls(
   let lastWords = "";
   let lastWordsAt = 0;
   /**
+   * The words the recogniser had before the utterance it is on: speech
+   * that began after it had added nothing for a while.
+   */
+  let utteranceBase = "";
+  /**
+   * A single stop word heard while a reply is in progress, not yet taken:
+   * the words before it, and when it was reported.
+   */
+  let interruptWord: { word: string; base: string; at: number } | null = null;
+  let interruptWordTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When a voice was last known to be at the microphone during a reply. */
+  let voiceEvidenceAt = 0;
+  /**
    * The turn's speech has ended and the recogniser has been told to stop;
    * its last result, and with it the turn's final, is still to come. The
    * turn stays open until then.
@@ -483,6 +509,13 @@ export function createSpeechToSpeechControls(
   const transcriptSinceBarge = (): string =>
     textAfter(stt.getFullTranscript(), bargeTranscriptBaseline);
 
+  /** A stop word that was settling is no longer waited on. */
+  const forgetInterruptWord = () => {
+    if (interruptWordTimer) clearTimeout(interruptWordTimer);
+    interruptWordTimer = null;
+    interruptWord = null;
+  };
+
   const clearListenAheadTimers = () => {
     if (reopenTimer) clearTimeout(reopenTimer);
     if (idleTimer) clearTimeout(idleTimer);
@@ -492,6 +525,7 @@ export function createSpeechToSpeechControls(
     idleTimer = null;
     shortTurnTimer = null;
     shortTurnEndTimer = null;
+    forgetInterruptWord();
   };
 
   /** A final that is still waited for goes out now, with what has been reported. */
@@ -509,6 +543,7 @@ export function createSpeechToSpeechControls(
     lastWords = "";
     turnBaseline = "";
     soundBeganAt = null;
+    forgetInterruptWord();
   };
 
   /**
@@ -525,6 +560,11 @@ export function createSpeechToSpeechControls(
     lastWords = "";
     turnBaseline = "";
     stt.start({ fillers: false, preserveTranscript: keepText ? undefined : false });
+    armIdleLimit();
+  };
+
+  /** A recogniser that only waits is closed after two minutes with no turn. */
+  const armIdleLimit = () => {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       idleTimer = null;
@@ -590,6 +630,8 @@ export function createSpeechToSpeechControls(
       soundBeganAt === null &&
       now - lastSoundAt > UNNOTICED_WORDS_AFTER_SOUND_MS &&
       now - unnoticedWordsLoggedAt > UNNOTICED_WORDS_LOG_MS &&
+      // A stop word that is being looked at may yet be taken.
+      !interruptWord &&
       spokenWords(text).length > 0
     ) {
       unnoticedWordsLoggedAt = now;
@@ -617,6 +659,9 @@ export function createSpeechToSpeechControls(
    * the sound the VAD noticed, for a first word it missed.
    */
   const markTurnStart = (beganAgoMs = minSpeechMs, early = false) => {
+    // A stop word that was still settling is the first word of this turn,
+    // whoever opens it. (The timers are cleared below, and it with them.)
+    const settling = interruptWord;
     turnOpen = true;
     shortTurnOpen = false;
     listenAheadIdle = false;
@@ -669,6 +714,14 @@ export function createSpeechToSpeechControls(
           "info",
         );
       }
+    }
+    if (
+      settling &&
+      spokenWords(turnBaseline).length > spokenWords(settling.base).length
+    ) {
+      // Worked out from a time, the turn would begin after that word: the
+      // recogniser reported it longer ago than the turn reaches back.
+      turnBaseline = settling.base;
     }
     waitingHeard = [];
     const soFar = textAfter(stt.getFullTranscript(), turnBaseline);
@@ -728,8 +781,10 @@ export function createSpeechToSpeechControls(
     if (listenAhead) {
       const words = spokenWords(text).join(" ");
       if (words !== lastWords) {
+        const now = Date.now();
+        if (listenAlways) noteUtterance(words, now);
         lastWords = words;
-        lastWordsAt = Date.now();
+        lastWordsAt = now;
         // New words in a turn that only the recogniser can end.
         if (shortTurnOpen && turnOpen) holdShortTurn();
       }
@@ -927,10 +982,26 @@ export function createSpeechToSpeechControls(
   };
 
   const resumeAfterFalseBarge = () => {
-    suppressFinalTranscript = true;
-    if (stt.isListeningActive()) stt.stop();
-    suppressFinalTranscript = false;
-    stt.clearTranscript();
+    if (listenAlways && stt.isListeningActive()) {
+      // The recogniser stays open. Its word for this sound may still be on
+      // the way (the browser reports a short word late), and is then
+      // judged as a stop word of its own: see `noteUtterance`. What it has
+      // heard so far belongs to no turn.
+      waitingHeard = [{ at: 0, text: stt.getFullTranscript() }];
+      // While the reply was paused there was no echo to compare with. The
+      // sound that paused it counts as a voice at the microphone.
+      voiceEvidenceAt = Date.now();
+      armIdleLimit();
+      log(
+        "[Listen-ahead] The recogniser stays open: a word for that sound may still come",
+        "info",
+      );
+    } else {
+      suppressFinalTranscript = true;
+      if (stt.isListeningActive()) stt.stop();
+      suppressFinalTranscript = false;
+      stt.clearTranscript();
+    }
     handlers.onInterimTranscript?.("");
     bargeHold = false;
     bargeTranscriptBaseline = "";
@@ -1153,6 +1224,7 @@ export function createSpeechToSpeechControls(
     } else {
       // Sampled through pauses too, so that the levels stay lined up in time.
       echoGuard!.sample(levels.mic, levels.out);
+      if (echoGuard!.userOverEcho() === true) voiceEvidenceAt = now;
     }
 
     if (echoSuspected && !turnOpen && !micPaused && userIsSpeaking() === true) {
@@ -1320,6 +1392,125 @@ export function createSpeechToSpeechControls(
     }, waitMs);
   };
 
+  // -------------------------------------------------------------------
+  // A single stop word, heard by the recogniser while a reply is in
+  // progress (`listenAhead: "always"`). A spoken "stop" is about as long
+  // as the VAD's minimum, and over the assistant's voice the VAD often
+  // reports nothing at all, or reports the sound and its end before the
+  // recogniser has the word. So the word is taken from the recogniser
+  // alone: it opens the turn, the reply is paused, and the turn ends as a
+  // short turn does. Two or more words are left to the VAD.
+  //
+  // Nothing here knows whose voice it was. The checks keep the assistant's
+  // own words out (a new utterance, nothing after it, and where the echo
+  // guard can tell, a voice louder than the echo); a stop word from
+  // somebody else in the room, or from a television, stops the assistant.
+  // -------------------------------------------------------------------
+
+  /** Part of a reply is sounding, queued or still being made. */
+  const replyInProgress = (): boolean =>
+    player.isPlaying() || player.getQueueSize() > 0 || isSynthesizingActive();
+
+  const interruptWordPossible = (): boolean =>
+    listenAlways &&
+    bargeIn &&
+    conversationActive &&
+    vadListeningActive &&
+    !micPaused &&
+    !turnOpen &&
+    !bargeHold &&
+    stt.isListeningActive() &&
+    replyInProgress();
+
+  /**
+   * Was a voice at the microphone a moment ago? `null`: the echo guard
+   * cannot tell (it is off, has learnt nothing yet, or is not watching).
+   */
+  const voiceAtMicrophone = (): boolean | null => {
+    if (!echoGuard || !echoTimer || echoGuard.coupling() === null) return null;
+    return Date.now() - voiceEvidenceAt <= INTERRUPT_WORD_EVIDENCE_MS;
+  };
+
+  /**
+   * The recogniser's words have changed (`lastWords` still holds the old
+   * ones). Keeps track of where the utterance it is on began, and looks
+   * at that utterance: is it a stop word and nothing else?
+   */
+  const noteUtterance = (words: string, now: number) => {
+    const count = (joined: string) => (joined ? joined.split(" ").length : 0);
+    if (!lastWords || count(words) < count(utteranceBase)) {
+      // The first words of a session, or its text went away.
+      utteranceBase = "";
+    } else if (
+      now - lastWordsAt >= EARLY_WORDS_QUIET_MS &&
+      count(words) > count(lastWords)
+    ) {
+      utteranceBase = lastWords;
+    }
+    const said = spokenWords(textAfter(words, utteranceBase));
+    const alone = said.length === 1 && interruptWords.has(said[0]);
+    if (!alone || !interruptWordPossible()) {
+      if (interruptWord) {
+        log(
+          `[Stop word] "${interruptWord.word}" was not the whole of it — left to the voice detector`,
+          "info",
+        );
+      }
+      forgetInterruptWord();
+      return;
+    }
+    if (interruptWord) return;
+    interruptWord = { word: said[0], base: utteranceBase, at: now };
+    log(
+      `[Stop word] "${said[0]}" heard while the assistant speaks — taken if nothing follows for ${INTERRUPT_WORD_SETTLE_MS} ms`,
+      "info",
+    );
+    // Taken from a timer, never from inside the recogniser's own callback:
+    // a confirmed interruption closes the recogniser.
+    interruptWordTimer = setTimeout(takeInterruptWord, INTERRUPT_WORD_SETTLE_MS);
+  };
+
+  const takeInterruptWord = () => {
+    interruptWordTimer = null;
+    const candidate = interruptWord;
+    if (!candidate) return;
+    if (!interruptWordPossible()) {
+      interruptWord = null;
+      log(
+        `[Stop word] "${candidate.word}" ignored — by then no reply was in progress, or the recogniser had closed`,
+        "info",
+      );
+      return;
+    }
+    if (voiceAtMicrophone() === false) {
+      interruptWord = null;
+      log(
+        `[Stop word] "${candidate.word}" ignored — nothing at the microphone was louder than the assistant's echo in the last ${INTERRUPT_WORD_EVIDENCE_MS} ms`,
+        "info",
+      );
+      return;
+    }
+    const sounding = player.isPlaying();
+    log(
+      `[Stop word] "${candidate.word}" taken as the start of the user's turn, ${Date.now() - candidate.at} ms after the recogniser reported it${sounding ? "" : " — between two sentences, the rest of the reply is removed"}`,
+      "info",
+    );
+    // Opens the turn; `markTurnStart` makes the word its first.
+    acceptVoiceStart();
+    interruptWord = null;
+    if (!turnOpen) return;
+    if (!sounding) {
+      // Nothing was sounding, so no interruption was started: the rest of
+      // the reply goes now, as for speech over a reply in progress.
+      discardAgentAudio(0);
+      if (!bargeInAnnounced) announceBargeIn();
+      agentQueueAtVoiceStart = agentQueueSize();
+    }
+    // The VAD did not report this speech and cannot say when it is over.
+    shortTurnOpen = true;
+    holdShortTurn();
+  };
+
   const onMicVadVoiceStart = (beganAgoMs?: number) => {
     if (shortTurnOpen && turnOpen && !micPaused) {
       // The VAD now hears the speaker whose turn began with a short sound.
@@ -1348,6 +1539,8 @@ export function createSpeechToSpeechControls(
       log("[Echo guard] Speech no louder than the assistant's echo — ignored", "info");
       return;
     }
+    // Speech over a reply that the echo guard did not put down to the echo.
+    if (player.isPlaying()) voiceEvidenceAt = Date.now();
     // Words from before the sound are looked for only when the VAD itself
     // has confirmed speech, not for a start whose time was worked out.
     acceptVoiceStart(beganAgoMs ?? turnBeganAgo(), beganAgoMs === undefined);

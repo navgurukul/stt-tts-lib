@@ -38,6 +38,10 @@ function fakePlayer() {
   const player = {
     queue: 0,
     playing: false,
+    /** How often the reply was paused, stopped outright, or had its audio removed. */
+    pauses: 0,
+    stops: 0,
+    discards: 0,
     isPlaying: () => player.playing,
     getQueueSize: () => player.queue,
     getAgentQueueSize: () => player.queue,
@@ -52,16 +56,19 @@ function fakePlayer() {
       player.queue += 1;
     },
     pauseKeepingPosition: () => {
+      player.pauses += 1;
       player.playing = false;
       tell(false);
     },
     discardAgentAudio: () => {
+      player.discards += 1;
       player.queue = 0;
       player.playing = false;
     },
     discardFillers: () => {},
     discardQueuedBefore: () => {},
     stopAndClear: () => {
+      player.stops += 1;
       player.queue = 0;
       if (player.playing) {
         player.playing = false;
@@ -123,12 +130,14 @@ function fakeVad() {
 async function setup(
   stt: Partial<SpeechToSpeechInitConfig["stt"]> = {},
   onSpeakingChange?: (speaking: boolean, player: ReturnType<typeof fakePlayer>) => void,
+  config: Partial<SpeechToSpeechInitConfig> = {},
 ) {
   const player = fakePlayer();
   const mic = fakeVad();
   speechRuntime.stsInit = {
     stt: { mode: "vad", ...stt },
     tts: {},
+    ...config,
   } as SpeechToSpeechInitConfig;
   speechRuntime.stt = null;
   speechRuntime.vad = mic.vad;
@@ -136,9 +145,12 @@ async function setup(
   const interims: string[] = [];
   const errors: string[] = [];
   const logs: string[] = [];
+  /** One entry for each `onBargeIn`. */
+  const barges: number[] = [];
   const controls = createSpeechToSpeechControls(
     {
       onLog: (message) => logs.push(message),
+      onBargeIn: () => barges.push(Date.now()),
       onFinalTranscript: (text) => finals.push(text),
       onInterimTranscript: (text) => interims.push(text),
       onError: (error) => errors.push((error as { code: string }).code),
@@ -161,7 +173,7 @@ async function setup(
     mic.voiceStop();
     FakeSpeechRecognition.settle();
   };
-  return { controls, player, mic, finals, interims, errors, logs, rec, hears, speechEnds };
+  return { controls, player, mic, finals, interims, errors, logs, barges, rec, hears, speechEnds };
 }
 
 beforeEach(() => {
@@ -1236,6 +1248,331 @@ describe('listening ahead: "always", also while the assistant speaks', () => {
     t.player.starts();
     t.controls.pauseMicrophone();
     expect(t.rec().stopCalls).toBe(1);
+  });
+});
+
+describe('listening ahead: "always", one stop word that the VAD does not report', () => {
+  /** The assistant has been speaking for a second; the recogniser is open. */
+  const speaking = async (
+    config: Partial<SpeechToSpeechInitConfig> = {},
+  ) => {
+    const t = await setup({ listenAhead: "always" }, undefined, config);
+    t.player.starts();
+    vi.advanceTimersByTime(1000);
+    return t;
+  };
+  /** The recogniser goes quiet, the hold ends, and the browser closes the session. */
+  const quiet = (ms: number) => {
+    vi.advanceTimersByTime(ms);
+    FakeSpeechRecognition.settle();
+  };
+  const resumed = (t: Awaited<ReturnType<typeof setup>>) =>
+    t.logs.filter((line) => line.includes("Not enough speech")).length;
+
+  // This player cannot report its level, so the echo guard cannot tell
+  // whose voice it is: the word rests on the two timing checks alone.
+  // Nothing says whose "stop" it was either: another voice in the room
+  // stops the assistant the same way.
+  it("pauses the reply 300 ms after a lone 'stop', and ends it when nothing more is said", async () => {
+    const t = await speaking();
+    t.hears("stop");
+    vi.advanceTimersByTime(299);
+    expect(t.player.pauses).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(t.player.pauses).toBe(1);
+    expect(t.barges).toHaveLength(0);
+    quiet(499);
+    expect(t.barges).toHaveLength(0);
+    quiet(1); // 800 ms since the word
+    expect(t.barges).toHaveLength(1);
+    expect(t.finals).toEqual(["stop"]);
+  });
+
+  it("takes the word after earlier words and a pause, and delivers only the word", async () => {
+    const t = await speaking();
+    t.hears("the capital of France"); // the loudspeaker, heard by the recogniser
+    vi.advanceTimersByTime(600);
+    t.hears("the capital of France stop");
+    quiet(300);
+    expect(t.player.pauses).toBe(1);
+    quiet(500);
+    expect(t.finals).toEqual(["stop"]);
+  });
+
+  it("takes a Hindi stop word, and one the app added", async () => {
+    const hindi = await speaking();
+    hindi.hears("रुको");
+    quiet(300);
+    quiet(500);
+    expect(hindi.finals).toEqual(["रुको"]);
+
+    const own = await speaking({ interruptWords: ["enough"] });
+    own.hears("enough");
+    quiet(300);
+    quiet(500);
+    expect(own.finals).toEqual(["enough"]);
+  });
+
+  it("leaves an ordinary word alone", async () => {
+    const t = await speaking();
+    t.hears("okay");
+    quiet(2000);
+    expect(t.player.pauses).toBe(0);
+    expect(t.barges).toHaveLength(0);
+    expect(t.finals).toEqual([]);
+  });
+
+  it("leaves a stop word alone when more words follow within 300 ms", async () => {
+    const t = await speaking();
+    t.hears("no");
+    vi.advanceTimersByTime(200);
+    t.hears("no that is not what I meant"); // perhaps the assistant's own sentence
+    quiet(2000);
+    expect(t.player.pauses).toBe(0);
+  });
+
+  it("leaves it alone when the recogniser changes its mind within 300 ms", async () => {
+    const t = await speaking();
+    t.hears("stop");
+    vi.advanceTimersByTime(200);
+    t.hears("top");
+    quiet(2000);
+    expect(t.player.pauses).toBe(0);
+  });
+
+  it("leaves a stop word alone that follows other words without a pause", async () => {
+    const t = await speaking();
+    t.hears("and the answer is");
+    vi.advanceTimersByTime(200);
+    t.hears("and the answer is no");
+    quiet(2000);
+    expect(t.player.pauses).toBe(0);
+  });
+
+  it("leaves 'stop stop' to the VAD: two words are not a lone word", async () => {
+    const t = await speaking();
+    t.hears("stop");
+    vi.advanceTimersByTime(150);
+    t.hears("stop stop");
+    quiet(2000);
+    expect(t.player.pauses).toBe(0);
+  });
+
+  it("does nothing once the reply is over", async () => {
+    const t = await speaking();
+    t.player.ends();
+    t.hears("stop");
+    quiet(2000);
+    expect(t.barges).toHaveLength(0);
+    expect(t.finals).toEqual([]);
+
+    const during = await speaking();
+    during.hears("stop");
+    vi.advanceTimersByTime(100);
+    during.player.ends(); // over before the 300 ms are
+    quiet(2000);
+    expect(during.barges).toHaveLength(0);
+    expect(during.finals).toEqual([]);
+  });
+
+  it("does nothing with interruptions switched off", async () => {
+    const t = await speaking({ bargeIn: false });
+    t.hears("stop");
+    quiet(2000);
+    expect(t.player.pauses + t.player.stops).toBe(0);
+    expect(t.barges).toHaveLength(0);
+  });
+
+  it("removes the rest of the reply for a word said between two sentences", async () => {
+    const t = await speaking();
+    t.player.ends(1); // one sentence is over, the next is queued
+    t.hears("stop");
+    vi.advanceTimersByTime(300);
+    expect(t.barges).toHaveLength(1);
+    expect(t.player.queue).toBe(0);
+    // Another sentence arrives from the app while the turn is open.
+    t.player.enqueue();
+    quiet(500);
+    expect(t.finals).toEqual(["stop"]);
+    expect(t.barges).toHaveLength(1); // told once
+    expect(t.player.queue).toBe(0);
+  });
+
+  it("resumes the reply when the recogniser changes its mind during the hold", async () => {
+    const t = await speaking();
+    t.hears("stop");
+    vi.advanceTimersByTime(300);
+    expect(t.player.pauses).toBe(1);
+    vi.advanceTimersByTime(200);
+    t.hears("top");
+    quiet(799);
+    expect(resumed(t)).toBe(0);
+    quiet(1);
+    expect(resumed(t)).toBe(1);
+    expect(t.barges).toHaveLength(0);
+    expect(t.finals).toEqual([]);
+  });
+
+  it("confirms 'stop' said again during the hold", async () => {
+    const t = await speaking();
+    t.hears("stop");
+    vi.advanceTimersByTime(300);
+    vi.advanceTimersByTime(300);
+    t.hears("stop stop");
+    quiet(800);
+    expect(t.finals).toEqual(["stop stop"]);
+    expect(t.barges).toHaveLength(1);
+  });
+
+  it("stops the reply at once with smartBargeIn off, and delivers the word once", async () => {
+    const t = await speaking({ smartBargeIn: false });
+    t.hears("stop");
+    vi.advanceTimersByTime(300);
+    expect(t.player.stops).toBe(1);
+    expect(t.barges).toHaveLength(1);
+    quiet(500);
+    expect(t.finals).toEqual(["stop"]);
+    expect(t.barges).toHaveLength(1);
+  });
+
+  it("hands the turn to the VAD when it reports the speaker after all", async () => {
+    const t = await speaking();
+    t.hears("stop");
+    vi.advanceTimersByTime(300);
+    vi.advanceTimersByTime(100);
+    t.mic.voiceStart();
+    quiet(3000); // the VAD says when this turn ends now
+    expect(t.barges).toHaveLength(0);
+    t.hears("stop please stop talking");
+    t.speechEnds();
+    expect(t.barges).toHaveLength(1);
+    expect(t.finals).toEqual(["stop please stop talking"]);
+    expect(t.player.pauses).toBe(1);
+  });
+
+  it("counts the word in the VAD's own turn when the VAD reports speech while it settles", async () => {
+    const t = await speaking();
+    t.hears("stop");
+    vi.advanceTimersByTime(280); // longer ago than the VAD's turn reaches back
+    t.mic.voiceStart();
+    expect(t.player.pauses).toBe(1);
+    vi.advanceTimersByTime(100); // the 300 ms pass: no second turn
+    expect(t.player.pauses).toBe(1);
+    t.speechEnds();
+    expect(t.barges).toHaveLength(1);
+    expect(t.finals).toEqual(["stop"]);
+  });
+
+  it("keeps the hold when the VAD calls a sound too short after the word was taken", async () => {
+    const t = await speaking();
+    t.hears("stop");
+    vi.advanceTimersByTime(300);
+    t.mic.soundStart();
+    t.mic.misfire(); // a spoken "stop" is about as long as the VAD's minimum
+    expect(resumed(t)).toBe(0);
+    quiet(500);
+    expect(t.finals).toEqual(["stop"]);
+  });
+
+  it("judges a word as a new utterance after the transcript was cleared", async () => {
+    const t = await speaking();
+    t.hears("and the answer is");
+    vi.advanceTimersByTime(100);
+    t.controls.clearTranscription();
+    FakeSpeechRecognition.settle();
+    t.hears("stop");
+    quiet(300);
+    expect(t.player.pauses).toBe(1);
+  });
+
+  it("forgets a word that was settling when the conversation stops, the microphone is paused, or all is destroyed", async () => {
+    for (const end of ["stopConversation", "pauseMicrophone", "destroy"] as const) {
+      const t = await speaking();
+      t.hears("stop");
+      vi.advanceTimersByTime(100);
+      t.controls[end]();
+      expect(() => quiet(2000)).not.toThrow();
+      expect(t.player.pauses).toBe(0);
+      expect(t.barges).toHaveLength(0);
+    }
+  });
+});
+
+describe('listening ahead: "always", a pause that was not an interruption', () => {
+  const resumed = (t: Awaited<ReturnType<typeof setup>>) =>
+    t.logs.filter((line) => line.includes("Not enough speech")).length;
+  /** The VAD pauses the reply for a sound, and the sound ends with no words. */
+  const falsePause = async () => {
+    const t = await setup({ listenAhead: "always" });
+    t.player.starts();
+    vi.advanceTimersByTime(1000);
+    t.mic.voiceStart();
+    vi.advanceTimersByTime(600);
+    t.speechEnds();
+    expect(resumed(t)).toBe(1);
+    return t;
+  };
+
+  it("keeps the recogniser open: its word for the sound may still be on the way", async () => {
+    const t = await falsePause();
+    expect(t.rec().stopCalls).toBe(0);
+    expect(t.rec().open).toBe(true);
+  });
+
+  it("takes a 'stop' that the recogniser reports after the reply has resumed", async () => {
+    const t = await falsePause();
+    t.player.starts(); // the reply carries on
+    vi.advanceTimersByTime(200);
+    t.hears("stop");
+    vi.advanceTimersByTime(300);
+    expect(t.player.pauses).toBe(2);
+    vi.advanceTimersByTime(500);
+    FakeSpeechRecognition.settle();
+    expect(t.barges).toHaveLength(1);
+    expect(t.finals).toEqual(["stop"]);
+  });
+
+  it("keeps the words of two such pauses out of the turn that follows", async () => {
+    const t = await setup({ listenAhead: "always" });
+    t.player.starts();
+    vi.advanceTimersByTime(1000);
+    t.mic.voiceStart();
+    t.hears("okay");
+    t.speechEnds(); // one ordinary word: the reply carries on
+    t.player.starts();
+    vi.advanceTimersByTime(1000);
+    t.mic.voiceStart();
+    t.hears("okay right");
+    t.speechEnds();
+    expect(resumed(t)).toBe(2);
+    expect(t.finals).toEqual([]);
+    t.player.ends();
+    vi.advanceTimersByTime(1000);
+    t.mic.voiceStart();
+    t.hears("okay right what is the time");
+    t.speechEnds();
+    expect(t.finals).toEqual(["what is the time"]);
+  });
+
+  it("still closes the recogniser after two minutes with no turn", async () => {
+    const t = await falsePause();
+    vi.advanceTimersByTime(120_000);
+    expect(t.rec().stopCalls).toBe(1);
+    expect(t.logs.some((line) => line.includes("No turn for two minutes"))).toBe(true);
+  });
+
+  it("restarts the recogniser as before where it does not listen through replies", async () => {
+    const t = await setup();
+    t.player.starts();
+    vi.advanceTimersByTime(1000);
+    t.mic.voiceStart();
+    const stops = () =>
+      FakeSpeechRecognition.instances.reduce((sum, rec) => sum + rec.stopCalls, 0);
+    const before = stops();
+    vi.advanceTimersByTime(600);
+    t.speechEnds();
+    expect(resumed(t)).toBe(1);
+    expect(stops()).toBe(before + 1);
   });
 });
 
