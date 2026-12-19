@@ -824,6 +824,30 @@ describe("listening ahead: the last word of a turn", () => {
     expect(t.finals).toEqual(["one two three four", "next"]);
   });
 
+  it("still hears the next turn when the browser never closes the session", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("one two three four");
+    t.mic.voiceStop();
+    vi.advanceTimersByTime(600);
+    expect(t.finals).toEqual(["one two three four"]);
+
+    // The browser never reports `end`: not for the stop, not for the abort.
+    const old = t.rec();
+    vi.advanceTimersByTime(1);
+    expect(old.abortCalls).toBe(1);
+    vi.advanceTimersByTime(1000);
+    const fresh = t.rec();
+    expect(fresh).not.toBe(old);
+    expect(fresh.open).toBe(true); // listening ahead again, on a new recogniser
+
+    t.mic.voiceStart();
+    t.hears("next");
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two three four", "next"]);
+    expect(t.errors ?? []).toEqual([]);
+  });
+
   it("sends the final at once when the user speaks again before it has come", async () => {
     const t = await setup();
     t.mic.voiceStart();

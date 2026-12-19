@@ -487,6 +487,7 @@ With `sharedMicrophone` (the default in `vad` mode on desktop) each Web Speech s
 - If the VAD has no microphone open when a session starts, that session uses the microphone as before.
 - If the browser refuses the track, reports `audio-capture` or `service-not-allowed` on it, closes two sessions on it in a row within a second, or keeps failing on it, Web Speech opens the microphone itself from then on, and only a failure there reaches `onError`. The log says so. The track is tried again once the VAD has reopened the microphone.
 - The VAD's own track is never stopped by Web Speech: each session gets a copy and stops the copy when it ends.
+- Chrome sometimes does not report the end of a session it was asked to stop (3 of 21 stops in one person's test on a Mac, Chrome 159; once it stayed that way for about a minute, and nothing was heard meanwhile). A session that has not ended 300 ms after the stop, once its results are no longer wanted, is aborted; if it has still not ended a second later, the recogniser object is replaced. The log says so both times. Checked with unit tests only: whether the abort makes Chrome end such a session has not been seen in a browser.
 - Off by default on Android and iOS, where it has not been tried.
 - `stt: { sharedMicrophone: false }` restores the old behaviour.
 - It does not by itself make a single word said over the assistant ("stop") interrupt it: in the same test none did, with or without `listenAhead: "always"`.

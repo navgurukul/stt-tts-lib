@@ -769,3 +769,203 @@ describe("STTLogic stop that waits for the browser's last result", () => {
     expect(finals).toEqual([]);
   });
 });
+
+describe("STTLogic and a session the browser does not close", () => {
+  function createLogged(options: ConstructorParameters<typeof STTLogic>[2] = {}) {
+    const logs: string[] = [];
+    const finals: string[] = [];
+    const errors: SpeechRecognitionFailure[] = [];
+    const stt = new STTLogic(
+      (message) => logs.push(message),
+      (transcript) => finals.push(transcript),
+      { onError: (error) => errors.push(error), ...options },
+    );
+    return { stt, logs, finals, errors, recognition: FakeSpeechRecognition.last };
+  }
+
+  it("leaves a session alone that ends in good time", async () => {
+    const { stt, errors, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    stt.stop();
+    stt.start(); // waits for the old session to end
+
+    await vi.advanceTimersByTimeAsync(100);
+    recognition.emitEnd();
+    expect(recognition.open).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(recognition.abortCalls).toBe(0);
+    expect(FakeSpeechRecognition.instances).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
+  it("aborts it when a new start has been waiting for it", async () => {
+    const { stt, logs, errors, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    stt.stop();
+    stt.start(); // the old session never reports `end`
+    expect(recognition.abortCalls).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(recognition.abortCalls).toBe(1);
+
+    // An aborted session reports the abort as an error, then ends.
+    recognition.emitError("aborted");
+    recognition.emitEnd();
+    expect(recognition.open).toBe(true);
+    recognition.emitStart();
+    recognition.emitResults([{ text: "heard again", final: true }]);
+    expect(stt.getFullTranscript()).toBe("heard again");
+
+    expect(errors).toEqual([]);
+    expect(logs.join("\n")).not.toContain("SpeechRecognition error: aborted");
+    // The session is healthy again: nothing more is aborted or replaced.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(recognition.abortCalls).toBe(1);
+    expect(FakeSpeechRecognition.instances).toHaveLength(1);
+  });
+
+  it("aborts it at once when the wait for its last result ran out", async () => {
+    const { stt, finals, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "one two", final: true }]);
+    stt.stop({ lastResultWaitMs: 600 });
+
+    await vi.advanceTimersByTimeAsync(600);
+    expect(finals).toEqual(["one two"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(recognition.abortCalls).toBe(1);
+
+    // The next turn starts seconds later and finds the session closed.
+    recognition.emitError("aborted");
+    recognition.emitEnd();
+    stt.start();
+    expect(recognition.open).toBe(true);
+    expect(recognition.startCalls).toBe(2);
+  });
+
+  it("does not abort a session that closed while the wait for its last result was on", async () => {
+    const { stt, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    stt.stop({ lastResultWaitMs: 600 });
+    await vi.advanceTimersByTimeAsync(40);
+    recognition.emitEnd();
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(recognition.abortCalls).toBe(0);
+  });
+
+  it("replaces the recogniser when the session does not end even when aborted", async () => {
+    const { stt, logs, errors, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "first turn", final: true }]);
+    stt.stop({ lastResultWaitMs: 600 });
+    await vi.advanceTimersByTimeAsync(600);
+    stt.start(); // the next turn: the old session is still open
+    expect(stt.isListeningActive()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(recognition.abortCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(FakeSpeechRecognition.instances).toHaveLength(2);
+    const fresh = FakeSpeechRecognition.last;
+    expect(fresh).not.toBe(recognition);
+    expect(fresh.open).toBe(true);
+    expect(fresh.lang).toBe(recognition.lang);
+    expect(fresh.continuous).toBe(true);
+
+    fresh.emitStart();
+    fresh.emitResults([{ text: "second turn", final: true }]);
+    expect(stt.getFullTranscript()).toBe("second turn");
+
+    // Whatever the old recogniser still reports is not listened to.
+    recognition.emitResults([{ text: "late words", final: true }]);
+    recognition.emitEnd();
+    expect(stt.getFullTranscript()).toBe("second turn");
+    expect(fresh.startCalls).toBe(1);
+
+    expect(errors).toEqual([]);
+    expect(logs.join("\n")).toContain("replacing the recogniser");
+  });
+
+  it("replaces it even when nobody is waiting, so that the next start works", async () => {
+    const { stt, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    stt.stop({ lastResultWaitMs: 600 });
+    await vi.advanceTimersByTimeAsync(600 + 1 + 1000);
+
+    expect(FakeSpeechRecognition.instances).toHaveLength(2);
+    const fresh = FakeSpeechRecognition.last;
+    expect(fresh.open).toBe(false);
+
+    stt.start();
+    expect(fresh.open).toBe(true);
+    expect(stt.isListeningActive()).toBe(true);
+  });
+
+  it("gives the new recogniser the shared track, and stops the old copy", async () => {
+    const mic = new FakeMicTrack();
+    const { stt, recognition } = createLogged({
+      audioTrack: () => mic as unknown as MediaStreamTrack | null,
+    });
+    stt.start();
+    recognition.emitStart();
+    const firstCopy = recognition.startTracks[0] as FakeMicTrack;
+    stt.stop({ lastResultWaitMs: 600 });
+    await vi.advanceTimersByTimeAsync(600);
+    stt.start();
+    await vi.advanceTimersByTimeAsync(1 + 1000);
+
+    const fresh = FakeSpeechRecognition.last;
+    expect(fresh).not.toBe(recognition);
+    const secondCopy = fresh.startTracks[0] as FakeMicTrack;
+    expect(secondCopy.copyOf).toBe(mic);
+    expect(secondCopy.readyState).toBe("live");
+    expect(firstCopy.readyState).toBe("ended");
+    expect(mic.readyState).toBe("live");
+  });
+
+  it("aborts a session that does not end during a silent restart", async () => {
+    const { stt, errors, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    // The library recycles a session that went quiet: it asks the browser
+    // to stop it and opens the next one. This time `end` never comes.
+    (
+      stt as unknown as { recycleRecognitionSilently(reason: string): void }
+    ).recycleRecognitionSilently("test: recycle");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(recognition.abortCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(recognition.abortCalls).toBe(1);
+
+    recognition.emitError("aborted");
+    recognition.emitEnd();
+    expect(recognition.open).toBe(true);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(FakeSpeechRecognition.instances).toHaveLength(1);
+    expect(stt.isListeningActive()).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it("does nothing after destroy", async () => {
+    const { stt, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    stt.stop({ lastResultWaitMs: 600 });
+    await vi.advanceTimersByTimeAsync(600);
+    stt.destroy();
+    const aborts = recognition.abortCalls;
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(recognition.abortCalls).toBe(aborts);
+    expect(FakeSpeechRecognition.instances).toHaveLength(1);
+  });
+});
