@@ -345,6 +345,9 @@ export function createSpeechToSpeechControls(
     !manualMode && Boolean(stsConfig.stt.listenAhead ?? !isPhoneBrowser());
   /** Also while the assistant speaks. */
   const listenAlways = listenAhead && stsConfig.stt.listenAhead === "always";
+  /** The recogniser listens to the VAD's microphone stream. */
+  const sharedMicrophone =
+    !manualMode && (stsConfig.stt.sharedMicrophone ?? !isPhoneBrowser());
   const minSpeechMs = conversationVadOptions(stsConfig.stt.vad).minSpeechMs!;
   const turnPauseMs = stsConfig.stt.vad?.minSilenceMs ?? DEFAULT_TURN_PAUSE_MS;
   const maxHistoryTurns =
@@ -763,6 +766,9 @@ export function createSpeechToSpeechControls(
       preserveTranscriptOnStart: stsConfig.stt.preserveTranscriptOnStart,
       transcriptDedupe: stsConfig.stt.transcriptDedupe,
       cumulativeFinals: stsConfig.stt.cumulativeFinals,
+      audioTrack: sharedMicrophone
+        ? () => micVad?.getAudioTrack?.() ?? null
+        : undefined,
       onError: (error) => {
         if (listenAhead && !turnOpen && !bargeHold) {
           // The recogniser failed while only waiting. The user did nothing

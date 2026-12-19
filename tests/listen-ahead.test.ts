@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  FakeMicTrack,
   FakeSpeechRecognition,
   installFakeSpeechRecognition,
 } from "./helpers/fake-speech-recognition";
@@ -87,6 +88,8 @@ function fakePlayer() {
 }
 
 function fakeVad() {
+  /** The microphone track the detector is listening to. */
+  const track = new FakeMicTrack();
   const on = {
     start: new Set<() => void>(),
     stop: new Set<() => void>(),
@@ -104,9 +107,11 @@ function fakeVad() {
     onVoiceMisfire: (fn: () => void) => (on.misfire.add(fn), () => {}),
     onSoundStart: (fn: () => void) => (on.sound.add(fn), () => {}),
     onError: () => () => {},
+    getAudioTrack: () => track,
   };
   return {
     vad: vad as unknown as VADController,
+    track,
     voiceStart: () => on.start.forEach((fn) => fn()),
     voiceStop: () => on.stop.forEach((fn) => fn()),
     misfire: () => on.misfire.forEach((fn) => fn()),
@@ -819,6 +824,30 @@ describe("listening ahead: the last word of a turn", () => {
     expect(t.finals).toEqual(["one two three four", "next"]);
   });
 
+  it("still hears the next turn when the browser never closes the session", async () => {
+    const t = await setup();
+    t.mic.voiceStart();
+    t.hears("one two three four");
+    t.mic.voiceStop();
+    vi.advanceTimersByTime(600);
+    expect(t.finals).toEqual(["one two three four"]);
+
+    // The browser never reports `end`: not for the stop, not for the abort.
+    const old = t.rec();
+    vi.advanceTimersByTime(1);
+    expect(old.abortCalls).toBe(1);
+    vi.advanceTimersByTime(1000);
+    const fresh = t.rec();
+    expect(fresh).not.toBe(old);
+    expect(fresh.open).toBe(true); // listening ahead again, on a new recogniser
+
+    t.mic.voiceStart();
+    t.hears("next");
+    t.speechEnds();
+    expect(t.finals).toEqual(["one two three four", "next"]);
+    expect(t.errors ?? []).toEqual([]);
+  });
+
   it("sends the final at once when the user speaks again before it has come", async () => {
     const t = await setup();
     t.mic.voiceStart();
@@ -1207,5 +1236,42 @@ describe('listening ahead: "always", also while the assistant speaks', () => {
     t.player.starts();
     t.controls.pauseMicrophone();
     expect(t.rec().stopCalls).toBe(1);
+  });
+});
+
+describe("shared microphone: the recogniser listens to the VAD's stream", () => {
+  it("gives the recogniser a copy of the VAD's track", async () => {
+    const t = await setup();
+    const given = t.rec().startTracks[0] as FakeMicTrack;
+    expect(given.copyOf).toBe(t.mic.track);
+    expect(t.mic.track.readyState).toBe("live");
+  });
+
+  it("lets the recogniser open the microphone itself when switched off", async () => {
+    const t = await setup({ sharedMicrophone: false });
+    expect(t.rec().startTracks).toEqual([undefined]);
+  });
+
+  it("lets the recogniser open the microphone itself while the VAD has none open", async () => {
+    const t = await setup({ listenAhead: false });
+    t.mic.track.stop();
+    t.mic.voiceStart();
+    expect(t.rec().startTracks).toEqual([undefined]);
+  });
+
+  it("is off by default on a phone, and can be switched on there", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/131 Mobile Safari/537.36",
+    );
+    const byDefault = await setup({ listenAhead: true });
+    expect(byDefault.rec().startTracks).toEqual([undefined]);
+
+    const asked = await setup({ listenAhead: true, sharedMicrophone: true });
+    expect((asked.rec().startTracks[0] as FakeMicTrack).copyOf).toBe(asked.mic.track);
+  });
+
+  it("does not hand over a track in manual mode", async () => {
+    const t = await setup({ mode: "manual" });
+    expect(t.rec().startTracks.every((track) => track === undefined)).toBe(true);
   });
 });
