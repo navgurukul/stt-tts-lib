@@ -1071,6 +1071,8 @@ npm run clean        # Remove dist/
 
 Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`).
 
+Working on this repo with Claude Code: `.claude/settings.json` sets the model to Fable at high effort for everyone who opens it.
+
 ## Built With
 
 - **[ONNX Runtime Web](https://github.com/microsoft/onnxruntime)** - ML inference engine for WASM
