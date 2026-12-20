@@ -121,8 +121,8 @@ A test a person runs with their own voice. The page tells you what to say and wh
 It exists because every finding that mattered in this project came from somebody testing by hand, and tests by hand were not comparable: each tester chose the phrases, counted from the log and wrote the result up in their own way.
 
 ```bash
-npm run bench:voice -- --yes --label=asha-mac-speakers                      # about 12 minutes
-npm run bench:voice -- --yes --label=asha-mac-speakers --tries=2            # about 6 minutes
+npm run bench:voice -- --yes --label=asha-mac-speakers                      # about 14 minutes
+npm run bench:voice -- --yes --label=asha-mac-speakers --tries=2            # about 7 minutes
 npm run bench:voice -- --yes --label=asha-mac-speakers --only=3,5           # some parts
 npm run bench:voice -- --yes --label=asha-always --stt='{"listenAhead":"always"}'
 ```
@@ -137,7 +137,7 @@ Before you run it:
 What happens:
 
 1. A sound check of half a minute. The assistant says a sentence (you confirm you heard it), then you say one (Chrome must write something down).
-2. Five parts. Before each try the screen says what you will say. When it turns green, say it.
+2. Six parts. Before each try the screen says what you will say. When it turns green, say it.
 
 | Part | You | Tries | Line on the scorecard | Proposed bar |
 | --- | --- | --- | --- | --- |
@@ -146,8 +146,11 @@ What happens:
 | 3 | say "Stop", "Wait" or "No" over the assistant | 12 | one-word interruptions that stopped it | 10 of 12 |
 | 4 | say a sentence over the assistant | 5 | sentence interruptions that stopped it | 4 of 5 |
 | 5 | say "Okay" or "Hmm" over the assistant | 4 | small words that wrongly stopped it | at most 0 |
+| 6 | say a stop word twice, "Stop stop" or "Wait wait", over the assistant | 6 | stop words said twice that stopped it | none yet |
 
-3. After each try over the assistant the page asks whether the assistant stopped: Y, N, or M if you missed the cue (that try is done again). Your answers are the check on the scoring: the scorecard says how often you and it agreed.
+Part 6 is what people do when the assistant does not listen: they say the word again. It is a part of its own, with a line of its own, so that the line of part 3 still compares with runs made before part 6 existed. It has no bar yet: nobody has run it. It adds 6 tries and about a minute and a half; with `--tries=2`, 4 tries and about a minute.
+
+3. After each try over the assistant the page asks "Did the assistant stop and stay quiet?". Press Y only when it stopped and did not start again. Press N when it went on talking, and also when it paused for a moment and then spoke again: a pause is not a stop. Press M if you missed the cue (that try is done again). The page cuts the reply off when it asks; that is not a stop either. Your answers are the check on the scoring: the scorecard says how often you and it agreed.
 
 The result is printed, and written to `bench/results/voice-<label>.json` (every try with its timeline, what Chrome wrote, what the library delivered and the loudness readings) and `bench/results/voice-<label>.md` (the scorecard). The scorecard has counts only; nothing anybody said is in it. Its heading has your label and the microphone's name as the browser reports it: if that names a person, edit it out before you paste the scorecard anywhere public.
 
@@ -155,6 +158,8 @@ How a try is judged:
 
 - Over the assistant, the cue comes 1.5 s after the reply becomes audible, and the try is watched for a fixed 8 s after the cue (10 s for a sentence), so a word the browser reports late still counts.
 - "Stopped" means the library confirmed an interruption and the words it heard include a word you were asked to say. A stop on other words is listed apart: that is the assistant stopping for its own echo, not for you. So is a stop that came only after the reply had carried on.
+- A stop word said twice is judged as one stop word is: it counts when the word was heard, once or twice.
+- Your Y or N is compared with one thing only: whether the library confirmed an interruption, which ends the reply for good. A reply that paused and carried on was not interrupted, so N is the answer that agrees.
 - For the misses, the scorecard says in how many Chrome never wrote the word down. That separates "the recogniser did not hear it" from "the library had the word and did not act".
 - A small word counts only when it registered somewhere (Chrome wrote it, or the reply paused). Silence does not pass for "carried on".
 - A try is left out, with the reason, when the library or Chrome reported an error, the tab was not in front, or the assistant was not audible at the cue. A try is never left out because the microphone looked quiet: the browser's echo canceller can take a real voice out of the stream, and that is a result, not a mistake of the tester's.
@@ -162,7 +167,7 @@ How a try is judged:
 
 Reading the scorecard:
 
-- It gives counts beside a proposed bar and marks a line that misses it. It gives no verdict on the run and always exits 0. On 4 to 12 tries a line near its bar changes sides from one run to the next by chance. The bars are proposals until the team has agreed them and a few runs exist.
+- It gives counts beside a proposed bar and marks a line that misses it. A part without a bar says "none yet" and is never marked. It gives no verdict on the run and always exits 0. On 4 to 12 tries a line near its bar changes sides from one run to the next by chance. The bars are proposals until the team has agreed them and a few runs exist.
 - "Cue to the assistant going quiet" includes your reaction time, so compare it between builds on one person, not between people.
 - "Chrome noticing speech to its first text" is measured only in tries where Chrome's `speechstart` fell after the cue. It is a lower bound for the conversation bench's `resultLagMs`, which counts from the start of the word.
 - The loudness line gives the microphone as the library gets it with the assistant alone and with you alone. When the two are close, the echo canceller has little to work with.
@@ -176,5 +181,5 @@ Other switches: `--lang=hi-IN` asks for Hindi words (रुको, बस, न�
 What it cannot tell you:
 
 - It is one person, one machine, one room. Say which when you quote a number.
-- It has not yet been run by a person. Until it has, treat a surprising line as a possible fault of the test: the result file has the timeline of every try, and your Y and N answers are there to check it against.
+- It has been run by one person so far (20 Dec 2026, MacBook, built-in mic and speakers, twice). Until more runs exist, treat a surprising line as a possible fault of the test: the result file has the timeline of every try, and your Y and N answers are there to check it against.
 - The scoring (`bench/voice-check.ts`) has unit tests (`tests/voice-check.test.ts`). The page has none; it has been run end to end with `--fakeMic` only.

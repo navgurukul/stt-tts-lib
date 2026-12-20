@@ -13,6 +13,7 @@
  * quiet: the person answers while the assistant is silent.
  * silent: the assistant speaks and the person says nothing.
  * stop / sentence / small: the person speaks over the assistant, at the cue.
+ * A stop word said twice ("Stop stop") is a `stop` too, in a group of its own.
  */
 export type Kind = "quiet" | "silent" | "stop" | "sentence" | "small";
 
@@ -30,8 +31,9 @@ export interface Group {
    * A proposal until the team has agreed it and a few runs exist.
    * atLeast: the share of counted tries that must succeed.
    * atMost: how many may go wrong.
+   * null: no bar proposed yet; the line gives its count and nothing is marked.
    */
-  bar: { atLeast: number } | { atMost: number };
+  bar: { atLeast: number } | { atMost: number } | null;
 }
 
 export interface Step {
@@ -82,6 +84,8 @@ const SCRIPTS: Record<string, Group[]> = {
       bar: { atLeast: 0.8 },
     },
     { n: 5, kind: "small", title: "A small word does not stop the assistant", phrases: ["Okay", "Hmm"], rounds: 2, line: "Small words that wrongly stopped the assistant", bar: { atMost: 0 } },
+    // Last, and a group of its own: parts 1 to 5 keep their numbers, ids and counts, so a run compares with the runs before this part existed.
+    { n: 6, kind: "stop", title: "A stop word said twice stops the assistant", phrases: ["Stop stop", "Wait wait"], rounds: 3, line: "Stop words said twice that stopped the assistant", bar: null },
   ],
   // Not yet run by anyone. The assistant still speaks English.
   hi: [
@@ -98,6 +102,7 @@ const SCRIPTS: Record<string, Group[]> = {
       bar: { atLeast: 0.8 },
     },
     { n: 5, kind: "small", title: "A small word does not stop the assistant", phrases: ["अच्छा", "हम्म"], rounds: 2, line: "Small words that wrongly stopped the assistant", bar: { atMost: 0 } },
+    { n: 6, kind: "stop", title: "A stop word said twice stops the assistant", phrases: ["रुको रुको", "बस बस"], rounds: 3, line: "Stop words said twice that stopped the assistant", bar: null },
   ],
 };
 
@@ -126,6 +131,19 @@ export function stepsOf(groups: Group[], options: { only?: number[]; rounds?: nu
 export function windowMs(kind: Kind): number {
   return kind === "sentence" ? 10000 : 8000;
 }
+
+/**
+ * Asked after every try over the assistant. Y has to mean what `scoreTry`
+ * calls a stop: the library confirmed an interruption, which ends the reply
+ * for good. A pause after which the assistant spoke again is not one, so it
+ * is N. The first tester pressed Y for such pauses in one run and agreed with
+ * the scoring in 11 tries of 21; pressing Y only for a full stop, in 20 of 21.
+ */
+export const STOP_QUESTION = {
+  title: "Did the assistant stop and stay quiet?",
+  keys: "Y / N / M",
+  hint: "Y: it stopped and did not start again. N: it went on talking, even after a short pause. M: I missed the cue, do this one again.",
+};
 
 // ------------------------------------------------------------------- words
 
@@ -166,7 +184,10 @@ function sameWord(a: string, b: string): boolean {
   return SAME_WORD.some((group) => group.includes(a) && group.includes(b));
 }
 
-/** Does `heard` contain what was asked for? One word: that word. More: at least half of the words. */
+/**
+ * Does `heard` contain what was asked for? One word: that word. More: at least half of the words.
+ * A word asked for twice ("Stop stop") comes out as one word does: heard once, it is half of the two.
+ */
 export function heardThePrompt(heard: string, say: string): boolean {
   const asked = wordsOf(say);
   const got = wordsOf(heard);
@@ -399,7 +420,7 @@ export interface Line {
   group: number;
   text: string;
   result: string;
-  /** Empty when the line has no bar. */
+  /** Empty when the line has no bar. "none yet" for a group nobody has proposed a bar for. */
   bar: string;
   /** The count misses the bar. null: no bar, or nothing counted. */
   belowBar: boolean | null;
@@ -441,7 +462,9 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
     const hits = counted.filter((r) => r.hit).length;
     let bar: string;
     let belowBar: boolean | null = null;
-    if ("atLeast" in group.bar) {
+    if (group.bar === null) {
+      bar = "none yet";
+    } else if ("atLeast" in group.bar) {
       const need = Math.ceil(group.bar.atLeast * counted.length - 1e-9);
       bar = `at least ${need} of ${counted.length}`;
       if (counted.length) belowBar = hits < need;

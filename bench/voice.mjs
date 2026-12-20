@@ -2,8 +2,8 @@
 // The page tells them what to say and when; this script opens it, waits,
 // writes the result and prints the scorecard.
 //
-//   npm run bench:voice -- --yes --label=asha-mac-speakers          about 12 minutes
-//   npm run bench:voice -- --yes --label=asha --tries=2             about 6 minutes
+//   npm run bench:voice -- --yes --label=asha-mac-speakers          about 14 minutes
+//   npm run bench:voice -- --yes --label=asha --tries=2             about 7 minutes
 //   npm run bench:voice -- --yes --label=asha --only=3,5            some parts
 //   npm run bench:voice -- --yes --label=asha --stt='{"listenAhead":"always"}'
 //

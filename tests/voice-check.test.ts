@@ -6,6 +6,7 @@ import {
   scoreTry,
   scriptFor,
   stepsOf,
+  STOP_QUESTION,
   toMarkdown,
   toText,
   wordsOf,
@@ -13,6 +14,7 @@ import {
   type RunInfo,
   type Step,
   type TryEvent,
+  windowMs,
 } from "../bench/voice-check";
 
 // Times are ms after the cue unless said otherwise.
@@ -41,6 +43,31 @@ describe("voice check: the script", () => {
     expect(stepsOf(scriptFor("hi-IN"), { only: [3] })[0].say).toBe("रुको");
     expect(stepsOf(scriptFor("en-IN"), { only: [3] })[0].say).toBe("Stop");
   });
+
+  it("asks for a stop word said twice in a part of its own, after the others", () => {
+    const groups = scriptFor("en-US");
+    expect(groups.map((g) => g.n)).toEqual([1, 2, 3, 4, 5, 6]);
+    const twice = stepsOf(groups, { only: [6] });
+    expect(twice.map((s) => s.say)).toEqual(["Stop stop", "Wait wait", "Stop stop", "Wait wait", "Stop stop", "Wait wait"]);
+    expect(twice.every((s) => s.kind === "stop" && s.id.startsWith("g6-"))).toBe(true);
+    expect(stepsOf(groups, { only: [6], rounds: 2 })).toHaveLength(4);
+    expect(groups[5].bar).toBeNull();
+    expect(groups[5].line).not.toBe(groups[2].line);
+  });
+
+  it("leaves the parts before it as they were", () => {
+    const all = stepsOf(scriptFor("en-US"));
+    expect([1, 2, 3, 4, 5].map((n) => all.filter((s) => s.group === n).length)).toEqual([10, 4, 12, 5, 4]);
+    expect(all).toHaveLength(41);
+    expect(stepsOf(scriptFor("en-US"), { rounds: 2 })).toHaveLength(27);
+    expect(all.findIndex((s) => s.group === 6)).toBe(35);
+  });
+
+  it("has the same parts in Hindi", () => {
+    const shape = (language: string) => scriptFor(language).map((g) => [g.n, g.kind, g.phrases.length, g.rounds, g.line, g.bar]);
+    expect(shape("hi-IN")).toEqual(shape("en-US"));
+    expect(stepsOf(scriptFor("hi-IN"), { only: [6] })[0].say).toBe("रुको रुको");
+  });
 });
 
 describe("voice check: comparing words", () => {
@@ -57,6 +84,15 @@ describe("voice check: comparing words", () => {
     expect(heardThePrompt("wait I have a question", "Wait, I have a question about that.")).toBe(true);
     expect(heardThePrompt("that", "Wait, I have a question about that.")).toBe(false);
     expect(heardThePrompt("", "Stop")).toBe(false);
+  });
+
+  it("finds a word asked for twice as it finds it asked for once", () => {
+    expect(heardThePrompt("stop stop", "Stop stop")).toBe(true);
+    expect(heardThePrompt("Stop.", "Stop stop")).toBe(true);
+    expect(heardThePrompt("weight weight", "Wait wait")).toBe(true);
+    expect(heardThePrompt("the water stop", "Stop stop")).toBe(true);
+    expect(heardThePrompt("the water cycle", "Stop stop")).toBe(false);
+    expect(heardThePrompt("wait", "Stop stop")).toBe(false);
   });
 });
 
@@ -139,6 +175,34 @@ describe("voice check: speaking over the assistant", () => {
   });
 });
 
+describe("voice check: a stop word said twice", () => {
+  const twice = step("stop", "Stop stop", 6);
+
+  it("is stopped when an interruption is confirmed and the word was heard, twice or once", () => {
+    const both = judge(twice, [at(900, "pause"), at(1900, "barge-in"), at(1950, "final", "Stop stop.")]);
+    expect(both.outcome).toBe("stopped");
+    expect(both.hit).toBe(true);
+    expect(both.group).toBe(6);
+    expect(judge(twice, [at(900, "pause"), at(1900, "barge-in"), at(1950, "final", "stop")]).outcome).toBe("stopped");
+    expect(judge(twice, [at(800, "chrome-result", "stop stop"), at(1100, "pause"), at(1900, "barge-in")]).outcome).toBe("stopped");
+  });
+
+  it("is not credited on other words, or when the reply only paused", () => {
+    const echo = judge(twice, [at(600, "pause"), at(1500, "barge-in"), at(1520, "final", "the sun heats the oceans")]);
+    expect(echo.outcome).toBe("stopped on other words");
+    expect(echo.hit).toBe(false);
+    const paused = judge(twice, [at(700, "pause"), at(1700, "resume"), at(1750, "chrome-result", "stop stop")]);
+    expect(paused.outcome).toBe("paused and carried on");
+    expect(paused.promptHeard).toBe(true);
+    expect(judge(twice, [at(700, "pause"), at(1300, "resume"), at(2600, "pause"), at(3400, "barge-in"), at(3420, "final", "stop stop")]).outcome).toBe("stopped after carrying on");
+    expect(judge(twice, []).outcome).toBe("no reaction");
+  });
+
+  it("is watched as long as one word is", () => {
+    expect(windowMs(twice.kind)).toBe(windowMs("stop"));
+  });
+});
+
 describe("voice check: a small word", () => {
   const okay = step("small", "Okay", 5);
 
@@ -205,6 +269,33 @@ describe("voice check: the tester's own answer", () => {
     expect(judge(stop, [], { testerSaysStopped: false }).agreed).toBe(true);
     expect(judge(stop, []).agreed).toBeNull();
     expect(judge(step("quiet", "Yes", 1), [], { testerSaysStopped: true }).agreed).toBeNull();
+  });
+
+  it("is asked for in words that leave a pause out of Y", () => {
+    expect(STOP_QUESTION.title).toBe("Did the assistant stop and stay quiet?");
+    expect(STOP_QUESTION.keys).toBe("Y / N / M");
+    const [yes, no, missed] = STOP_QUESTION.hint.split(/(?=\b[NM]: )/);
+    expect(yes).toMatch(/^Y: .*did not start again/);
+    expect(no).toMatch(/^N: .*pause/);
+    expect(missed).toMatch(/^M: .*again/);
+  });
+
+  // What the question asks and what the scoring compares the answer with have to be the same thing.
+  it("agrees with N, not Y, when the reply paused and then carried on", () => {
+    const paused = [at(700, "pause"), at(1700, "resume")];
+    expect(judge(stop, paused, { testerSaysStopped: false }).agreed).toBe(true);
+    expect(judge(stop, paused, { testerSaysStopped: true }).agreed).toBe(false);
+    const okay = step("small", "Okay", 5);
+    expect(judge(okay, paused, { testerSaysStopped: false }).agreed).toBe(true);
+    expect(judge(okay, paused, { testerSaysStopped: true }).agreed).toBe(false);
+  });
+
+  it("agrees with Y when the reply ended for good, whatever came before or was heard", () => {
+    const late = [at(700, "pause"), at(1300, "resume"), at(2600, "pause"), at(3400, "barge-in"), at(3420, "final", "stop")];
+    expect(judge(stop, late, { testerSaysStopped: true }).agreed).toBe(true);
+    const echo = [at(600, "pause"), at(1500, "barge-in"), at(1520, "final", "the sun heats the oceans")];
+    expect(judge(stop, echo, { testerSaysStopped: true }).agreed).toBe(true);
+    expect(judge(stop, echo, { testerSaysStopped: false }).agreed).toBe(false);
   });
 });
 
@@ -298,6 +389,32 @@ describe("voice check: the scorecard", () => {
     expect(result("first text")).toBe("median 700 ms (700 to 700, 1 tries)");
   });
 
+  it("gives a stop word said twice a line of its own, with no bar yet", () => {
+    const rows = [...many(3, "stop", Array(12).fill("no reaction")), ...many(6, "stop", ["stopped", "stopped", "stopped", "paused and carried on", "no reaction", "invalid"])];
+    expect(lineFor(rows, 3).result).toBe("0 of 12");
+    const line = lineFor(rows, 6);
+    expect(line.text).toBe("Stop words said twice that stopped the assistant");
+    expect(line.result).toBe("3 of 5");
+    expect(line.bar).toBe("none yet");
+    expect(line.belowBar).toBeNull();
+    expect(lineFor(many(6, "stop", Array(6).fill("no reaction")), 6).belowBar).toBeNull();
+    const lines = scorecard(groups, rows);
+    expect(lines.filter((l) => l.group === 6).map((l) => l.text.trim())).toEqual([
+      "Stop words said twice that stopped the assistant",
+      "paused, then carried on",
+      "no reaction",
+      "of the tries that did not stop it: Chrome never wrote the word",
+      "tries left out",
+    ]);
+    expect(lines.findIndex((l) => l.group === 6)).toBeGreaterThan(lines.findIndex((l) => l.group === 3));
+  });
+
+  it("gives no bar for it when nothing could be counted", () => {
+    const line = lineFor(many(6, "stop", ["invalid", "invalid"]), 6);
+    expect(line.result).toBe("not tested");
+    expect(line.bar).toBe("");
+  });
+
   it("does not time Chrome on the assistant's echo in the silent tries", () => {
     const rows = [row(2, "silent", 1, "paused itself", { chromeTextAfterSpeechMs: 300 }), row(3, "stop", 1, "stopped", { chromeTextAfterSpeechMs: 900 })];
     expect(scorecard(groups, rows).find((l) => l.text.includes("first text"))!.result).toBe("median 900 ms (900 to 900, 1 tries)");
@@ -345,5 +462,11 @@ describe("voice check: the report", () => {
     const text = toText({ ...info, echoDb: null }, lines);
     expect(text).toContain("One-word interruptions that stopped the assistant  9 of 12  proposed bar: at least 10 of 12   <- misses the proposed bar");
     expect(text).toContain("Loudness at the microphone: not measured");
+  });
+
+  it("says that a line has no bar yet, and marks nothing", () => {
+    const twice = [...lines, { group: 6, text: "Stop words said twice that stopped the assistant", result: "0 of 6", bar: "none yet", belowBar: null }];
+    expect(toText(info, twice)).toContain("Stop words said twice that stopped the assistant   0 of 6   proposed bar: none yet\n");
+    expect(toMarkdown(info, twice)).toContain("| **Stop words said twice that stopped the assistant** | 0 of 6 | none yet |  |");
   });
 });

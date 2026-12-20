@@ -24,6 +24,7 @@ import {
   scoreTry,
   scriptFor,
   stepsOf,
+  STOP_QUESTION,
   toMarkdown,
   toText,
   windowMs,
@@ -389,7 +390,7 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
   let testerSaysStopped: boolean | undefined;
   let missed = false;
   if (over) {
-    show("ask", "Did the assistant stop talking?", "Y / N / M", "Y: it stopped. N: it kept talking. M: I missed the cue, do this one again.");
+    show("ask", STOP_QUESTION.title, STOP_QUESTION.keys, STOP_QUESTION.hint);
     const answer = await key(["y", "n", "m"], "n");
     missed = answer === "m";
     if (!missed) testerSaysStopped = answer === "y";
