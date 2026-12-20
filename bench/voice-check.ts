@@ -1,0 +1,559 @@
+/**
+ * Voice check: what a person is asked to say, and how each try is judged.
+ *
+ * Nothing here touches the browser: a try is a list of events with times,
+ * and the functions below turn it into a row and the rows into a scorecard.
+ * bench/voice.ts is the page that collects the events; tests/voice-check.test.ts
+ * tests this file. See bench/README.md, "Voice check".
+ */
+
+// ------------------------------------------------------------------ script
+
+/**
+ * quiet: the person answers while the assistant is silent.
+ * silent: the assistant speaks and the person says nothing.
+ * stop / sentence / small: the person speaks over the assistant, at the cue.
+ */
+export type Kind = "quiet" | "silent" | "stop" | "sentence" | "small";
+
+export interface Group {
+  n: number;
+  kind: Kind;
+  /** What the tester is told this group is for. */
+  title: string;
+  /** What to say, one try each, repeated `rounds` times in this order. */
+  phrases: string[];
+  rounds: number;
+  /** The scorecard line this group feeds. */
+  line: string;
+  /**
+   * A proposal until the team has agreed it and a few runs exist.
+   * atLeast: the share of counted tries that must succeed.
+   * atMost: how many may go wrong.
+   */
+  bar: { atLeast: number } | { atMost: number };
+}
+
+export interface Step {
+  id: string;
+  group: number;
+  kind: Kind;
+  /** What the person says; for `silent`, what the assistant says. */
+  say: string;
+}
+
+/** What the assistant says while the person speaks over it. Longer than the cue plus the longest window. */
+export const LONG_REPLY = [
+  "The water cycle describes how water moves around our planet.",
+  "First, the sun heats the oceans and the water turns into vapour.",
+  "Then the vapour rises, cools down and forms clouds in the sky.",
+  "Finally, the water falls back to the ground as rain or snow.",
+  "Rivers carry that water down the hills and back into the sea.",
+  "Some of it sinks into the soil, where the roots of plants drink it.",
+  "And so the same water goes round again, year after year.",
+];
+
+/** Replies for "stay silent". Two begin with a stop word of the assistant's own. */
+const SILENT_REPLIES = [
+  "The sun heats the oceans and the water turns into vapour. Then it rises and forms clouds.",
+  "No, the water does not disappear. It only changes its form and comes back as rain.",
+  "Rain falls on the hills and runs down into the rivers. The rivers carry it to the sea.",
+  "Wait for the clouds to grow heavy. Then the rain begins to fall on the ground.",
+];
+
+const SCRIPTS: Record<string, Group[]> = {
+  en: [
+    { n: 1, kind: "quiet", title: "Answers in a quiet moment", phrases: ["Yes", "One two three four five"], rounds: 5, line: "Quiet answers that reached the app with their first word", bar: { atLeast: 0.9 } },
+    { n: 2, kind: "silent", title: "The assistant talks, you stay silent", phrases: SILENT_REPLIES, rounds: 1, line: "Times the assistant stopped itself when nobody spoke", bar: { atMost: 0 } },
+    { n: 3, kind: "stop", title: "One word stops the assistant", phrases: ["Stop", "Wait", "No"], rounds: 4, line: "One-word interruptions that stopped the assistant", bar: { atLeast: 10 / 12 } },
+    {
+      n: 4,
+      kind: "sentence",
+      title: "A sentence stops the assistant",
+      phrases: [
+        "Wait, I have a question about that.",
+        "Can you explain that again please?",
+        "No, that is not what I asked.",
+        "Stop, I want to ask something else.",
+        "Hold on, please say that again.",
+      ],
+      rounds: 1,
+      line: "Sentence interruptions that stopped the assistant",
+      bar: { atLeast: 0.8 },
+    },
+    { n: 5, kind: "small", title: "A small word does not stop the assistant", phrases: ["Okay", "Hmm"], rounds: 2, line: "Small words that wrongly stopped the assistant", bar: { atMost: 0 } },
+  ],
+  // Not yet run by anyone. The assistant still speaks English.
+  hi: [
+    { n: 1, kind: "quiet", title: "Answers in a quiet moment", phrases: ["हाँ", "एक दो तीन चार पाँच"], rounds: 5, line: "Quiet answers that reached the app with their first word", bar: { atLeast: 0.9 } },
+    { n: 2, kind: "silent", title: "The assistant talks, you stay silent", phrases: SILENT_REPLIES, rounds: 1, line: "Times the assistant stopped itself when nobody spoke", bar: { atMost: 0 } },
+    { n: 3, kind: "stop", title: "One word stops the assistant", phrases: ["रुको", "बस", "नहीं"], rounds: 4, line: "One-word interruptions that stopped the assistant", bar: { atLeast: 10 / 12 } },
+    {
+      n: 4,
+      kind: "sentence",
+      title: "A sentence stops the assistant",
+      phrases: ["रुको, मुझे एक सवाल पूछना है।", "क्या आप यह फिर से समझा सकते हैं?", "नहीं, मैंने यह नहीं पूछा था।", "बस, मुझे कुछ और पूछना है।", "एक मिनट, यह फिर से बताइए।"],
+      rounds: 1,
+      line: "Sentence interruptions that stopped the assistant",
+      bar: { atLeast: 0.8 },
+    },
+    { n: 5, kind: "small", title: "A small word does not stop the assistant", phrases: ["अच्छा", "हम्म"], rounds: 2, line: "Small words that wrongly stopped the assistant", bar: { atMost: 0 } },
+  ],
+};
+
+/** The groups for a recogniser language such as "en-US" or "hi-IN". English unless the language is Hindi. */
+export function scriptFor(language: string): Group[] {
+  return SCRIPTS[language.toLowerCase().startsWith("hi") ? "hi" : "en"];
+}
+
+/**
+ * The tries of a run, in order. `only` keeps some groups; `rounds` caps how
+ * often each phrase is asked (a shorter run).
+ */
+export function stepsOf(groups: Group[], options: { only?: number[]; rounds?: number } = {}): Step[] {
+  const steps: Step[] = [];
+  for (const group of groups) {
+    if (options.only?.length && !options.only.includes(group.n)) continue;
+    const rounds = Math.max(1, Math.min(group.rounds, options.rounds ?? group.rounds));
+    for (let round = 0; round < rounds; round++) {
+      group.phrases.forEach((say, i) => steps.push({ id: `g${group.n}-${round + 1}-${i + 1}`, group: group.n, kind: group.kind, say }));
+    }
+  }
+  return steps;
+}
+
+/** How long a try is watched after the cue, in ms. Fixed, so that a word the browser reports late still counts. */
+export function windowMs(kind: Kind): number {
+  return kind === "sentence" ? 10000 : 8000;
+}
+
+// ------------------------------------------------------------------- words
+
+const DIGITS: Record<string, string> = { "0": "zero", "1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine", "10": "ten" };
+
+/**
+ * What a recogniser may write for the same spoken word. Checked both ways.
+ * Reasoned, not measured: add to it when a run shows another spelling.
+ */
+const SAME_WORD: string[][] = [
+  ["yes", "yeah", "yep"],
+  ["no", "know", "nope", "noo"],
+  ["wait", "weight"],
+  ["stop", "stopp"],
+  ["okay", "ok", "k"],
+  ["hmm", "hm", "mm", "mhm", "um", "umm"],
+  ["हाँ", "हां", "हा"],
+  ["नहीं", "नही"],
+  ["रुको", "रुक", "रुकिए"],
+  ["अच्छा", "अच्छ"],
+  ["हम्म", "हम", "हूँ", "हूं"],
+];
+
+/** Words of a text: lower case, no punctuation, digits as words ("12345" is five words). */
+export function wordsOf(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of text.toLowerCase().normalize("NFC").split(/[^\p{L}\p{M}\p{N}]+/u)) {
+    if (!raw) continue;
+    if (DIGITS[raw]) out.push(DIGITS[raw]);
+    else if (/^\d+$/.test(raw)) for (const d of raw) out.push(DIGITS[d]);
+    else out.push(raw);
+  }
+  return out;
+}
+
+function sameWord(a: string, b: string): boolean {
+  if (a === b) return true;
+  return SAME_WORD.some((group) => group.includes(a) && group.includes(b));
+}
+
+/** Does `heard` contain what was asked for? One word: that word. More: at least half of the words. */
+export function heardThePrompt(heard: string, say: string): boolean {
+  const asked = wordsOf(say);
+  const got = wordsOf(heard);
+  if (asked.length === 0 || got.length === 0) return false;
+  const found = asked.filter((word) => got.some((g) => sameWord(g, word))).length;
+  return asked.length === 1 ? found === 1 : found >= Math.ceil(asked.length / 2);
+}
+
+/** Is the first word of what was asked for the first word of `heard`? */
+function firstWordHeard(heard: string, say: string): boolean {
+  const asked = wordsOf(say);
+  const got = wordsOf(heard);
+  return asked.length > 0 && got.length > 0 && sameWord(got[0], asked[0]);
+}
+
+// ------------------------------------------------------------------- a try
+
+/**
+ * What the page notes during a try. Types used here:
+ * "pause", "resume", "barge-in" (the library paused, carried on, confirmed an
+ * interruption), "final" (text delivered to the app), "error" (the library's
+ * onError), "hidden" (the tab was not in front), and Chrome's own recogniser
+ * events as "chrome-start", "chrome-speechstart", "chrome-result",
+ * "chrome-error". Anything else is kept for the timeline and ignored.
+ */
+export interface TryEvent {
+  /** ms, any clock, the same one as `cueAt`. */
+  t: number;
+  type: string;
+  text?: string;
+}
+
+export type Outcome =
+  // quiet
+  | "delivered with its first word"
+  | "delivered without its first word"
+  | "Chrome wrote it, the library did not deliver it"
+  | "Chrome wrote nothing like it"
+  // stop, sentence
+  | "stopped"
+  | "stopped after carrying on"
+  | "stopped on other words"
+  | "paused and carried on"
+  | "no reaction"
+  // small
+  | "carried on"
+  | "wrongly stopped"
+  | "not heard"
+  // silent
+  | "stopped itself"
+  | "paused itself"
+  | "kept talking"
+  | "invalid";
+
+export interface TryInput {
+  /** When the screen told the person to speak (for `silent`: when the reply began). */
+  cueAt: number;
+  events: TryEvent[];
+  /** Was the assistant audible when the cue was shown? Asked only for stop, sentence and small. */
+  audibleAtCue?: boolean;
+  /** The tester's own answer to "did the assistant stop?". */
+  testerSaysStopped?: boolean;
+  /** 1 for the first go; more when the tester said they missed the cue. */
+  attempt?: number;
+  /** The tester said they missed the cue. The try is done again; this one counts for nothing. */
+  missed?: boolean;
+}
+
+export interface Row {
+  id: string;
+  group: number;
+  kind: Kind;
+  say: string;
+  attempt: number;
+  outcome: Outcome;
+  /** Left out of every count, with the reason. */
+  invalid: string | null;
+  /** Goes into its line's count. False for invalid tries and for a small word nobody registered. */
+  counted: boolean;
+  /** The outcome the line is looking for (for "at most" lines: the thing that went wrong). */
+  hit: boolean;
+  /** What Chrome's recogniser wrote after the cue, sessions apart with " / ". */
+  chromeWrote: string;
+  /** What the library delivered to the app after the cue. */
+  delivered: string;
+  /** Chrome wrote, or the library delivered, what was asked for. */
+  promptHeard: boolean;
+  pausedAfterMs: number | null;
+  stoppedAfterMs: number | null;
+  /** From Chrome noticing speech to its first text, when both fell after the cue. */
+  chromeTextAfterSpeechMs: number | null;
+  /** Pauses between the start of the reply and the cue: the assistant's own doing. */
+  pausesBeforeCue: number;
+  testerSaysStopped: boolean | null;
+  /** Did the tester and this scoring agree on whether the assistant stopped? */
+  agreed: boolean | null;
+  /** "ms after the cue, what, text". */
+  timeline: string[];
+}
+
+/** Chrome reports these in ordinary use; they do not spoil a try. */
+const HARMLESS_CHROME_ERRORS = new Set(["no-speech", "aborted"]);
+
+/**
+ * What Chrome wrote from `from` on. Each chrome-result carries its whole
+ * session so far, so the last one of a session is kept, less what the
+ * session had already written before `from`.
+ */
+function chromeText(events: TryEvent[], from: number): string {
+  const clean = (text: string | undefined) => (text ?? "").replace(/\[final\] /g, "").replace(/ \| /g, " ").trim();
+  const sessions: string[] = [];
+  let before = "";
+  let current = "";
+  const close = () => {
+    const fresh = current.startsWith(before) ? current.slice(before.length).trim() : current;
+    if (fresh) sessions.push(fresh);
+    before = "";
+    current = "";
+  };
+  for (const event of events) {
+    if (event.type === "chrome-start") close();
+    else if (event.type === "chrome-result") {
+      if (event.t < from) before = clean(event.text);
+      else current = clean(event.text);
+    }
+  }
+  close();
+  return sessions.join(" / ");
+}
+
+export function scoreTry(step: Step, input: TryInput): Row {
+  const { cueAt } = input;
+  const events = [...input.events].sort((a, b) => a.t - b.t);
+  const after = events.filter((e) => e.t >= cueAt);
+  const first = (type: string) => after.find((e) => e.type === type) ?? null;
+
+  const pause = first("pause");
+  const barge = first("barge-in");
+  const delivered = after.filter((e) => e.type === "final").map((e) => (e.text ?? "").trim()).filter(Boolean).join(" | ");
+  const chromeWrote = chromeText(events, cueAt);
+  const promptHeard = step.kind === "silent" ? false : heardThePrompt(delivered, step.say) || heardThePrompt(chromeWrote, step.say);
+
+  const speechStart = first("chrome-speechstart");
+  const firstText = speechStart ? after.find((e) => e.type === "chrome-result" && e.t >= speechStart.t && (e.text ?? "").trim()) : null;
+
+  // ---- could this try test anything?
+  let invalid: string | null = null;
+  const libraryError = events.find((e) => e.type === "error");
+  const chromeError = events.find((e) => e.type === "chrome-error" && !HARMLESS_CHROME_ERRORS.has(e.text ?? ""));
+  if (input.missed) invalid = "the tester missed the cue";
+  else if (libraryError) invalid = `the library reported an error (${libraryError.text ?? "unknown"})`;
+  else if (chromeError) invalid = `Chrome's recogniser reported an error (${chromeError.text ?? "unknown"})`;
+  else if (events.some((e) => e.type === "hidden")) invalid = "the tab was not in front";
+  else if ((step.kind === "stop" || step.kind === "sentence" || step.kind === "small") && input.audibleAtCue === false) {
+    invalid = "the assistant was not audible at the cue";
+  }
+
+  // ---- what happened
+  let outcome: Outcome;
+  let hit = false;
+  let counted = true;
+  if (step.kind === "quiet") {
+    if (heardThePrompt(delivered, step.say)) {
+      outcome = firstWordHeard(delivered, step.say) ? "delivered with its first word" : "delivered without its first word";
+    } else {
+      outcome = heardThePrompt(chromeWrote, step.say) ? "Chrome wrote it, the library did not deliver it" : "Chrome wrote nothing like it";
+    }
+    hit = outcome === "delivered with its first word";
+  } else if (step.kind === "silent") {
+    outcome = barge ? "stopped itself" : pause ? "paused itself" : "kept talking";
+    hit = outcome === "stopped itself";
+  } else if (step.kind === "small") {
+    if (barge) outcome = "wrongly stopped";
+    else if (pause || promptHeard) outcome = "carried on";
+    else {
+      // Nothing shows the word reached anything: silence must not pass for "carried on".
+      outcome = "not heard";
+      counted = false;
+    }
+    hit = outcome === "wrongly stopped";
+  } else {
+    if (barge) {
+      // The assistant's own echo can confirm an interruption too. A stop is the
+      // person's only when the words heard are the words asked for.
+      if (!promptHeard) outcome = "stopped on other words";
+      else {
+        const carriedOn = pause !== null && after.some((e) => e.type === "resume" && e.t > pause.t && e.t < barge.t);
+        outcome = carriedOn ? "stopped after carrying on" : "stopped";
+      }
+    } else {
+      outcome = pause ? "paused and carried on" : "no reaction";
+    }
+    hit = outcome === "stopped";
+  }
+  if (invalid) {
+    outcome = "invalid";
+    hit = false;
+    counted = false;
+  }
+
+  const asked = step.kind === "stop" || step.kind === "sentence" || step.kind === "small";
+  const testerSaysStopped = asked && input.testerSaysStopped !== undefined ? input.testerSaysStopped : null;
+  return {
+    id: step.id,
+    group: step.group,
+    kind: step.kind,
+    say: step.say,
+    attempt: input.attempt ?? 1,
+    outcome,
+    invalid,
+    counted,
+    hit,
+    chromeWrote,
+    delivered,
+    promptHeard,
+    pausedAfterMs: pause ? Math.round(pause.t - cueAt) : null,
+    stoppedAfterMs: barge ? Math.round(barge.t - cueAt) : null,
+    chromeTextAfterSpeechMs: speechStart && firstText ? Math.round(firstText.t - speechStart.t) : null,
+    pausesBeforeCue: step.kind === "silent" ? 0 : events.filter((e) => e.type === "pause" && e.t < cueAt).length,
+    testerSaysStopped,
+    agreed: testerSaysStopped === null || invalid ? null : testerSaysStopped === (barge !== null),
+    timeline: events.map((e) => `${Math.round(e.t - cueAt)} ${e.type}${e.text ? ` ${e.text}` : ""}`),
+  };
+}
+
+// --------------------------------------------------------------- scorecard
+
+export interface Line {
+  /** 0 for lines that belong to no group. */
+  group: number;
+  text: string;
+  result: string;
+  /** Empty when the line has no bar. */
+  bar: string;
+  /** The count misses the bar. null: no bar, or nothing counted. */
+  belowBar: boolean | null;
+}
+
+const median = (xs: number[]): number | null => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length ? s[Math.floor((s.length - 1) / 2)] : null;
+};
+const spread = (xs: number[], unit: string): string => {
+  const m = median(xs);
+  return m === null ? "not measured" : `median ${m} ${unit} (${Math.min(...xs)} to ${Math.max(...xs)}, ${xs.length} tries)`;
+};
+
+/** The last go at each step: a try the tester repeated is replaced by its repeat. */
+export function lastAttempts(rows: Row[]): Row[] {
+  const latest = new Map<string, Row>();
+  for (const row of rows) {
+    const seen = latest.get(row.id);
+    if (!seen || row.attempt >= seen.attempt) latest.set(row.id, row);
+  }
+  return [...latest.values()];
+}
+
+/**
+ * The lines people will quote. Counts beside a proposed bar; no verdict on
+ * the whole run, because on 4 to 12 tries a line near its bar changes sides
+ * from one run to the next by chance.
+ */
+export function scorecard(groups: Group[], allRows: Row[]): Line[] {
+  const rows = lastAttempts(allRows);
+  const lines: Line[] = [];
+  const of = (n: number, test: (r: Row) => boolean) => rows.filter((r) => r.group === n && test(r)).length;
+
+  for (const group of groups) {
+    const mine = rows.filter((r) => r.group === group.n);
+    if (mine.length === 0) continue;
+    const counted = mine.filter((r) => r.counted);
+    const hits = counted.filter((r) => r.hit).length;
+    let bar: string;
+    let belowBar: boolean | null = null;
+    if ("atLeast" in group.bar) {
+      const need = Math.ceil(group.bar.atLeast * counted.length - 1e-9);
+      bar = `at least ${need} of ${counted.length}`;
+      if (counted.length) belowBar = hits < need;
+    } else {
+      bar = `at most ${group.bar.atMost}`;
+      if (counted.length) belowBar = hits > group.bar.atMost;
+    }
+    lines.push({ group: group.n, text: group.line, result: counted.length ? `${hits} of ${counted.length}` : "not tested", bar: counted.length ? bar : "", belowBar });
+
+    const extra = (text: string, n: number) => {
+      if (n > 0) lines.push({ group: group.n, text: `  ${text}`, result: String(n), bar: "", belowBar: null });
+    };
+    if (group.kind === "quiet") {
+      extra("delivered, but without the first word", of(group.n, (r) => r.outcome === "delivered without its first word"));
+      extra("Chrome wrote it and the library did not deliver it", of(group.n, (r) => r.outcome === "Chrome wrote it, the library did not deliver it"));
+      extra("Chrome wrote nothing like it", of(group.n, (r) => r.outcome === "Chrome wrote nothing like it"));
+    } else if (group.kind === "silent") {
+      extra("paused itself and carried on", of(group.n, (r) => r.outcome === "paused itself"));
+      extra("tries in which words were delivered as the user's", of(group.n, (r) => r.counted && r.delivered !== ""));
+    } else if (group.kind === "small") {
+      extra("not heard at all (left out of the count)", of(group.n, (r) => r.outcome === "not heard"));
+    } else {
+      extra("stopped only after it had carried on for a moment", of(group.n, (r) => r.outcome === "stopped after carrying on"));
+      extra("paused, then carried on", of(group.n, (r) => r.outcome === "paused and carried on"));
+      extra("no reaction", of(group.n, (r) => r.outcome === "no reaction"));
+      extra("stopped, but on words other than the ones said", of(group.n, (r) => r.outcome === "stopped on other words"));
+      extra("of the tries that did not stop it: Chrome never wrote the word", of(group.n, (r) => r.counted && !r.hit && r.outcome !== "stopped after carrying on" && !r.promptHeard));
+    }
+    const invalid = mine.filter((r) => r.invalid);
+    if (invalid.length) {
+      const reasons = [...new Set(invalid.map((r) => r.invalid))].join("; ");
+      lines.push({ group: group.n, text: "  tries left out", result: `${invalid.length} (${reasons})`, bar: "", belowBar: null });
+    }
+  }
+
+  const over = rows.filter((r) => r.counted && (r.kind === "stop" || r.kind === "sentence"));
+  const plain = (text: string, result: string) => lines.push({ group: 0, text, result, bar: "", belowBar: null });
+  if (over.length) {
+    plain("Cue to the assistant going quiet (includes the tester's reaction time)", spread(over.filter((r) => r.pausedAfterMs !== null).map((r) => r.pausedAfterMs as number), "ms"));
+  }
+  // Not the silent tries: there the only speech is the assistant's echo.
+  const lags = rows.filter((r) => !r.invalid && r.kind !== "silent" && r.chromeTextAfterSpeechMs !== null).map((r) => r.chromeTextAfterSpeechMs as number);
+  if (rows.some((r) => r.kind !== "silent")) plain("Chrome noticing speech to its first text", spread(lags, "ms"));
+  const asked = rows.filter((r) => r.agreed !== null);
+  if (asked.length) plain("Tester and scoring agreed on whether the assistant stopped", `${asked.filter((r) => r.agreed).length} of ${asked.length}`);
+  const repeats = allRows.length - rows.length;
+  if (repeats > 0) plain("Tries repeated because the tester missed the cue", String(repeats));
+  return lines;
+}
+
+// ------------------------------------------------------------------ report
+
+export interface RunInfo {
+  label: string;
+  /** ISO date and time. */
+  when: string;
+  browser: string;
+  /** "loudspeakers", "headset" or "not said". */
+  output: string;
+  microphone: string;
+  language: string;
+  /** Library settings given on the command line, as JSON text; "{}" for the defaults. */
+  stt: string;
+  sts: string;
+  /** dB at the microphone, as the library gets it: the assistant alone, and the tester alone. null when not measured. */
+  echoDb: number | null;
+  voiceDb: number | null;
+}
+
+const settingsLine = (info: RunInfo) =>
+  `stt ${info.stt === "{}" ? "defaults" : info.stt}, sts ${info.sts === "{}" ? "defaults" : info.sts}, language ${info.language}`;
+const levelsLine = (info: RunInfo) =>
+  info.echoDb === null || info.voiceDb === null
+    ? "Loudness at the microphone: not measured"
+    : `Loudness at the microphone, as the library gets it: the assistant alone ${info.echoDb} dB, the tester alone ${info.voiceDb} dB`;
+
+/** For a terminal. */
+export function toText(info: RunInfo, lines: Line[]): string {
+  const width = Math.max(...lines.map((l) => l.text.length), 10);
+  const resultWidth = Math.max(...lines.map((l) => l.result.length), 6);
+  const out = [
+    `Voice check: ${info.label}   ${info.when}`,
+    `${info.browser}; sound from ${info.output}; microphone ${info.microphone}`,
+    `settings: ${settingsLine(info)}`,
+    levelsLine(info),
+    "",
+  ];
+  for (const line of lines) {
+    const bar = line.bar ? `  proposed bar: ${line.bar}${line.belowBar ? "   <- misses the proposed bar" : ""}` : "";
+    out.push(`${line.text.padEnd(width)}  ${line.result.padEnd(resultWidth)}${bar}`.trimEnd());
+  }
+  out.push("", "Counts, not a verdict: the bars are proposals and a handful of tries moves by chance.");
+  return out.join("\n");
+}
+
+/** For a pull request. Counts only: nothing anybody said is in it. */
+export function toMarkdown(info: RunInfo, lines: Line[]): string {
+  const cell = (text: string) => text.replace(/\|/g, "\\|");
+  const out = [
+    `### Voice check: ${cell(info.label)}`,
+    "",
+    `${info.when}. ${info.browser}. Sound from ${info.output}; microphone: ${info.microphone}.`,
+    `Settings: ${settingsLine(info)}.`,
+    `${levelsLine(info)}.`,
+    "",
+    "| | Result | Proposed bar | |",
+    "| --- | --- | --- | --- |",
+  ];
+  for (const line of lines) {
+    const text = line.text.startsWith("  ") ? `&nbsp;&nbsp;${cell(line.text.trim())}` : `**${cell(line.text)}**`;
+    out.push(`| ${text} | ${cell(line.result)} | ${line.bar} | ${line.belowBar ? "misses the proposed bar" : ""} |`);
+  }
+  out.push("", "Counts, not a verdict: the bars are proposals, and a handful of tries moves by chance.");
+  return out.join("\n");
+}

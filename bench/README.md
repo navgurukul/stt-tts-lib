@@ -24,7 +24,7 @@ Needs Node 22 or newer and Google Chrome (`CHROME_PATH` if it is not in the usua
 | The assistant's voice | Stand-in: recorded clips returned in place of Piper. |
 | The user's voice | Computer voices, unless you add recordings (below). |
 
-So the bench tells you what the library does given a recogniser that behaves as modelled. It does not tell you what Chrome's recogniser returns for real speech, or what a real room or real loudspeakers do. For those there is the real-room test at the end of this page, and a person: see the wiki's "Open questions".
+So the bench tells you what the library does given a recogniser that behaves as modelled. It does not tell you what Chrome's recogniser returns for real speech, or what a real room or real loudspeakers do. For those there are the real-room test and the voice check at the end of this page: the first plays recorded voices into a real room, the second is run by a person with their own voice.
 
 ## The recogniser model
 
@@ -113,3 +113,68 @@ What it cannot tell you:
 - The "user" comes out of the same loudspeaker as the assistant, at the same loudness unless you use `--volume`. A person sits elsewhere and is usually louder at the microphone than the echo. An interruption that fails here at full volume has not been shown to fail for a person.
 - The voices are computer voices, and Chrome's recogniser makes more mistakes on them over a loudspeaker than on a person. Read `heard` in the result file before trusting a count of lost words.
 - One run is one room, one microphone and one loudspeaker volume. Say which when you quote a number.
+
+## Voice check
+
+A test a person runs with their own voice. The page tells you what to say and when; the library runs on your real microphone, your real loudspeakers or headset, Chrome's own recogniser and the real Piper voice; each try is judged from what the library and Chrome did, and the run ends in one scorecard you can paste into a pull request.
+
+It exists because every finding that mattered in this project came from somebody testing by hand, and tests by hand were not comparable: each tester chose the phrases, counted from the log and wrote the result up in their own way.
+
+```bash
+npm run bench:voice -- --yes --label=asha-mac-speakers                      # about 12 minutes
+npm run bench:voice -- --yes --label=asha-mac-speakers --tries=2            # about 6 minutes
+npm run bench:voice -- --yes --label=asha-mac-speakers --only=3,5           # some parts
+npm run bench:voice -- --yes --label=asha-always --stt='{"listenAhead":"always"}'
+```
+
+Before you run it:
+
+- Use Google Chrome, on the machine and with the microphone and loudspeakers (or headset) you want to know about. Give the run a label that says who and what: it goes into the file names and the scorecard.
+- It opens the microphone, and what the microphone hears goes to the browser's speech service for the length of the run, as in any use of the library. That is why it wants `--yes`. No sound is recorded or saved.
+- The first run downloads the assistant's voice and needs the internet.
+- Keep the Chrome window in front and the room quiet. Chrome's automatic gain control may move the system's microphone volume while it runs: note the value first and put it back afterwards.
+
+What happens:
+
+1. A sound check of half a minute. The assistant says a sentence (you confirm you heard it), then you say one (Chrome must write something down).
+2. Five parts. Before each try the screen says what you will say. When it turns green, say it.
+
+| Part | You | Tries | Line on the scorecard | Proposed bar |
+| --- | --- | --- | --- | --- |
+| 1 | answer "Yes" or "One two three four five" while the assistant is silent | 10 | quiet answers that reached the app with their first word | 9 of 10 |
+| 2 | say nothing while the assistant speaks; two of its replies begin with a stop word of its own | 4 | times the assistant stopped itself | at most 0 |
+| 3 | say "Stop", "Wait" or "No" over the assistant | 12 | one-word interruptions that stopped it | 10 of 12 |
+| 4 | say a sentence over the assistant | 5 | sentence interruptions that stopped it | 4 of 5 |
+| 5 | say "Okay" or "Hmm" over the assistant | 4 | small words that wrongly stopped it | at most 0 |
+
+3. After each try over the assistant the page asks whether the assistant stopped: Y, N, or M if you missed the cue (that try is done again). Your answers are the check on the scoring: the scorecard says how often you and it agreed.
+
+The result is printed, and written to `bench/results/voice-<label>.json` (every try with its timeline, what Chrome wrote, what the library delivered and the loudness readings) and `bench/results/voice-<label>.md` (the scorecard). The scorecard has counts only; nothing anybody said is in it. Its heading has your label and the microphone's name as the browser reports it: if that names a person, edit it out before you paste the scorecard anywhere public.
+
+How a try is judged:
+
+- Over the assistant, the cue comes 1.5 s after the reply becomes audible, and the try is watched for a fixed 8 s after the cue (10 s for a sentence), so a word the browser reports late still counts.
+- "Stopped" means the library confirmed an interruption and the words it heard include a word you were asked to say. A stop on other words is listed apart: that is the assistant stopping for its own echo, not for you. So is a stop that came only after the reply had carried on.
+- For the misses, the scorecard says in how many Chrome never wrote the word down. That separates "the recogniser did not hear it" from "the library had the word and did not act".
+- A small word counts only when it registered somewhere (Chrome wrote it, or the reply paused). Silence does not pass for "carried on".
+- A try is left out, with the reason, when the library or Chrome reported an error, the tab was not in front, or the assistant was not audible at the cue. A try is never left out because the microphone looked quiet: the browser's echo canceller can take a real voice out of the stream, and that is a result, not a mistake of the tester's.
+- Words are compared without case or punctuation, digits as words, and a few spellings count as the same word ("know" for "no"). That list is reasoned, not measured: add to it when a run shows another spelling.
+
+Reading the scorecard:
+
+- It gives counts beside a proposed bar and marks a line that misses it. It gives no verdict on the run and always exits 0. On 4 to 12 tries a line near its bar changes sides from one run to the next by chance. The bars are proposals until the team has agreed them and a few runs exist.
+- "Cue to the assistant going quiet" includes your reaction time, so compare it between builds on one person, not between people.
+- "Chrome noticing speech to its first text" is measured only in tries where Chrome's `speechstart` fell after the cue. It is a lower bound for the conversation bench's `resultLagMs`, which counts from the start of the word.
+- The loudness line gives the microphone as the library gets it with the assistant alone and with you alone. When the two are close, the echo canceller has little to work with.
+
+Comparing two settings: run it twice on this branch with the same person, machine and sound output, once as it is and once with `--stt='{"listenAhead":"always"}'`, and compare line by line. The first is how the library behaves by default; the second is the setting in which a single stop word is taken from the recogniser.
+
+Comparing two builds is harder. The four files (`bench/voice.html`, `voice.ts`, `voice.mjs`, `voice-check.ts`) need `bench/browser.mjs` and the player of pull request 10, so the oldest branch they can be copied onto is `feat/shared-microphone`. That branch does not have the fix for the voice's first download (pull request 12, on `main`), and this test starts Chrome with a profile of its own, so the voice may fail to load there with "No graph was found in the protobuf". This branch has `main` merged in for that reason.
+
+Other switches: `--lang=hi-IN` asks for Hindi words (रुको, बस, नहीं; the assistant still speaks English; not yet run by anyone); `--voice=` another Piper voice; `--meters=0` opens no extra microphone stream for the loudness readings; `--timeout=40` (minutes). `--fakeMic=<wav>` starts Chrome with that file in place of the microphone, no sound out and nobody at the keys: it shows that the page runs and writes its files, and its numbers mean nothing.
+
+What it cannot tell you:
+
+- It is one person, one machine, one room. Say which when you quote a number.
+- It has not yet been run by a person. Until it has, treat a surprising line as a possible fault of the test: the result file has the timeline of every try, and your Y and N answers are there to check it against.
+- The scoring (`bench/voice-check.ts`) has unit tests (`tests/voice-check.test.ts`). The page has none; it has been run end to end with `--fakeMic` only.

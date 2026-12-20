@@ -1,0 +1,349 @@
+import { describe, expect, it } from "vitest";
+import {
+  heardThePrompt,
+  lastAttempts,
+  scorecard,
+  scoreTry,
+  scriptFor,
+  stepsOf,
+  toMarkdown,
+  toText,
+  wordsOf,
+  type Row,
+  type RunInfo,
+  type Step,
+  type TryEvent,
+} from "../bench/voice-check";
+
+// Times are ms after the cue unless said otherwise.
+const CUE = 100000;
+const at = (ms: number, type: string, text?: string): TryEvent => ({ t: CUE + ms, type, text });
+const step = (kind: Step["kind"], say: string, group = 3): Step => ({ id: `g${group}-1-1`, group, kind, say });
+const judge = (s: Step, events: TryEvent[], more: Partial<Parameters<typeof scoreTry>[1]> = {}) =>
+  scoreTry(s, { cueAt: CUE, events, audibleAtCue: true, ...more });
+
+describe("voice check: the script", () => {
+  it("asks every phrase of a group once per round, in order", () => {
+    const steps = stepsOf(scriptFor("en-US"), { only: [3] });
+    expect(steps.map((s) => s.say).slice(0, 4)).toEqual(["Stop", "Wait", "No", "Stop"]);
+    expect(steps).toHaveLength(12);
+    expect(new Set(steps.map((s) => s.id)).size).toBe(12);
+  });
+
+  it("can be cut to fewer rounds and fewer groups", () => {
+    const steps = stepsOf(scriptFor("en-US"), { rounds: 2, only: [1, 5] });
+    expect(steps.filter((s) => s.group === 1)).toHaveLength(4);
+    expect(steps.filter((s) => s.group === 5)).toHaveLength(4);
+    expect(steps.some((s) => s.group === 3)).toBe(false);
+  });
+
+  it("has a Hindi script for a Hindi recogniser", () => {
+    expect(stepsOf(scriptFor("hi-IN"), { only: [3] })[0].say).toBe("रुको");
+    expect(stepsOf(scriptFor("en-IN"), { only: [3] })[0].say).toBe("Stop");
+  });
+});
+
+describe("voice check: comparing words", () => {
+  it("ignores case and punctuation and reads digits as words", () => {
+    expect(wordsOf("Stop!")).toEqual(["stop"]);
+    expect(wordsOf("1 2 3")).toEqual(["one", "two", "three"]);
+    expect(wordsOf("12345")).toEqual(["one", "two", "three", "four", "five"]);
+  });
+
+  it("finds one asked word among others, and a sentence by half its words", () => {
+    expect(heardThePrompt("the water stop", "Stop")).toBe(true);
+    expect(heardThePrompt("I know", "No")).toBe(true);
+    expect(heardThePrompt("the water cycle", "Stop")).toBe(false);
+    expect(heardThePrompt("wait I have a question", "Wait, I have a question about that.")).toBe(true);
+    expect(heardThePrompt("that", "Wait, I have a question about that.")).toBe(false);
+    expect(heardThePrompt("", "Stop")).toBe(false);
+  });
+});
+
+describe("voice check: an answer in a quiet moment", () => {
+  const five = step("quiet", "One two three four five", 1);
+
+  it("is delivered with its first word, digits or not, in one part or two", () => {
+    expect(judge(five, [at(2500, "final", "1 2 3 4 5")]).outcome).toBe("delivered with its first word");
+    const two = judge(five, [at(2000, "final", "one two"), at(3500, "final", "three four five")]);
+    expect(two.outcome).toBe("delivered with its first word");
+    expect(two.hit).toBe(true);
+  });
+
+  it("says so when the first word was lost", () => {
+    const row = judge(five, [at(2500, "final", "three four five")]);
+    expect(row.outcome).toBe("delivered without its first word");
+    expect(row.hit).toBe(false);
+    expect(row.counted).toBe(true);
+  });
+
+  it("tells Chrome's miss from the library's", () => {
+    const yes = step("quiet", "Yes", 1);
+    expect(judge(yes, [at(900, "chrome-result", "yes")]).outcome).toBe("Chrome wrote it, the library did not deliver it");
+    expect(judge(yes, [at(900, "chrome-result", "s")]).outcome).toBe("Chrome wrote nothing like it");
+    expect(judge(yes, []).outcome).toBe("Chrome wrote nothing like it");
+  });
+});
+
+describe("voice check: speaking over the assistant", () => {
+  const stop = step("stop", "Stop");
+
+  it("is stopped when an interruption is confirmed on the word that was said", () => {
+    const row = judge(stop, [at(900, "pause"), at(1900, "barge-in"), at(1950, "final", "Stop.")]);
+    expect(row.outcome).toBe("stopped");
+    expect(row.hit).toBe(true);
+    expect(row.pausedAfterMs).toBe(900);
+    expect(row.stoppedAfterMs).toBe(1900);
+  });
+
+  it("takes the word from Chrome when the final text has not come yet", () => {
+    const row = judge(stop, [at(800, "chrome-result", "stop"), at(1100, "pause"), at(1900, "barge-in")]);
+    expect(row.outcome).toBe("stopped");
+  });
+
+  it("does not credit a stop on other words: that is the assistant's echo", () => {
+    const row = judge(stop, [at(600, "pause"), at(1500, "barge-in"), at(1520, "final", "the sun heats the oceans")]);
+    expect(row.outcome).toBe("stopped on other words");
+    expect(row.hit).toBe(false);
+    expect(row.counted).toBe(true);
+  });
+
+  it("keeps a stop that came only after the reply had carried on apart", () => {
+    const row = judge(stop, [at(700, "pause"), at(1300, "resume"), at(2600, "pause"), at(3400, "barge-in"), at(3420, "final", "stop")]);
+    expect(row.outcome).toBe("stopped after carrying on");
+    expect(row.hit).toBe(false);
+  });
+
+  it("reports a pause that led nowhere, and no reaction", () => {
+    expect(judge(stop, [at(700, "pause"), at(1500, "resume")]).outcome).toBe("paused and carried on");
+    expect(judge(stop, [at(900, "chrome-result", "stop")]).outcome).toBe("no reaction");
+    expect(judge(stop, [at(900, "chrome-result", "stop")]).promptHeard).toBe(true);
+    expect(judge(stop, []).promptHeard).toBe(false);
+  });
+
+  it("does not credit the tester with what happened before the cue", () => {
+    const row = judge(stop, [at(-800, "pause"), at(-300, "resume")]);
+    expect(row.outcome).toBe("no reaction");
+    expect(row.pausesBeforeCue).toBe(1);
+  });
+
+  it("judges a sentence the same way", () => {
+    const sentence = step("sentence", "Can you explain that again please?", 4);
+    expect(judge(sentence, [at(1200, "pause"), at(4800, "barge-in"), at(4850, "final", "can you explain that again")]).outcome).toBe("stopped");
+  });
+
+  it("leaves out of the count what Chrome wrote before the cue in the same session", () => {
+    const row = judge(stop, [at(-900, "chrome-start"), at(-200, "chrome-result", "the water cycle stop"), at(900, "chrome-result", "the water cycle stop describes")]);
+    expect(row.chromeWrote).toBe("describes");
+    expect(row.promptHeard).toBe(false);
+  });
+});
+
+describe("voice check: a small word", () => {
+  const okay = step("small", "Okay", 5);
+
+  it("counts as carried on only when the word registered somewhere", () => {
+    expect(judge(okay, [at(700, "pause"), at(1500, "resume")]).outcome).toBe("carried on");
+    expect(judge(okay, [at(900, "chrome-result", "OK")]).outcome).toBe("carried on");
+    const silent = judge(okay, []);
+    expect(silent.outcome).toBe("not heard");
+    expect(silent.counted).toBe(false);
+  });
+
+  it("is wrongly stopped when an interruption is confirmed", () => {
+    const row = judge(okay, [at(700, "pause"), at(1600, "barge-in"), at(1620, "final", "okay")]);
+    expect(row.outcome).toBe("wrongly stopped");
+    expect(row.hit).toBe(true);
+  });
+});
+
+describe("voice check: nobody speaks", () => {
+  const reply = step("silent", "No, the water does not disappear.", 2);
+
+  it("reports the assistant stopping or pausing itself", () => {
+    expect(judge(reply, [at(1200, "pause"), at(2100, "barge-in"), at(2120, "final", "no")]).outcome).toBe("stopped itself");
+    expect(judge(reply, [at(1200, "pause"), at(1900, "resume")]).outcome).toBe("paused itself");
+    expect(judge(reply, []).outcome).toBe("kept talking");
+    expect(judge(reply, []).hit).toBe(false);
+  });
+});
+
+describe("voice check: a try that could not test anything", () => {
+  const stop = step("stop", "Stop");
+
+  it("is invalid on an error, a hidden tab or a silent assistant, and never a failure", () => {
+    for (const events of [[at(500, "error", "not-allowed")], [at(500, "chrome-error", "network")], [at(500, "hidden")]]) {
+      const row = judge(stop, events);
+      expect(row.outcome).toBe("invalid");
+      expect(row.counted).toBe(false);
+      expect(row.hit).toBe(false);
+      expect(row.invalid).toBeTruthy();
+    }
+    expect(judge(stop, [], { audibleAtCue: false }).invalid).toBe("the assistant was not audible at the cue");
+  });
+
+  it("counts for nothing when the tester missed the cue, whatever happened in it", () => {
+    const row = judge(stop, [at(900, "pause"), at(1900, "barge-in"), at(1950, "final", "stop")], { missed: true });
+    expect(row.outcome).toBe("invalid");
+    expect(row.invalid).toBe("the tester missed the cue");
+    expect(row.counted).toBe(false);
+  });
+
+  it("is not spoiled by what Chrome reports in ordinary use", () => {
+    expect(judge(stop, [at(500, "chrome-error", "no-speech")]).invalid).toBeNull();
+    expect(judge(step("quiet", "Yes", 1), [at(500, "final", "yes")], { audibleAtCue: false }).invalid).toBeNull();
+  });
+});
+
+describe("voice check: the tester's own answer", () => {
+  const stop = step("stop", "Stop");
+
+  it("is compared with whether an interruption was confirmed", () => {
+    const stopped = [at(900, "pause"), at(1900, "barge-in"), at(1950, "final", "stop")];
+    expect(judge(stop, stopped, { testerSaysStopped: true }).agreed).toBe(true);
+    expect(judge(stop, stopped, { testerSaysStopped: false }).agreed).toBe(false);
+    expect(judge(stop, [], { testerSaysStopped: false }).agreed).toBe(true);
+    expect(judge(stop, []).agreed).toBeNull();
+    expect(judge(step("quiet", "Yes", 1), [], { testerSaysStopped: true }).agreed).toBeNull();
+  });
+});
+
+describe("voice check: the scorecard", () => {
+  const groups = scriptFor("en-US");
+  const row = (group: number, kind: Row["kind"], n: number, outcome: Row["outcome"], more: Partial<Row> = {}): Row => ({
+    id: `g${group}-${n}-1`,
+    group,
+    kind,
+    say: "x",
+    attempt: 1,
+    outcome,
+    invalid: outcome === "invalid" ? "the tab was not in front" : null,
+    counted: outcome !== "invalid" && outcome !== "not heard",
+    hit: ["stopped", "delivered with its first word", "wrongly stopped", "stopped itself"].includes(outcome),
+    chromeWrote: "",
+    delivered: "",
+    promptHeard: false,
+    pausedAfterMs: null,
+    stoppedAfterMs: null,
+    chromeTextAfterSpeechMs: null,
+    pausesBeforeCue: 0,
+    testerSaysStopped: null,
+    agreed: null,
+    timeline: [],
+    ...more,
+  });
+  const many = (group: number, kind: Row["kind"], outcomes: Row["outcome"][]) => outcomes.map((o, i) => row(group, kind, i + 1, o));
+  const lineFor = (rows: Row[], group: number) => scorecard(groups, rows).find((l) => l.group === group && !l.text.startsWith("  "))!;
+
+  it("counts hits against an at-least bar", () => {
+    const rows = many(3, "stop", [...Array(9).fill("stopped"), "no reaction", "paused and carried on", "stopped after carrying on"]);
+    const line = lineFor(rows, 3);
+    expect(line.result).toBe("9 of 12");
+    expect(line.bar).toBe("at least 10 of 12");
+    expect(line.belowBar).toBe(true);
+    expect(lineFor(many(3, "stop", [...Array(10).fill("stopped"), "no reaction", "no reaction"]), 3).belowBar).toBe(false);
+  });
+
+  it("counts what went wrong against an at-most bar", () => {
+    const clean = lineFor(many(5, "small", ["carried on", "carried on", "carried on", "carried on"]), 5);
+    expect(clean.result).toBe("0 of 4");
+    expect(clean.bar).toBe("at most 0");
+    expect(clean.belowBar).toBe(false);
+    expect(lineFor(many(5, "small", ["carried on", "wrongly stopped"]), 5).belowBar).toBe(true);
+  });
+
+  it("scales the bar to the tries that could be counted", () => {
+    const rows = many(1, "quiet", ["delivered with its first word", "delivered with its first word", "delivered with its first word", "delivered with its first word", "invalid", "invalid"]);
+    const line = lineFor(rows, 1);
+    expect(line.result).toBe("4 of 4");
+    expect(line.bar).toBe("at least 4 of 4");
+    expect(line.belowBar).toBe(false);
+    expect(scorecard(groups, rows).some((l) => l.text.includes("left out") && l.result.startsWith("2 "))).toBe(true);
+  });
+
+  it("says not tested when nothing could be counted, and gives no bar", () => {
+    const line = lineFor(many(5, "small", ["not heard", "not heard"]), 5);
+    expect(line.result).toBe("not tested");
+    expect(line.belowBar).toBeNull();
+    expect(line.bar).toBe("");
+  });
+
+  it("leaves out groups that were not run", () => {
+    expect(scorecard(groups, many(5, "small", ["carried on"])).some((l) => l.group === 3)).toBe(false);
+  });
+
+  it("uses the repeat of a try the tester missed, and says how many were repeated", () => {
+    const first = row(3, "stop", 1, "no reaction");
+    const again = row(3, "stop", 1, "stopped", { attempt: 2 });
+    expect(lastAttempts([first, again])).toEqual([again]);
+    const lines = scorecard(groups, [first, again]);
+    expect(lines.find((l) => l.group === 3)!.result).toBe("1 of 1");
+    expect(lines.find((l) => l.text.includes("repeated"))!.result).toBe("1");
+  });
+
+  it("breaks the misses down and reports agreement and times", () => {
+    const rows = [
+      row(3, "stop", 1, "stopped", { pausedAfterMs: 900, agreed: true, chromeTextAfterSpeechMs: 700 }),
+      row(3, "stop", 2, "no reaction", { agreed: true }),
+      row(3, "stop", 3, "paused and carried on", { pausedAfterMs: 1100, promptHeard: true, agreed: false }),
+      row(3, "stop", 4, "stopped on other words", { pausedAfterMs: 400 }),
+    ];
+    const lines = scorecard(groups, rows);
+    const result = (part: string) => lines.find((l) => l.text.includes(part))?.result;
+    expect(result("no reaction")).toBe("1");
+    expect(result("other than the ones said")).toBe("1");
+    expect(result("Chrome never wrote the word")).toBe("2");
+    expect(result("agreed")).toBe("2 of 3");
+    expect(result("going quiet")).toBe("median 900 ms (400 to 1100, 3 tries)");
+    expect(result("first text")).toBe("median 700 ms (700 to 700, 1 tries)");
+  });
+
+  it("does not time Chrome on the assistant's echo in the silent tries", () => {
+    const rows = [row(2, "silent", 1, "paused itself", { chromeTextAfterSpeechMs: 300 }), row(3, "stop", 1, "stopped", { chromeTextAfterSpeechMs: 900 })];
+    expect(scorecard(groups, rows).find((l) => l.text.includes("first text"))!.result).toBe("median 900 ms (900 to 900, 1 tries)");
+  });
+});
+
+describe("voice check: the report", () => {
+  const info: RunInfo = {
+    label: "asha-mac-speakers",
+    when: "2026-12-21 11:00",
+    browser: "Chrome 159 on macOS",
+    output: "loudspeakers",
+    microphone: "MacBook Pro Microphone",
+    language: "en-US",
+    stt: '{"listenAhead":"always"}',
+    sts: "{}",
+    echoDb: -49.5,
+    voiceDb: -24,
+  };
+  const lines = [
+    { group: 3, text: "One-word interruptions that stopped the assistant", result: "9 of 12", bar: "at least 10 of 12", belowBar: true },
+    { group: 3, text: "  no reaction", result: "3", bar: "", belowBar: null },
+  ];
+
+  it("is a table for a pull request, with counts and no verdict", () => {
+    expect(toMarkdown(info, lines)).toBe(
+      [
+        "### Voice check: asha-mac-speakers",
+        "",
+        "2026-12-21 11:00. Chrome 159 on macOS. Sound from loudspeakers; microphone: MacBook Pro Microphone.",
+        'Settings: stt {"listenAhead":"always"}, sts defaults, language en-US.',
+        "Loudness at the microphone, as the library gets it: the assistant alone -49.5 dB, the tester alone -24 dB.",
+        "",
+        "| | Result | Proposed bar | |",
+        "| --- | --- | --- | --- |",
+        "| **One-word interruptions that stopped the assistant** | 9 of 12 | at least 10 of 12 | misses the proposed bar |",
+        "| &nbsp;&nbsp;no reaction | 3 |  |  |",
+        "",
+        "Counts, not a verdict: the bars are proposals, and a handful of tries moves by chance.",
+      ].join("\n"),
+    );
+  });
+
+  it("prints the same lines for a terminal", () => {
+    const text = toText({ ...info, echoDb: null }, lines);
+    expect(text).toContain("One-word interruptions that stopped the assistant  9 of 12  proposed bar: at least 10 of 12   <- misses the proposed bar");
+    expect(text).toContain("Loudness at the microphone: not measured");
+  });
+});

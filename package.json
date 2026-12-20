@@ -97,6 +97,7 @@
     "check:dist": "node scripts/check-dist.mjs",
     "bench": "node bench/run.mjs",
     "bench:room": "node bench/room.mjs",
+    "bench:voice": "node bench/voice.mjs",
     "dev": "vite sample",
     "preview": "vite preview"
   },

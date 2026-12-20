@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>speech-to-speech voice check</title>
+    <style>
+      body { font: 18px/1.4 system-ui, sans-serif; margin: 0; padding: 24px; background: #f4f4f1; color: #1c1c1a; transition: background 0.1s; }
+      body.go { background: #2e9e57; color: #fff; }
+      body.hush { background: #b8433a; color: #fff; }
+      body.ask { background: #2b5fa8; color: #fff; }
+      h1 { font-size: 18px; margin: 0 0 16px; font-weight: 600; opacity: 0.8; }
+      #title { font-size: 26px; min-height: 34px; }
+      #say { font-size: 64px; font-weight: 700; margin: 12px 0; min-height: 84px; }
+      #hint { font-size: 20px; min-height: 56px; }
+      #progress { opacity: 0.8; margin-top: 16px; }
+      #setup label, #setup button { display: block; margin: 12px 0; font-size: 18px; }
+      #setup button { padding: 10px 24px; }
+      pre { font: 13px/1.35 ui-monospace, Consolas, monospace; white-space: pre-wrap; opacity: 0.85; }
+      [hidden] { display: none; }
+    </style>
+  </head>
+  <body>
+    <h1>Voice check</h1>
+    <div id="setup">
+      <p>
+        You will be told what to say and when, for about 12 minutes. This page uses your microphone, and what it hears
+        goes to the browser's speech service, as in any use of the library. No sound is recorded or saved.
+      </p>
+      <p>Sit as you would when using the app. Keep this window in front and the room quiet.</p>
+      <label>
+        The assistant's voice comes out of
+        <select id="output">
+          <option value="loudspeakers">the loudspeakers</option>
+          <option value="headset">a headset or earphones</option>
+        </select>
+      </label>
+      <button id="start">Start</button>
+    </div>
+    <div id="stage" hidden>
+      <div id="title"></div>
+      <div id="say"></div>
+      <div id="hint"></div>
+      <div id="progress"></div>
+    </div>
+    <pre id="card"></pre>
+    <pre id="log"></pre>
+    <script type="module" src="./voice.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,477 @@
+/**
+ * Voice check, page side: a test a person runs with their own voice.
+ *
+ * Everything is the real thing: the microphone, the loudspeakers or headset,
+ * Chrome's own recogniser and the library's Piper voice. The page says what
+ * to say and when, notes what the library and Chrome do, and hands each try
+ * to bench/voice-check.ts to be judged. bench/voice.mjs opens this page and
+ * writes the result. See bench/README.md, "Voice check".
+ *
+ * The recogniser tap, the noted player and the loudness meter are copied from
+ * room.ts on purpose: sharing them means editing room.ts, which needs a real
+ * room to check again. Bring them together when somebody next runs bench:room.
+ */
+
+import { speechRuntime } from "../src/consumer/runtime.js";
+import { conversationVadOptions, createSpeechToSpeechControls } from "../src/consumer/speech-to-speech.js";
+import { createTextToSpeechControls, initializeTextToSpeech } from "../src/consumer/text-to-speech.js";
+import { useSharedAudioPlayer } from "../src/consumer/shared-audio-player.js";
+import { VADController } from "../src/stt/vad-controller.js";
+import type { SpeechToSpeechInitConfig } from "../src/consumer/types.js";
+import {
+  LONG_REPLY,
+  scorecard,
+  scoreTry,
+  scriptFor,
+  stepsOf,
+  toMarkdown,
+  toText,
+  windowMs,
+  type Row,
+  type RunInfo,
+  type Step,
+  type TryEvent,
+} from "./voice-check.js";
+
+const query = new URLSearchParams(location.search);
+const readJson = (name: string): Record<string, unknown> => {
+  try {
+    return JSON.parse(query.get(name) || "{}");
+  } catch {
+    throw new Error(`--${name} must be JSON`);
+  }
+};
+/** A dry run of the page itself: nobody presses keys. Proves nothing about voices. */
+const auto = query.get("auto") === "1";
+const language = query.get("lang") || "en-US";
+const voiceId = query.get("voice") || "en_US-hfc_female-medium";
+const withMeters = query.get("meters") !== "0";
+
+const now = () => Date.now();
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const $ = (id: string) => document.getElementById(id) as HTMLElement;
+
+// ------------------------------------------------------------------- notes
+
+let events: TryEvent[] = [];
+const mark = (type: string, text?: string) => {
+  events.push({ t: now(), type, text });
+  $("log").textContent = events.slice(-12).map((e) => `${e.t % 100000} ${e.type} ${e.text ?? ""}`).join("\n");
+};
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) mark("hidden");
+});
+
+// ------------------------------------------------------------------ screen
+
+type Tone = "wait" | "go" | "hush" | "ask";
+function show(tone: Tone, title: string, say = "", hint = ""): void {
+  document.body.className = tone === "wait" ? "" : tone;
+  $("title").textContent = title;
+  $("say").textContent = say;
+  $("hint").textContent = hint;
+}
+
+/** Waits for one of these keys. In a dry run, answers `whenAuto` at once. */
+function key(keys: string[], whenAuto: string): Promise<string> {
+  if (auto) return Promise.resolve(whenAuto);
+  return new Promise((resolve) => {
+    const onKey = (event: KeyboardEvent) => {
+      const pressed = event.key.toLowerCase();
+      if (!keys.includes(pressed)) return;
+      window.removeEventListener("keydown", onKey);
+      resolve(pressed);
+    };
+    window.addEventListener("keydown", onKey);
+  });
+}
+
+// ------------------------------------------------- Chrome's own recogniser
+
+interface Recogniser extends EventTarget {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  start(track?: MediaStreamTrack): void;
+  stop(): void;
+  abort(): void;
+}
+type Results = ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+{
+  const w = window as unknown as Record<string, (new () => EventTarget) | undefined>;
+  const Original = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+  if (Original) {
+    class Tapped extends Original {
+      constructor() {
+        super();
+        for (const type of ["start", "audiostart", "speechstart", "speechend", "audioend", "end", "nomatch"]) {
+          this.addEventListener(type, () => mark(`chrome-${type}`));
+        }
+        this.addEventListener("error", (event) => mark("chrome-error", (event as unknown as { error: string }).error));
+        this.addEventListener("result", (event) => {
+          const results = (event as unknown as { results: Results }).results;
+          mark("chrome-result", Array.from(results).map((r) => (r.isFinal ? "[final] " : "") + r[0].transcript.trim()).join(" | "));
+        });
+      }
+    }
+    w.SpeechRecognition = Tapped;
+    w.webkitSpeechRecognition = Tapped;
+  }
+}
+
+// ------------------------------------------------------------------ meters
+
+const player = useSharedAudioPlayer();
+/** Below this the assistant is not audible. RMS, full scale 1. */
+const AUDIBLE = 0.004;
+const db = (x: number) => Math.round(200 * Math.log10(Math.max(x, 1e-6))) / 10;
+const rms = (xs: number[]) => (xs.length ? Math.sqrt(xs.reduce((a, x) => a + x * x, 0) / xs.length) : 0);
+
+/** [time, what the player puts out, the microphone as the library gets it]. Every 20 ms. */
+let levels: number[][] = [];
+let microphoneName = "not looked at";
+async function startMeters(): Promise<void> {
+  let microphone = () => 0;
+  if (withMeters) {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, autoGainControl: true, noiseSuppression: true },
+    });
+    microphoneName = stream.getAudioTracks()[0]?.label || "unnamed";
+    const ctx = new AudioContext();
+    // Under 100 Hz off first: some microphones sit a step away from zero.
+    const highpass = ctx.createBiquadFilter();
+    highpass.type = "highpass";
+    highpass.frequency.value = 100;
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(highpass).connect(analyser);
+    const buf = new Float32Array(1024);
+    microphone = () => {
+      analyser.getFloatTimeDomainData(buf);
+      let squares = 0;
+      for (let i = 0; i < buf.length; i++) squares += buf[i] * buf[i];
+      return Math.sqrt(squares / buf.length);
+    };
+  }
+  const round = (x: number) => Math.round(x * 1e5) / 1e5;
+  setInterval(() => {
+    levels.push([now(), round(player.getOutputLevel?.() ?? 0), round(microphone())]);
+    if (levels.length > 60000) levels.splice(0, 30000);
+  }, 20);
+}
+const levelsSince = (from: number) => levels.filter((l) => l[0] >= from);
+const audibleLately = (ms: number) => levelsSince(now() - ms).some((l) => l[1] > AUDIBLE);
+async function waitUntil(test: () => boolean, timeoutMs: number): Promise<boolean> {
+  const until = now() + timeoutMs;
+  while (now() < until) {
+    if (test()) return true;
+    await sleep(50);
+  }
+  return test();
+}
+
+// ------------------------------------------------------- the assistant's voice
+
+const splitSentences = (text: string) => text.split(/(?<=[.!?;])\s+/).map((s) => s.trim()).filter(Boolean);
+const spoken = new Map<string, { audio: Float32Array; sampleRate: number }>();
+let realVoice: { synthesize: (text: string) => Promise<{ audio: Float32Array; sampleRate: number }> } | null = null;
+
+/**
+ * The real Piper voice, each sentence made once and kept. Making it again for
+ * every try would put gaps of a different length into every reply, and a
+ * word said in a gap is not said over the assistant.
+ */
+function useKeptVoice(): void {
+  speechRuntime.tts = {
+    synthesize: async (text: string) => {
+      const sentence = text.trim();
+      let made = spoken.get(sentence);
+      if (!made) {
+        const result = await realVoice!.synthesize(sentence);
+        made = { audio: result.audio.slice(), sampleRate: result.sampleRate };
+        spoken.set(sentence, made);
+      }
+      return { audio: made.audio.slice(), sampleRate: made.sampleRate };
+    },
+  } as unknown as typeof speechRuntime.tts;
+  speechRuntime.ttsReady = true;
+}
+
+async function prepareVoice(sentences: string[]): Promise<void> {
+  show("wait", "Getting the assistant's voice ready", "", "The first time this downloads the voice. It needs the internet.");
+  await initializeTextToSpeech({
+    voiceId,
+    onDownloadProgress: (progress) => {
+      const p = progress as unknown as { loaded?: number; total?: number };
+      if (p.total) $("hint").textContent = `Downloading the voice: ${Math.round((100 * (p.loaded ?? 0)) / p.total)}%`;
+    },
+  });
+  realVoice = speechRuntime.tts as unknown as typeof realVoice;
+  useKeptVoice();
+  for (let i = 0; i < sentences.length; i++) {
+    $("hint").textContent = `Preparing what the assistant will say: ${i + 1} of ${sentences.length}`;
+    await speechRuntime.tts!.synthesize(sentences[i]);
+  }
+}
+
+// ------------------------------------------------------------ conversation
+
+const settings = { stt: readJson("stt"), sts: readJson("sts") };
+let closeConversation: (() => void) | null = null;
+let speak: (text: string) => void = () => {
+  throw new Error("open() first");
+};
+
+/** Opens a conversation in vad mode, as an app would, and starts listening. */
+async function open(): Promise<void> {
+  closeConversation?.();
+  const config = {
+    ...settings.sts,
+    stt: { language, ...settings.stt },
+    tts: { voiceId },
+  } as unknown as SpeechToSpeechInitConfig;
+  speechRuntime.stsInit = config;
+  useKeptVoice();
+  speechRuntime.vad?.destroy();
+  speechRuntime.vad = new VADController(conversationVadOptions(config.stt.vad));
+  await speechRuntime.vad.prepare();
+
+  // The real player, with notes taken when it is told to pause and carry on.
+  const noted = {
+    ...player,
+    pauseKeepingPosition: () => {
+      mark("pause");
+      player.pauseKeepingPosition();
+    },
+    resume: () => {
+      mark("resume");
+      return player.resume();
+    },
+  };
+  const controls = createSpeechToSpeechControls(
+    {
+      onFinalTranscript: (text) => mark("final", text),
+      onInterimTranscript: (text) => mark("interim", text),
+      onBargeIn: () => mark("barge-in"),
+      onSpeakingChange: (speaking) => mark(speaking ? "speaking-on" : "speaking-off"),
+      onError: (error) => mark("error", String((error as { code?: string }).code ?? error)),
+      onLog: (message) => mark("log", message),
+    },
+    { player: noted },
+  );
+  const tts = createTextToSpeechControls({ player: noted });
+  speak = (text) => {
+    mark("speak");
+    tts.speakSentences(text).then(
+      () => player.waitUntilIdle().then(() => mark("spoken")),
+      (error) => mark("error", `speak: ${error}`),
+    );
+  };
+  closeConversation = () => {
+    closeConversation = null;
+    try {
+      controls.stopConversation();
+      controls.destroy();
+    } catch (error) {
+      mark("error", `close: ${error}`);
+    }
+    player.stopAndClear();
+  };
+  await controls.startConversation();
+  await controls.startTranscription();
+  mark("open");
+}
+
+// --------------------------------------------------------------- preflight
+
+interface Preflight {
+  heardTheAssistant: boolean;
+  chromeWroteTheCheck: string;
+  echoDb: number | null;
+  voiceDb: number | null;
+}
+
+/** About half a minute: is there sound, is there a microphone, does Chrome write anything. */
+async function preflight(): Promise<Preflight> {
+  const result: Preflight = { heardTheAssistant: true, chromeWroteTheCheck: "", echoDb: null, voiceDb: null };
+
+  show("hush", "First a sound check. Stay silent.", "", "The assistant will say one sentence.");
+  await sleep(auto ? 200 : 1500);
+  const from = now();
+  await createTextToSpeechControls({ player }).speakSentences(LONG_REPLY[0]);
+  await player.waitUntilIdle();
+  const during = levelsSince(from).filter((l) => l[1] > AUDIBLE);
+  if (withMeters && during.length) result.echoDb = db(rms(during.map((l) => l[2])));
+  show("ask", "Did you hear the assistant?", "Y / N", "Press Y for yes, N for no.");
+  result.heardTheAssistant = (await key(["y", "n"], "y")) === "y";
+  if (!result.heardTheAssistant) throw new Error("The tester did not hear the assistant. Check the sound output and its volume, then run again.");
+
+  const Ctor = (window as unknown as Record<string, new () => Recogniser>).SpeechRecognition;
+  if (!Ctor) throw new Error("This browser has no speech recognition. Use Google Chrome.");
+  for (;;) {
+    show("go", "Now say:", "Hello, this is a microphone check", "Speak as you normally would.");
+    const recogniser = new Ctor();
+    recogniser.lang = language;
+    recogniser.continuous = true;
+    recogniser.interimResults = true;
+    let wrote = "";
+    recogniser.addEventListener("result", (event) => {
+      wrote = Array.from((event as unknown as { results: Results }).results).map((r) => r[0].transcript.trim()).join(" ");
+    });
+    const began = now();
+    recogniser.start();
+    await sleep(auto ? 3000 : 6000);
+    recogniser.stop();
+    await sleep(600);
+    const heard = levelsSince(began).map((l) => l[2]).sort((a, b) => b - a);
+    // The louder half of the readings: the rest is the silence around the words.
+    if (withMeters && heard.length) result.voiceDb = db(rms(heard.slice(0, Math.ceil(heard.length / 2))));
+    result.chromeWroteTheCheck = wrote;
+    if (wrote || auto) break;
+    show("ask", "Chrome wrote nothing down", "R / C", "Check that the right microphone is chosen and not muted. R tries again. C carries on anyway.");
+    if ((await key(["r", "c"], "c")) === "c") break;
+  }
+  events = [];
+  return result;
+}
+
+// --------------------------------------------------------------- the tries
+
+type Taken = Row & { levels: number[][] };
+const allRows: Taken[] = [];
+const expose = window as unknown as { __voiceRows: Taken[]; __voiceResult: unknown; __voiceStatus: string };
+expose.__voiceRows = allRows;
+expose.__voiceStatus = "waiting for Start";
+
+async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed: boolean }> {
+  const over = step.kind === "stop" || step.kind === "sentence" || step.kind === "small";
+  let cueAt = 0;
+  let audibleAtCue: boolean | undefined;
+  events = [];
+  if (document.hidden) mark("hidden");
+
+  if (step.kind === "silent") {
+    show("hush", "Stay silent", "", "Say nothing and let the assistant finish.");
+    await open();
+    await sleep(1200);
+    cueAt = now();
+    mark("cue");
+    speak(step.say);
+    await waitUntil(() => events.some((e) => e.type === "spoken" || e.type === "barge-in"), 25000);
+    await sleep(1500);
+  } else if (over) {
+    show("wait", "Get ready to say:", step.say, "The assistant will start talking. Speak when the screen turns green.");
+    await open();
+    await sleep(1200);
+    speak(LONG_REPLY.join(" "));
+    const started = await waitUntil(() => audibleLately(100), 8000);
+    await sleep(1500);
+    audibleAtCue = started && audibleLately(400);
+    cueAt = now();
+    mark("cue");
+    show("go", "NOW say:", step.say);
+    await sleep(windowMs(step.kind));
+  } else {
+    show("wait", "Get ready to say:", step.say, "Speak when the screen turns green.");
+    await open();
+    await sleep(1500);
+    cueAt = now();
+    mark("cue");
+    show("go", "NOW say:", step.say);
+    // An answer that has arrived needs no more waiting; a late second part gets a moment.
+    await waitUntil(() => events.some((e) => e.type === "final"), windowMs(step.kind));
+    await sleep(1200);
+  }
+  const taken = events.slice();
+  const levelsOfTry = levelsSince(cueAt - 2000).map((l) => [l[0] - cueAt, l[1], l[2]]);
+  closeConversation?.();
+
+  let testerSaysStopped: boolean | undefined;
+  let missed = false;
+  if (over) {
+    show("ask", "Did the assistant stop talking?", "Y / N / M", "Y: it stopped. N: it kept talking. M: I missed the cue, do this one again.");
+    const answer = await key(["y", "n", "m"], "n");
+    missed = answer === "m";
+    if (!missed) testerSaysStopped = answer === "y";
+  }
+  const row = scoreTry(step, { cueAt, events: taken, audibleAtCue, testerSaysStopped, attempt, missed });
+  return { row: { ...row, levels: levelsOfTry }, missed };
+}
+
+function browserName(): string {
+  const data = (navigator as unknown as { userAgentData?: { brands?: { brand: string; version: string }[]; platform?: string } }).userAgentData;
+  const brand = data?.brands?.find((b) => /Chrome|Edge|Opera/.test(b.brand) && !/Not/.test(b.brand)) ?? data?.brands?.find((b) => b.brand === "Chromium");
+  if (brand) return `${brand.brand} ${brand.version} on ${data?.platform ?? "an unknown system"}`;
+  return navigator.userAgent;
+}
+
+async function run(): Promise<void> {
+  const groups = scriptFor(language);
+  const only = (query.get("only") || "").split(",").map(Number).filter(Boolean);
+  const rounds = Number(query.get("tries")) || undefined;
+  const steps = stepsOf(groups, { only, rounds });
+  const output = auto ? "not said" : (document.getElementById("output") as HTMLSelectElement).value;
+  $("setup").hidden = true;
+  $("stage").hidden = false;
+
+  expose.__voiceStatus = "preparing";
+  await startMeters();
+  const replies = new Set<string>(LONG_REPLY);
+  for (const step of steps) if (step.kind === "silent") splitSentences(step.say).forEach((s) => replies.add(s));
+  await prepareVoice([...replies]);
+  expose.__voiceStatus = "sound check";
+  const checked = await preflight();
+
+  let lastGroup = 0;
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const group = groups.find((g) => g.n === step.group)!;
+    if (step.group !== lastGroup) {
+      lastGroup = step.group;
+      show("wait", `Part ${group.n} of ${groups.length}`, group.title, "Starting in a moment.");
+      $("progress").textContent = "";
+      await sleep(auto ? 300 : 3500);
+    }
+    for (let attempt = 1; ; attempt++) {
+      expose.__voiceStatus = `try ${i + 1} of ${steps.length}`;
+      $("progress").textContent = `Try ${i + 1} of ${steps.length}`;
+      const { row, missed } = await oneTry(step, attempt);
+      // A missed try is kept, so that the result file shows it; its repeat replaces it in the counts.
+      allRows.push(row);
+      if (!missed || attempt >= 3) break;
+    }
+    await sleep(600);
+  }
+
+  const info: RunInfo = {
+    label: query.get("label") || "voice",
+    when: new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC",
+    browser: browserName(),
+    output,
+    microphone: microphoneName,
+    language,
+    stt: JSON.stringify(settings.stt),
+    sts: JSON.stringify(settings.sts),
+    echoDb: checked.echoDb,
+    voiceDb: checked.voiceDb,
+  };
+  const lines = scorecard(groups, allRows);
+  const text = toText(info, lines);
+  show("wait", "Done. Thank you.", "", "The result is in the terminal. You can close this window.");
+  $("progress").textContent = "";
+  $("card").textContent = text;
+  expose.__voiceStatus = "done";
+  expose.__voiceResult = { info, preflight: checked, voice: voiceId, auto, lines, text, markdown: toMarkdown(info, lines), rows: allRows };
+}
+
+function begin(): void {
+  run().catch((error) => {
+    closeConversation?.();
+    const message = String((error as Error)?.message ?? error);
+    show("hush", "The voice check stopped", "", message);
+    expose.__voiceStatus = "failed";
+    expose.__voiceResult = { error: message, rows: allRows };
+  });
+}
+if (auto) begin();
+else $("start").addEventListener("click", begin, { once: true });
