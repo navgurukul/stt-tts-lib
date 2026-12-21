@@ -470,11 +470,17 @@ export class FillerManager {
       if (this.config.synthesize) {
         // Use custom synthesizer if provided
         const result = await this.config.synthesize(fillerText);
-        sharedAudioPlayer.addAudioIntoQueue(result.audio, result.sampleRate);
+        // Marked as a filler, so that an interruption which removes the
+        // assistant's reply keeps it.
+        sharedAudioPlayer.addAudioIntoQueue(
+          result.audio,
+          result.sampleRate,
+          "filler",
+        );
       } else if (this.ttsLogic) {
         // Use internal TTSLogic's synthesizeAndAddToQueue
         if (this.ttsInitPromise) await this.ttsInitPromise;
-        await this.ttsLogic.synthesizeAndAddToQueue(fillerText);
+        await this.ttsLogic.synthesizeAndAddToQueue(fillerText, "filler");
       } else {
         logger.warn("[FillerManager] No TTS available for filler synthesis");
       }

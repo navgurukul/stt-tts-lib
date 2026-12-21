@@ -180,7 +180,13 @@ One hook owns **neural VAD**, **Web Speech** (per utterance), **Piper TTS**, **s
 
 **`bargeIn`** (default `true`): speech during assistant playback can interrupt. **`false`**: ignore VAD speech starts until playback finishes (half-duplex).
 
-**`smartBargeIn`** (default `true`, requires `bargeIn`): pause agent audio and open the mic. When the user stops, **two or more words** (or one of stop / wait / no / hey / hold) **confirms** the interrupt: **`onBargeIn`** fires (abort your in-flight agent LLM), **agent clips are removed from the queue** (fillers enqueued during the interrupt are kept), then **`onFinalTranscript`** carries that utterance. Shorter noise **resumes** agent playback from the paused position and drops the barge transcript. **`smartBargeIn: false`**: clear the whole queue as soon as speech starts (instant barge).
+**`smartBargeIn`** (default `true`, requires `bargeIn`): pause agent audio and open the mic. When the user stops, **two or more words** in any language (or one of stop / wait / no / hey / hold / pause, the Hindi रुको / रुकिए / बस / नहीं, or a word from **`interruptWords`**) **confirms** the interrupt: **`onBargeIn`** fires (abort your in-flight agent LLM), **every queued clip of the reply is removed**, including sentences synthesised while the user was interrupting (fillers for the new turn are kept), then **`onFinalTranscript`** carries that utterance. Shorter noise **resumes** agent playback from the paused position and drops the barge transcript. **`smartBargeIn: false`**: clear the whole queue as soon as speech starts (instant barge).
+
+**Speaking in a gap** (`vad` mode). If the user starts speaking while the assistant is between two sentences (nothing sounding, the next sentence still being synthesised) and more of the reply arrives before the user has finished, two or more words (or a stop word) count as an interruption: that audio is removed and **`onBargeIn`** fires. One ordinary word is more likely an answer ("yes", "five") than a murmur, so it stays a turn of its own and the reply is left alone.
+
+**After an interruption** `speak` and `speakSentences` queue nothing more from a reply that was still being synthesised, even without an abort signal. Audio your app queues itself with `enqueueAudioIntoPlayer`, and replies it starts later, are still yours to stop in **`onBargeIn`**.
+
+**How fast it reacts.** In a conversation the VAD reports speech after 250 ms of it (`vad.minSpeechMs`; with the VAD's own default of 400 ms a lone "no", "stop" or "wait" was never reported). Measured in Chrome on a laptop with synthetic voices: the assistant goes quiet 250 to 550 ms after the user starts speaking. Whether it was a real interruption is decided when the user stops (`vad.minSilenceMs`, default 1200 ms, after the last word), so after a lone "okay" the assistant is silent for about two seconds before it carries on. The recogniser opens only once the VAD has reported speech, so a very short word is usually over before it listens. **A lone "stop", "no" or "ruko" therefore does not stop the assistant over loudspeakers:** 0 of 30 with a person's voice (Mac, built-in speakers and microphone, Chrome 153) and 0 of 70 with a synthetic voice (Windows laptop). The assistant pauses and carries on (17 of the 30), or does not react because the VAD did not report the word either (13 of the 30). Two or more words do interrupt it. Raise `vad.minSpeechMs` if room noise or the assistant's own voice pauses it too often.
 
 **Integration checklist (no extra SDK steps)**
 
@@ -189,7 +195,7 @@ One hook owns **neural VAD**, **Web Speech** (per utterance), **Piper TTS**, **s
 | Call your LLM in **`onFinalTranscript`** and **`await sts.speakSentences(reply)`**                                                      | Call **`clearSpeaking` / `stopAndClear`** in `onFinalTranscript` unless you intend to skip fillers            |
 | Abort in-flight agent fetch in **`onBargeIn`** (`AbortController`, etc.)                                                                | Run a separate audio player for fillers — they use the shared queue                                           |
 | Use **`getConversationHistory`** when fillers are enabled                                                                               | Assume **`onSpeakingChange(false)`** equals final text — UI can go idle on VAD end before `onFinalTranscript` |
-| Optional: **`pauseMicrophone` / `resumeMicrophone`** for AI-spoken intros (VAD stays on; filler timers pause/resume; queued audio kept) | Call **`discardQueuedBefore`** from app code unless you manage the queue yourself outside STS                 |
+| Optional: **`pauseMicrophone` / `resumeMicrophone`** for AI-spoken intros (VAD stays on; filler timers pause/resume; queued audio kept) | Call **`discardQueuedBefore`** / **`discardAgentAudio`** from app code unless you manage the queue yourself outside STS                 |
 
 **Microphone pause / resume** (STS only): `sts.pauseMicrophone()` stops Web Speech without emitting a final transcript; transcript text is kept. VAD keeps listening. **`resumeMicrophone()`** continues the same utterance. Filler LLM timers pause on mic pause and resume with remaining delay; audio already in the queue is not removed. See `sample-consumer` interview intro (`runInterviewStart` + pause/resume around `speakSentences`).
 
@@ -202,7 +208,7 @@ await sts.initialize({
     language: "en-US",
     preserveTranscriptOnStart: false,
     vad: {
-      minSpeechMs: 400,
+      minSpeechMs: 250, // default in a conversation
       minSilenceMs: 1200,
       assetPaths: { baseAssetPath: "/vad/", onnxWASMBasePath: "/ort/" },
     },
@@ -235,7 +241,7 @@ await sts.initialize({
 | `onInterimTranscript`     | Live caption (also in `sts.interimTranscript`)                                                                                                                                                       |
 | `onFinalTranscript`       | Web Speech final text is ready — fires **immediately** (does not wait for filler audio to finish playing). Queued fillers start draining right after this callback returns. **Start your LLM here.** |
 | `onFillerGenerated`       | Filler text ready (TTS already enqueued on shared player)                                                                                                                                            |
-| `onBargeIn`               | Confirmed interrupt over agent playback — **abort agent LLM**; `onFinalTranscript` follows                                                                                                           |
+| `onBargeIn`               | Confirmed interrupt over a reply (sounding, or still arriving) — **abort agent LLM**; `onFinalTranscript` follows                                                                                                           |
 | `onMicrophonePauseChange` | `pauseMicrophone` / `resumeMicrophone` (or speech over playback lifting mic hold)                                                                                                                    |
 | `getConversationHistory`  | `{ role, content }[]` for filler LLM context                                                                                                                                                         |
 | `onAgentStateChange`      | `idle` \| `listening` \| `speaking` (also `sts.agentState`)                                                                                                                                          |
@@ -705,6 +711,23 @@ const stt = useSpeechToText({
 
 `onFinalTranscript` is not called for an error. What was heard before it is still in `transcript` (hook) / `getTranscript()` (imperative). `useSpeechToSpeech` accepts the same `onError` handler.
 
+### Voice detection errors (speech-to-speech, `vad` mode)
+
+In `vad` mode the same `onError` also reports problems with voice detection, which opens the microphone before speech recognition does:
+
+| `code`          | When                                                                                                                                         |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not-allowed`   | The microphone permission was denied. `startTranscription()` resolves `false`; call it again after the user allows the microphone. If the user chose Block, the browser does not ask a second time: tell them to allow the microphone from the icon beside the address bar. |
+| `audio-capture` | No working microphone, or during the conversation the microphone was lost or audio stopped arriving and could not be brought back. Listening has stopped. |
+| `vad-failed`    | Voice detection itself could not load or start (for example the `/vad/` or `/ort/` files are missing). `message` carries the reason.          |
+
+What the library now does by itself, without an error:
+
+- **Stop during the permission prompt.** If the conversation is stopped or destroyed while the browser is still asking for the microphone, the microphone is closed as soon as it opens, and `startTranscription()` resolves `false`.
+- **A lost microphone.** If the microphone is unplugged or taken by another app, it is opened again (the browser's current default device is used). `onError` fires only if that fails, or if the microphone is lost more than three times within 30 seconds.
+- **Audio that stops arriving.** If the browser stops delivering audio for about five seconds while the page is visible (for example it suspended the audio context), the audio context is woken, then the microphone is reopened. After two failed tries, about 20 seconds in all, `onError` reports `audio-capture`. A hidden page is not judged, and a muted microphone is not detected: it still delivers silence.
+- **After any failure** the next `startTranscription()` starts afresh.
+
 ### Repeated words — `transcriptDedupe`
 
 | Value                  | Behaviour                                                                                                                                         |
@@ -861,7 +884,7 @@ Combines STS controls + TTS speak helpers + shared `player` + `isPlaying`. See [
 
 | Return      | Description                                                                                                                                                    |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `player`    | `enqueue`, `stopAndClear`, `waitUntilIdle`, `discardQueuedBefore` (low-level; STS uses internally for smart barge), `configure`, `addPlayingChangeListener`, … |
+| `player`    | `enqueue`, `stopAndClear`, `waitUntilIdle`, `discardAgentAudio`, `discardFillers`, `getAgentQueueSize`, `discardQueuedBefore` (low-level; STS uses the first two for smart barge), `configure`, `addPlayingChangeListener`, … |
 | `isPlaying`, `queueSize`, `isSynthesizing` | React state synced from the shared player + synthesis tracker                                                                                                  |
 
 Singleton: one queue for the whole app unless you use `createSharedAudioPlayer()` for a separate instance.
@@ -1088,6 +1111,7 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 | STT runs without user speech    | STS always uses VAD — use `useSpeechToText` for always-on Web Speech without neural VAD.                   |
 | Smart end of turn does nothing  | Look for `[SmartTurn]` warnings in the console: when the model cannot be downloaded the silence timer is used. `onTurnCheck` then reports `reason: "fallback"`. |
 | SharedArrayBuffer / COEP errors | Set COOP/COEP headers on dev and preview servers (see Vite config).                                        |
+| Mic stays on, or listening never starts after the mic was denied | Fixed in the version after 1.0.10. Handle `onError` (`not-allowed`, `audio-capture`, `vad-failed`) — see [Voice detection errors](#voice-detection-errors-speech-to-speech-vad-mode). |
 
 ### Dev Server Issues (Vite)
 
@@ -1147,10 +1171,26 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 - **`onError`** on `useSpeechToText` / `useSpeechToSpeech`: microphone denied or missing, unsupported language, and repeated browser failures now stop listening and are reported, instead of restarting silently for ever. The STT hook's `listening` goes back to `false`.
 - Recognition no longer stays dead when a restarted session fails straight away, or when `start` follows `stop` before the browser has closed the previous session.
 - Results that the browser delivers after a session was stopped are no longer counted twice.
+- **Voice detection (speech-to-speech `vad` mode) start, stop and failures:**
+  - Stopping the conversation while the browser is asking for the microphone no longer leaves the microphone on.
+  - After the microphone was denied once, `startTranscription()` no longer reports success while nothing is listening; the next try works.
+  - A microphone that could not be opened, or voice detection that could not load, is reported through `onError` instead of only in the console.
+  - A microphone that is unplugged, or audio that stops arriving, is recovered; if that fails `onError` reports `audio-capture`.
+  - Destroying voice detection that never started no longer throws an unhandled error, and frees its model.
+  - New exports from `speech-to-speech/stt`: `describeVadFailure`, type `VadFailure`, and `VADController.onError`.
+- **Interrupting the assistant (smart barge-in):**
+  - Interruptions in Hindi and other non-Latin scripts are now recognised. Words were counted with Latin letters only, so "नहीं मुझे यह नहीं चाहिए" counted as zero words and the assistant carried on. Numbers count as words too.
+  - After a confirmed interruption the rest of the old reply no longer plays. Sentences synthesised while the user was interrupting used to stay in the queue.
+  - Speaking while the assistant is between two sentences, with two or more words, is treated as an interruption (see `smartBargeIn`). Before, the rest of the old reply played after the user's new turn.
+  - `speak` and `speakSentences` stop queuing a reply once the user has interrupted it, with or without an abort signal.
+  - A false alarm cancels fillers not yet made and removes those already queued for it. (One being synthesised at that moment can still play.)
+  - A lone short word ("no", "stop", "wait") can now be noticed by the voice detector: in a conversation `vad.minSpeechMs` defaults to 250 instead of 400; set it to 400 for the old behaviour. Over loudspeakers the recogniser still misses the word itself, so on its own it pauses the assistant and does not stop it (see **How fast it reacts** above).
+  - New: `interruptWords` (extra single words that interrupt), Hindi stop words built in, `player.discardAgentAudio()`, `player.discardFillers()` and `player.getAgentQueueSize()`. Chinese, Japanese and Thai, written without spaces, are split into words where the browser has `Intl.Segmenter`.
 - **`speech-to-speech/core`**: the same API without the hooks, for apps that do not use React. The main entry is unchanged.
 - All entry points (`speech-to-speech`, `/core`, `/react`, `/stt`, `/tts`, ESM and CJS) now share one audio queue, runtime and speech state. Previously each had its own copy.
 - **`setSpeechLogLevel`**: the console now shows only warnings and errors by default, and never the transcript. Use `"debug"` for the previous output.
 - **TTS could not start on a fresh install** ("No graph was found in the protobuf"): Piper always loaded ONNX Runtime's WASM for one fixed version from a CDN, whatever `onnxruntime-web` version the app had installed. The WASM is now loaded for the installed version, and `wasmPaths.onnxWasm` is honoured when you pass it (it was ignored before). A failed `initialize()` can also be retried without reloading the page.
+- **TTS failed the first time in a fresh browser** (the same "No graph was found in the protobuf", a second cause): the voice was opened before its download had finished saving, so the first start read an empty model file and failed, and the second start worked. A voice now counts as downloaded only once the model and its config are saved and read back. A voice left damaged in the browser's storage (a tab closed mid-download, an error page saved in place of the model) is detected and downloaded again; before, that browser failed on every start until its site data was cleared. A download the server refuses now fails with the reason instead of a protobuf error.
 - **Voice detection could fail after upgrading `onnxruntime-web`** ("no available backend found"): the Vite plugin told the browser to keep `/ort/` and `/vad/` files for a year, so the old runtime files stayed in use next to the new ones. The dev and preview server now sends them with `no-cache` and an `ETag`, so the browser checks on every load and downloads again only when a file has changed. A browser that already holds the old copies needs its site data cleared once. This covers `vite` and `vite preview` only: in production the copied `/ort/` and `/vad/` files are served by your own host, so do not give them a long cache lifetime there unless their URL changes with each release.
 - Checked with `onnxruntime-web` 1.23.2 and 1.31.1 (the version a fresh install brings in December 2026): TTS and voice detection start and run on both.
 - **`onDownloadProgress`** in the TTS config for the first-time voice download.

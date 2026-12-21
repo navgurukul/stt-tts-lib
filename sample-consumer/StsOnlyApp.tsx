@@ -11,6 +11,7 @@ import {
   type StsInitForm,
 } from "./lib/stsForm";
 import { createTurnStats } from "./lib/turnStats";
+import { explainStartFailure } from "./lib/micHelp";
 import "./styles/app.css";
 
 const AGENT_STATUS: Record<string, string> = {
@@ -43,6 +44,9 @@ function StsOnlyDemo() {
   const [statusLine, setStatusLine] = useState("Not initialized");
   const [queueSize, setQueueSize] = useState(0);
 
+  /** The failure reported while the last startTranscription() was running. */
+  const startFailureRef = useRef<{ code: string; message: string } | null>(null);
+
   const sts = useSpeechToSpeech({
     getConversationHistory: () => chatHistoryRef.current,
     onLog: (msg, level) => log(`[STS] ${msg}`, level || "info"),
@@ -54,6 +58,10 @@ function StsOnlyDemo() {
       log("Barge-in — aborted the agent reply", "info");
     },
     onTurnCheck: (event) => turnStatsRef.current.add(event),
+    onError: (error) => {
+      // Kept for startStsTranscription, which explains it to the user.
+      startFailureRef.current = error;
+    },
     onInterimTranscript: (text) => {
       log(`🎤 Interim: "${text}"`, "info");
     },
@@ -228,6 +236,7 @@ function StsOnlyDemo() {
   }, [log, sts.resumeTranscription]);
 
   const startTranscription = useCallback(async () => {
+    startFailureRef.current = null;
     const ok = await sts.startTranscription();
     if (ok) {
       setManualAwaitingResume(false);
@@ -238,7 +247,12 @@ function StsOnlyDemo() {
         "info",
       );
     } else {
-      log("startTranscription() — already active or conversation not open", "warning");
+      const failure = startFailureRef.current;
+      if (failure) {
+        log(await explainStartFailure(failure), "error");
+      } else {
+        log("startTranscription() — already active or conversation not open", "warning");
+      }
     }
   }, [activeSttMode, log, sts.startTranscription]);
 

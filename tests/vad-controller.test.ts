@@ -18,12 +18,19 @@ vi.mock("@ricky0123/vad-web", () => ({
   MicVAD: {
     new: vi.fn(async (options: Record<string, any>) => {
       mocks.vadOptions.push(options);
-      return {
+      // The controller checks that the detector really listens after a start.
+      const vad = {
         listening: false,
-        start: vi.fn(async () => {}),
-        pause: vi.fn(async () => {}),
+        options,
+        start: vi.fn(async () => {
+          vad.listening = true;
+        }),
+        pause: vi.fn(async () => {
+          vad.listening = false;
+        }),
         destroy: vi.fn(async () => {}),
       };
+      return vad;
     }),
   },
 }));
@@ -97,8 +104,10 @@ describe("VADController, default end of turn (silence)", () => {
     const options = mocks.vadOptions[0];
     expect(options.redemptionMs).toBe(1200);
     expect(options.minSpeechMs).toBe(400);
-    // No per-frame work and no model download in the default mode.
-    expect(options.onFrameProcessed).toBe(mocks.defaultOnFrame);
+    // No model download in the default mode, and a frame asks no turn
+    // model: the frame handler only tells the controller that audio flows.
+    options.onFrameProcessed({ isSpeech: 0.9 }, new Float32Array(512));
+    expect(checks).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
 
     options.onSpeechRealStart();
@@ -265,6 +274,28 @@ describe("VADController, smart end of turn", () => {
     await controller.prepare();
     mocks.vadOptions[0].onVADMisfire();
     expect(log).toEqual(["misfire"]);
+  });
+
+  it("still tells the controller that audio is flowing: one frame handler serves both", async () => {
+    modelAnswers(0.92);
+    const controller = new VADController({ endOfTurn: "smart" });
+    const failures: Array<{ code: string }> = [];
+    controller.onError((failure) => failures.push(failure));
+    await controller.start();
+    await settle();
+    const options = mocks.vadOptions[0];
+
+    // Frames arrive for 40 s: no "the microphone stopped" alarm.
+    for (let second = 0; second < 40; second++) {
+      options.onFrameProcessed({ isSpeech: 0.01 }, new Float32Array(512));
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(failures).toEqual([]);
+    expect(controller.isActive()).toBe(true);
+
+    // No frames for 40 s: the alarm that the frames were holding off.
+    await vi.advanceTimersByTimeAsync(40000);
+    expect(failures.map((failure) => failure.code)).toEqual(["audio-capture"]);
   });
 
   it("drops the open turn when listening stops", async () => {
