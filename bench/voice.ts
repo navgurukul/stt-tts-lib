@@ -21,10 +21,12 @@ import type { SpeechToSpeechInitConfig } from "../src/consumer/types.js";
 import {
   LONG_REPLY,
   scorecard,
+  sayings,
   scoreTry,
   scriptFor,
   stepsOf,
   STOP_QUESTION,
+  voiceThreshold,
   toMarkdown,
   toText,
   windowMs,
@@ -339,6 +341,8 @@ async function preflight(): Promise<Preflight> {
 // --------------------------------------------------------------- the tries
 
 type Taken = Row & { levels: number[][] };
+/** How loud a sound has to be to count as the tester's; set by the sound check. null: not measured. */
+let testerLevel: number | null = null;
 const allRows: Taken[] = [];
 const expose = window as unknown as { __voiceRows: Taken[]; __voiceResult: unknown; __voiceStatus: string };
 expose.__voiceRows = allRows;
@@ -370,7 +374,8 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
     audibleAtCue = started && audibleLately(400);
     cueAt = now();
     mark("cue");
-    show("go", "NOW say:", step.say);
+    // Said again, a stop word is another test (part 6): people do say it again when nothing happens.
+    show("go", "NOW say:", step.say, step.kind === "sentence" ? "" : step.say.includes(" ") ? "Say it as written, and not again, even if the assistant goes on." : "Say it once only, even if the assistant goes on.");
     await sleep(windowMs(step.kind));
   } else {
     show("wait", "Get ready to say:", step.say, "Speak when the screen turns green.");
@@ -395,7 +400,8 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
     missed = answer === "m";
     if (!missed) testerSaysStopped = answer === "y";
   }
-  const row = scoreTry(step, { cueAt, events: taken, audibleAtCue, testerSaysStopped, attempt, missed });
+  const saidAt = testerLevel === null ? null : sayings(levelsOfTry, testerLevel).map((t) => t + cueAt);
+  const row = scoreTry(step, { cueAt, events: taken, audibleAtCue, testerSaysStopped, attempt, missed, saidAt });
   return { row: { ...row, levels: levelsOfTry }, missed };
 }
 
@@ -422,6 +428,7 @@ async function run(): Promise<void> {
   await prepareVoice([...replies]);
   expose.__voiceStatus = "sound check";
   const checked = await preflight();
+  testerLevel = voiceThreshold(checked.echoDb, checked.voiceDb);
 
   let lastGroup = 0;
   for (let i = 0; i < steps.length; i++) {

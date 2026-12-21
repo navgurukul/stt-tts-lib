@@ -157,7 +157,8 @@ const SAME_WORD: string[][] = [
   ["yes", "yeah", "yep"],
   ["no", "know", "nope", "noo"],
   ["wait", "weight"],
-  ["stop", "stopp"],
+  // "top": measured, three runs with one person's voice (20 and 21 December 2026).
+  ["stop", "stopp", "top"],
   ["okay", "ok", "k"],
   ["hmm", "hm", "mm", "mhm", "um", "umm"],
   ["हाँ", "हां", "हा"],
@@ -203,6 +204,55 @@ function firstWordHeard(heard: string, say: string): boolean {
   return asked.length > 0 && got.length > 0 && sameWord(got[0], asked[0]);
 }
 
+// ------------------------------------------------------------ the tester's voice
+
+/**
+ * How loud the microphone has to be for a sound to be the tester's: RMS,
+ * full scale 1. 12 dB under the tester alone, and at least 6 dB over the
+ * assistant alone. null when either was not measured.
+ */
+export function voiceThreshold(echoDb: number | null, voiceDb: number | null): number | null {
+  if (echoDb === null || voiceDb === null) return null;
+  return 10 ** (Math.max(voiceDb - 12, echoDb + 6) / 20);
+}
+
+/** Readings a breath apart are one saying; a single reading is a click. */
+const SAYING_GAP_MS = 300;
+const SAYING_MIN_READINGS = 2;
+
+/**
+ * When the tester spoke: the start, in the readings' own clock, of every
+ * stretch of at least two readings of `[time, ..., microphone]` louder than
+ * `threshold`, counting stretches less than 300 ms apart as one. "Stop",
+ * and "Stop" again a second later, are two.
+ *
+ * Why it is counted: in the first three runs the tester said a stop word
+ * again whenever the assistant went on, two to five times in a try, and
+ * the two "one-word" stops of those runs both came after the second
+ * saying. Chrome had written the word said once in none of 24 tries.
+ */
+export function sayings(readings: number[][], threshold: number): number[] {
+  const starts: number[] = [];
+  let began: number | null = null;
+  let last = -Infinity;
+  let count = 0;
+  const close = () => {
+    if (began !== null && count >= SAYING_MIN_READINGS) starts.push(began);
+    began = null;
+    count = 0;
+  };
+  for (const reading of readings) {
+    const t = reading[0];
+    if (reading[reading.length - 1] <= threshold) continue;
+    if (began !== null && t - last > SAYING_GAP_MS) close();
+    if (began === null) began = t;
+    last = t;
+    count += 1;
+  }
+  close();
+  return starts;
+}
+
 // ------------------------------------------------------------------- a try
 
 /**
@@ -229,6 +279,7 @@ export type Outcome =
   // stop, sentence
   | "stopped"
   | "stopped after carrying on"
+  | "stopped after saying it again"
   | "stopped on other words"
   | "paused and carried on"
   | "no reaction"
@@ -254,6 +305,8 @@ export interface TryInput {
   attempt?: number;
   /** The tester said they missed the cue. The try is done again; this one counts for nothing. */
   missed?: boolean;
+  /** When the tester spoke after the cue (see `sayings`), in the clock of `cueAt`. Left out or null: not measured. */
+  saidAt?: number[] | null;
 }
 
 export interface Row {
@@ -284,6 +337,8 @@ export interface Row {
   testerSaysStopped: boolean | null;
   /** Did the tester and this scoring agree on whether the assistant stopped? */
   agreed: boolean | null;
+  /** How many times the tester spoke after the cue; for a try that stopped, before it stopped. null: not measured. */
+  saidTimes: number | null;
   /** "ms after the cue, what, text". */
   timeline: string[];
 }
@@ -345,6 +400,10 @@ export function scoreTry(step: Step, input: TryInput): Row {
     invalid = "the assistant was not audible at the cue";
   }
 
+  // ---- how often the tester spoke: up to the stop, when there was one
+  const saidAt = input.saidAt ?? null;
+  const saidTimes = saidAt === null ? null : saidAt.filter((t) => t >= cueAt && (!barge || t < barge.t)).length;
+
   // ---- what happened
   let outcome: Outcome;
   let hit = false;
@@ -373,7 +432,12 @@ export function scoreTry(step: Step, input: TryInput): Row {
       // The assistant's own echo can confirm an interruption too. A stop is the
       // person's only when the words heard are the words asked for.
       if (!promptHeard) outcome = "stopped on other words";
-      else {
+      else if (step.kind === "stop" && saidTimes !== null && saidTimes > wordsOf(step.say).length) {
+        // "Stop", nothing happens, "Stop" again: the second one did it. A
+        // try of one word said once that needed two is not a hit. ("Stop
+        // stop" may come as one stretch of sound or two; a third is again.)
+        outcome = "stopped after saying it again";
+      } else {
         const carriedOn = pause !== null && after.some((e) => e.type === "resume" && e.t > pause.t && e.t < barge.t);
         outcome = carriedOn ? "stopped after carrying on" : "stopped";
       }
@@ -409,6 +473,7 @@ export function scoreTry(step: Step, input: TryInput): Row {
     pausesBeforeCue: step.kind === "silent" ? 0 : events.filter((e) => e.type === "pause" && e.t < cueAt).length,
     testerSaysStopped,
     agreed: testerSaysStopped === null || invalid ? null : testerSaysStopped === (barge !== null),
+    saidTimes,
     timeline: events.map((e) => `${Math.round(e.t - cueAt)} ${e.type}${e.text ? ` ${e.text}` : ""}`),
   };
 }
@@ -511,12 +576,19 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("not heard at all (left out of the count)", of(group.n, (r) => r.outcome === "not heard"));
     } else {
       extra("stopped only after it had carried on for a moment", of(group.n, (r) => r.outcome === "stopped after carrying on"));
+      extra("stopped only after the tester said it again", of(group.n, (r) => r.outcome === "stopped after saying it again"));
       extra("paused, then carried on", of(group.n, (r) => r.outcome === "paused and carried on"));
       extra("no reaction", of(group.n, (r) => r.outcome === "no reaction"));
       extra("stopped, but on words other than the ones said", of(group.n, (r) => r.outcome === "stopped on other words"));
       extra("of the tries that did not stop it: Chrome never wrote the word", of(group.n, (r) => r.counted && !r.hit && r.outcome !== "stopped after carrying on" && !r.promptHeard));
       const failed = counted.filter((r) => !r.hit);
       if (failed.length) lines.push({ group: group.n, text: "  what Chrome wrote in the tries that did not stop it", result: wroteInstead(failed), bar: "", belowBar: null });
+      if (group.kind === "stop") {
+        // Not a fault of the tester's: people say it again when nothing happens. It says how to read the lines above.
+        const again = counted.filter((r) => r.saidTimes !== null && r.saidTimes > wordsOf(r.say).length).length;
+        const measured = counted.filter((r) => r.saidTimes !== null).length;
+        if (measured) lines.push({ group: group.n, text: "  tries in which the tester said it again", result: `${again} of ${measured}`, bar: "", belowBar: null });
+      }
     }
     const invalid = mine.filter((r) => r.invalid);
     if (invalid.length) {

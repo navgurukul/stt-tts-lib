@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   heardThePrompt,
   lastAttempts,
+  sayings,
   scorecard,
   wroteInstead,
   scoreTry,
@@ -10,6 +11,7 @@ import {
   STOP_QUESTION,
   toMarkdown,
   toText,
+  voiceThreshold,
   wordsOf,
   type Row,
   type RunInfo,
@@ -204,6 +206,92 @@ describe("voice check: a stop word said twice", () => {
   });
 });
 
+describe("voice check: how often the tester spoke", () => {
+  // Readings every 20 ms: [time, what the player puts out, the microphone].
+  const readings = (loud: [number, number][], until = 8000): number[][] => {
+    const out: number[][] = [];
+    for (let t = 0; t < until; t += 20) out.push([t, 0.1, loud.some(([from, to]) => t >= from && t < to) ? 0.2 : 0.001]);
+    return out;
+  };
+
+  it("puts the line between the assistant and the tester", () => {
+    // 12 dB under the tester alone ...
+    expect(voiceThreshold(-64.5, -18.5)).toBeCloseTo(10 ** (-30.5 / 20), 6);
+    // ... and at least 6 dB over the assistant alone.
+    expect(voiceThreshold(-20, -14)).toBeCloseTo(10 ** (-14 / 20), 6);
+    expect(voiceThreshold(null, -14)).toBeNull();
+    expect(voiceThreshold(-40, null)).toBeNull();
+  });
+
+  it("counts a word said, and said again a second later, as two", () => {
+    expect(sayings(readings([[700, 900]]), 0.05)).toEqual([700]);
+    expect(sayings(readings([[700, 900], [2400, 2600], [3760, 3900]]), 0.05)).toEqual([700, 2400, 3760]);
+    expect(sayings(readings([]), 0.05)).toEqual([]);
+  });
+
+  it("takes sounds less than 300 ms apart for one saying, and a single reading for a click", () => {
+    expect(sayings(readings([[1000, 1200], [1400, 1600]]), 0.05)).toEqual([1000]);
+    expect(sayings(readings([[1000, 1200], [1520, 1700]]), 0.05)).toEqual([1000, 1520]);
+    expect(sayings(readings([[1000, 1020], [3000, 3200]]), 0.05)).toEqual([3000]);
+  });
+
+  const stop = step("stop", "Stop");
+  const said = (...ms: number[]) => ({ saidAt: ms.map((t) => CUE + t) });
+
+  it("does not credit one word with a stop that came after it was said again", () => {
+    // Measured, 21 December 2026: "No" at 0.65 s and at 1.8 s, Chrome's "no no" at 3.2 s, stopped at 3.4 s.
+    const events = [at(2161, "pause"), at(3210, "chrome-result", "no no"), at(3374, "barge-in"), at(3375, "final", "no no")];
+    const row = judge(step("stop", "No"), events, said(650, 1800));
+    expect(row.outcome).toBe("stopped after saying it again");
+    expect(row.hit).toBe(false);
+    expect(row.counted).toBe(true);
+    expect(row.saidTimes).toBe(2);
+  });
+
+  it("credits it when the word was said once before the stop, whatever was said after", () => {
+    const events = [at(900, "pause"), at(1900, "barge-in"), at(1950, "final", "stop")];
+    const row = judge(stop, events, said(600, 5000));
+    expect(row.outcome).toBe("stopped");
+    expect(row.saidTimes).toBe(1);
+  });
+
+  it("counts every saying of a try that did not stop, and none from before the cue", () => {
+    const row = judge(stop, [at(700, "pause"), at(1500, "resume")], said(-400, 600, 2100, 3600));
+    expect(row.outcome).toBe("paused and carried on");
+    expect(row.saidTimes).toBe(3);
+  });
+
+  it("lets a stop word asked for twice come as one sound or two, and calls a third again", () => {
+    const twice = step("stop", "Stop stop", 6);
+    const events = [at(1367, "pause"), at(2693, "chrome-result", "stop stop"), at(3250, "barge-in")];
+    expect(judge(twice, events, said(950)).outcome).toBe("stopped");
+    expect(judge(twice, events, said(950, 1600)).outcome).toBe("stopped");
+    expect(judge(twice, events, said(950, 1600, 2300)).outcome).toBe("stopped after saying it again");
+  });
+
+  it("judges as before when the loudness was not measured", () => {
+    const events = [at(900, "pause"), at(1900, "barge-in"), at(1950, "final", "stop")];
+    expect(judge(stop, events).outcome).toBe("stopped");
+    expect(judge(stop, events).saidTimes).toBeNull();
+    expect(judge(stop, events, { saidAt: null }).saidTimes).toBeNull();
+  });
+
+  it("does not ask a sentence to come in one breath", () => {
+    const sentence = step("sentence", "Wait, I have a question about that", 4);
+    const events = [at(900, "pause"), at(2500, "barge-in"), at(2520, "final", "wait I have a question about that")];
+    expect(judge(sentence, events, said(800, 1500, 2100)).outcome).toBe("stopped");
+  });
+
+  // Measured, 21 December 2026: "Stop stop" was written "top top", the
+  // assistant stopped, and the scoring called it "stopped on other words".
+  it("takes 'top' for 'stop', as Chrome writes it", () => {
+    const twice = step("stop", "Stop stop", 6);
+    const row = judge(twice, [at(1367, "pause"), at(2693, "chrome-result", "top top"), at(3250, "barge-in"), at(3251, "final", "top top")], said(950, 1600));
+    expect(row.outcome).toBe("stopped");
+    expect(row.promptHeard).toBe(true);
+  });
+});
+
 describe("voice check: a small word", () => {
   const okay = step("small", "Okay", 5);
 
@@ -321,6 +409,7 @@ describe("voice check: the scorecard", () => {
     pausesBeforeCue: 0,
     testerSaysStopped: null,
     agreed: null,
+    saidTimes: null,
     timeline: [],
     ...more,
   });
@@ -435,6 +524,21 @@ describe("voice check: the scorecard", () => {
       "tries left out",
     ]);
     expect(lines.findIndex((l) => l.group === 6)).toBeGreaterThan(lines.findIndex((l) => l.group === 3));
+  });
+
+  it("says how many stops needed the word again, and in how many tries it was said again", () => {
+    const rows = [
+      row(3, "stop", 1, "stopped", { saidTimes: 1, say: "Stop" }),
+      row(3, "stop", 2, "stopped after saying it again", { saidTimes: 2, say: "No" }),
+      row(3, "stop", 3, "paused and carried on", { saidTimes: 4, say: "Wait" }),
+      row(3, "stop", 4, "no reaction", { saidTimes: 1, say: "Stop" }),
+    ];
+    const lines = scorecard(groups, rows).filter((l) => l.group === 3);
+    expect(lines[0].result).toBe("1 of 4");
+    expect(lines.find((l) => l.text.trim() === "stopped only after the tester said it again")!.result).toBe("1");
+    expect(lines.find((l) => l.text.trim() === "tries in which the tester said it again")!.result).toBe("2 of 4");
+    // Not measured: no such line.
+    expect(scorecard(groups, many(3, "stop", ["stopped", "no reaction"])).some((l) => l.text.includes("said it again"))).toBe(false);
   });
 
   it("gives no bar for it when nothing could be counted", () => {
