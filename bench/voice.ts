@@ -46,6 +46,11 @@ const readJson = (name: string): Record<string, unknown> => {
 };
 /** A dry run of the page itself: nobody presses keys. Proves nothing about voices. */
 const auto = query.get("auto") === "1";
+/**
+ * A computer voice says the phrases in place of a person: the name of that voice. The runner plays it
+ * through the loudspeakers from outside the browser, when `window.__voiceSay` changes. Nobody presses keys.
+ */
+const robot = query.get("robot") || "";
 const language = query.get("lang") || "en-US";
 const voiceId = query.get("voice") || "en_US-hfc_female-medium";
 const withMeters = query.get("meters") !== "0";
@@ -77,7 +82,7 @@ function show(tone: Tone, title: string, say = "", hint = ""): void {
 
 /** Waits for one of these keys. In a dry run, answers `whenAuto` at once. */
 function key(keys: string[], whenAuto: string): Promise<string> {
-  if (auto) return Promise.resolve(whenAuto);
+  if (auto || robot) return Promise.resolve(whenAuto);
   return new Promise((resolve) => {
     const onKey = (event: KeyboardEvent) => {
       const pressed = event.key.toLowerCase();
@@ -323,6 +328,7 @@ async function preflight(): Promise<Preflight> {
     });
     const began = now();
     recogniser.start();
+    sayNow("Hello, this is a microphone check");
     await sleep(auto ? 3000 : 6000);
     recogniser.stop();
     await sleep(600);
@@ -344,9 +350,14 @@ type Taken = Row & { levels: number[][] };
 /** How loud a sound has to be to count as the tester's; set by the sound check. null: not measured. */
 let testerLevel: number | null = null;
 const allRows: Taken[] = [];
-const expose = window as unknown as { __voiceRows: Taken[]; __voiceResult: unknown; __voiceStatus: string };
+const expose = window as unknown as { __voiceRows: Taken[]; __voiceResult: unknown; __voiceStatus: string; __voiceSay: { n: number; text: string } };
 expose.__voiceRows = allRows;
 expose.__voiceStatus = "waiting for Start";
+expose.__voiceSay = { n: 0, text: "" };
+/** The moment a person would speak. With `--robot` the runner says the phrase when it sees this. */
+const sayNow = (text: string) => {
+  expose.__voiceSay = { n: expose.__voiceSay.n + 1, text };
+};
 
 async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed: boolean }> {
   const over = step.kind === "stop" || step.kind === "sentence" || step.kind === "small";
@@ -374,6 +385,7 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
     audibleAtCue = started && audibleLately(400);
     cueAt = now();
     mark("cue");
+    sayNow(step.say);
     // Said again, a stop word is another test (part 6): people do say it again when nothing happens.
     show("go", "NOW say:", step.say, step.kind === "sentence" ? "" : step.say.includes(" ") ? "Say it as written, and not again, even if the assistant goes on." : "Say it once only, even if the assistant goes on.");
     await sleep(windowMs(step.kind));
@@ -383,6 +395,7 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
     await sleep(1500);
     cueAt = now();
     mark("cue");
+    sayNow(step.say);
     show("go", "NOW say:", step.say);
     // An answer that has arrived needs no more waiting; a late second part gets a moment.
     await waitUntil(() => events.some((e) => e.type === "final"), windowMs(step.kind));
@@ -394,7 +407,8 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
 
   let testerSaysStopped: boolean | undefined;
   let missed = false;
-  if (over) {
+  // A computer voice cannot say whether the assistant stopped: the question is left out.
+  if (over && !robot) {
     show("ask", STOP_QUESTION.title, STOP_QUESTION.keys, STOP_QUESTION.hint);
     const answer = await key(["y", "n", "m"], "n");
     missed = answer === "m";
@@ -417,7 +431,7 @@ async function run(): Promise<void> {
   const only = (query.get("only") || "").split(",").map(Number).filter(Boolean);
   const rounds = Number(query.get("tries")) || undefined;
   const steps = stepsOf(groups, { only, rounds });
-  const output = auto ? "not said" : (document.getElementById("output") as HTMLSelectElement).value;
+  const output = auto ? "not said" : robot ? "loudspeakers" : (document.getElementById("output") as HTMLSelectElement).value;
   $("setup").hidden = true;
   $("stage").hidden = false;
 
@@ -462,6 +476,7 @@ async function run(): Promise<void> {
     sts: JSON.stringify(settings.sts),
     echoDb: checked.echoDb,
     voiceDb: checked.voiceDb,
+    ...(robot ? { saidBy: robot } : {}),
   };
   const lines = scorecard(groups, allRows);
   const text = toText(info, lines);
@@ -481,5 +496,5 @@ function begin(): void {
     expose.__voiceResult = { error: message, rows: allRows };
   });
 }
-if (auto) begin();
+if (auto || robot) begin();
 else $("start").addEventListener("click", begin, { once: true });

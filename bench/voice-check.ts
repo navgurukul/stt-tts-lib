@@ -119,7 +119,9 @@ export function stepsOf(groups: Group[], options: { only?: number[]; rounds?: nu
   const steps: Step[] = [];
   for (const group of groups) {
     if (options.only?.length && !options.only.includes(group.n)) continue;
-    const rounds = Math.max(1, Math.min(group.rounds, options.rounds ?? group.rounds));
+    // Fewer rounds for a quick look, more for a count that means something (10 a phrase for the bar of part 1).
+    // A part that says each of its phrases once (2 and 4) stays as it is.
+    const rounds = group.rounds === 1 ? 1 : Math.max(1, Math.floor(options.rounds ?? group.rounds));
     for (let round = 0; round < rounds; round++) {
       group.phrases.forEach((say, i) => steps.push({ id: `g${group.n}-${round + 1}-${i + 1}`, group: group.n, kind: group.kind, say }));
     }
@@ -633,7 +635,13 @@ export interface RunInfo {
   /** dB at the microphone, as the library gets it: the assistant alone, and the tester alone. null when not measured. */
   echoDb: number | null;
   voiceDb: number | null;
+  /** Set when a computer voice said the phrases in place of a person (`--robot`): the name of that voice. */
+  saidBy?: string;
 }
+
+/** Says plainly that no person spoke: such a run finds faults before a person's time is asked for, and replaces no person's run. */
+const saidByLine = (info: RunInfo) =>
+  info.saidBy ? `Phrases said by a computer voice (${info.saidBy}) through this machine's loudspeakers, not by a person` : "";
 
 const settingsLine = (info: RunInfo) =>
   `stt ${info.stt === "{}" ? "defaults" : info.stt}, sts ${info.sts === "{}" ? "defaults" : info.sts}, language ${info.language}`;
@@ -651,6 +659,7 @@ export function toText(info: RunInfo, lines: Line[]): string {
     `${info.browser}; sound from ${info.output}; microphone ${info.microphone}`,
     `settings: ${settingsLine(info)}`,
     levelsLine(info),
+    ...(info.saidBy ? [saidByLine(info)] : []),
     "",
   ];
   for (const line of lines) {
@@ -670,6 +679,7 @@ export function toMarkdown(info: RunInfo, lines: Line[]): string {
     `${info.when}. ${info.browser}. Sound from ${info.output}; microphone: ${info.microphone}.`,
     `Settings: ${settingsLine(info)}.`,
     `${levelsLine(info)}.`,
+    ...(info.saidBy ? [`**${saidByLine(info)}.**`] : []),
     "",
     "| | Result | Proposed bar | |",
     "| --- | --- | --- | --- |",

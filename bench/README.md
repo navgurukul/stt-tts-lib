@@ -135,9 +135,43 @@ It exists because every finding that mattered in this project came from somebody
 ```bash
 npm run bench:voice -- --yes --label=asha-mac-speakers                      # about 14 minutes
 npm run bench:voice -- --yes --label=asha-mac-speakers --tries=2            # about 7 minutes
+npm run bench:voice -- --yes --label=asha-mac-speakers --only=1 --tries=10  # each phrase of part 1 ten times
 npm run bench:voice -- --yes --label=asha-mac-speakers --only=3,5           # some parts
 npm run bench:voice -- --yes --label=asha-always --stt='{"listenAhead":"always"}'
 ```
+
+`--tries=<n>` sets how often each phrase is said in the parts that repeat their phrases (1, 3, 5 and 6): fewer for a quick look, more for a count that means something. Parts 2 and 4 say each of their phrases once, whatever it is set to. Until 21 December a number above a part's usual one was silently cut down to it, so `--only=1 --tries=10` gave 5 of each phrase, not 10.
+
+### Run it without a person first
+
+```bash
+npm run bench:voice -- --yes --robot --label=laptop-robot              # a Windows voice says every phrase
+npm run bench:voice -- --yes --robot=f --label=laptop-robot-f --only=1 --tries=10
+```
+
+`--robot` runs the same script with nobody at the machine: one of Windows' built-in voices says each phrase through the loudspeakers at the moment the screen would turn green (0.4 s after it; `--robotDelay=<ms>` changes that), and nobody answers the question "did the assistant stop?". The voice is played by another program, so Chrome's echo canceller does not know it and treats it as a voice in the room. `--robot=f` is the second built-in voice; `--robot="<name>"` any installed one. Windows only so far, and English only.
+
+**Do this before you ask anybody for a run.** It costs nobody's time, and it finds what a machine can find: a page that does not load, a part that scores nothing, a change that broke the plain cases. The scorecard and the result file say that a computer voice spoke.
+
+What it cannot stand in for, and why a person's run is still asked for afterwards:
+
+- The voice comes out of the same loudspeaker as the assistant, about as loud. A person sits elsewhere and is usually louder at the microphone than the echo.
+- A computer voice is slow, clear and evenly loud. People clip a "stop" short; this does not.
+- It is one machine, one microphone and one room. Say which when you quote a number.
+
+What the first runs showed (21 December, one Windows laptop, Chrome 159, a USB microphone, the built-in loudspeakers):
+
+| Part | Computer voice | What to make of it |
+| --- | --- | --- |
+| 1, quiet answers, defaults | 20 of 20 ("Yes" 10 of 10, "One two three four five" 10 of 10) | The plain case works. A person's run is still the bar. |
+| 2, nobody speaks, defaults | 0 of 4 self-stops | As it should be. |
+| 4, a sentence over the reply, defaults | 1 of 5 stopped; the reply paused in all 5 | **Not a stand-in for a person.** Chrome wrote nothing for this voice in 4 of 5, also after the reply was paused. People's sentences are written. |
+| 3 and 6, stop words over the reply, `listenAhead: "always"` | 0 of 12 and 0 of 6; Chrome wrote none of the 18 | **Not a stand-in for a person.** What it does show: the voice detector called 5 of the 12 never-paused sounds too short, and paused the reply for 4 of the 6 words said twice. |
+| 5, small words | 3 of 4 not heard at all | Says little. |
+
+So `--robot` is a real check of parts 1 and 2 and of the page itself, and it is no check of whether a person can interrupt. Ask a person for parts 3 to 6.
+
+One more thing these runs showed. In a first try at part 1, other sound was in the room for about a minute (the loudness readings show it before and after the phrase): Chrome wrote nothing in those five tries in a row, and all five missed. The four tries before and the one after were clean and were delivered. Read the `levels` of a run that misses in a block before you read it as the library's fault.
 
 Before you run it:
 

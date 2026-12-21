@@ -36,6 +36,14 @@ describe("voice check: the script", () => {
     expect(new Set(steps.map((s) => s.id)).size).toBe(12);
   });
 
+  it("can be given more rounds than a part usually has", () => {
+    const steps = stepsOf(scriptFor("en-US"), { rounds: 10, only: [1] });
+    expect(steps).toHaveLength(20);
+    expect(steps.filter((s) => s.say === "Yes")).toHaveLength(10);
+    // A part that says each phrase once is not repeated.
+    expect(stepsOf(scriptFor("en-US"), { rounds: 10, only: [2, 4] })).toHaveLength(9);
+  });
+
   it("can be cut to fewer rounds and fewer groups", () => {
     const steps = stepsOf(scriptFor("en-US"), { rounds: 2, only: [1, 5] });
     expect(steps.filter((s) => s.group === 1)).toHaveLength(4);
@@ -607,6 +615,15 @@ describe("voice check: the report", () => {
     const text = toText({ ...info, echoDb: null }, lines);
     expect(text).toContain("One-word interruptions that stopped the assistant  9 of 12  proposed bar: at least 10 of 12   <- misses the proposed bar");
     expect(text).toContain("Loudness at the microphone: not measured");
+  });
+
+  it("says so when a computer voice spoke in place of a person, and nothing otherwise", () => {
+    const note = "Phrases said by a computer voice (Microsoft David Desktop) through this machine's loudspeakers, not by a person";
+    const robot = { ...info, saidBy: "Microsoft David Desktop" };
+    expect(toText(robot, lines).split("\n")[4]).toBe(note);
+    expect(toMarkdown(robot, lines)).toContain(`**${note}.**`);
+    expect(toText(info, lines)).not.toContain("computer voice");
+    expect(toMarkdown(info, lines)).not.toContain("computer voice");
   });
 
   it("says that a line has no bar yet, and marks nothing", () => {
