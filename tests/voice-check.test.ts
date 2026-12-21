@@ -3,6 +3,7 @@ import {
   heardThePrompt,
   lastAttempts,
   sayings,
+  pcm16Base64,
   scorecard,
   wroteInstead,
   scoreTry,
@@ -29,6 +30,26 @@ const judge = (s: Step, events: TryEvent[], more: Partial<Parameters<typeof scor
   scoreTry(s, { cueAt: CUE, events, audibleAtCue: true, ...more });
 
 describe("voice check: the script", () => {
+  it("leaves the control part out unless it is asked for by number", () => {
+    const groups = scriptFor("en-US");
+    expect(new Set(stepsOf(groups).map((s) => s.group))).toEqual(new Set([1, 2, 3, 4, 5, 6]));
+    const control = stepsOf(groups, { only: [7] });
+    expect(control.map((s) => s.say).slice(0, 4)).toEqual(["Stop", "Wait", "No", "Stop"]);
+    expect(control).toHaveLength(12);
+    expect(control.every((s) => s.kind === "quiet")).toBe(true);
+    expect(stepsOf(scriptFor("hi-IN"), { only: [7] })).toHaveLength(12);
+    // A run without it has no line for it.
+    expect(scorecard(groups, []).some((l) => l.group === 7)).toBe(false);
+  });
+
+  it("turns sound into 16-bit samples for the runner", () => {
+    const text = pcm16Base64(new Float32Array([0, 0.5, -0.5, 1, -1, 2, -2]));
+    const bytes = Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+    expect(Array.from(new Int16Array(bytes.buffer))).toEqual([0, 16384, -16384, 32767, -32768, 32767, -32768]);
+    // Long enough to be handed over in more than one piece.
+    expect(atob(pcm16Base64(new Float32Array(40000))).length).toBe(80000);
+  });
+
   it("asks every phrase of a group once per round, in order", () => {
     const steps = stepsOf(scriptFor("en-US"), { only: [3] });
     expect(steps.map((s) => s.say).slice(0, 4)).toEqual(["Stop", "Wait", "No", "Stop"]);
@@ -58,7 +79,7 @@ describe("voice check: the script", () => {
 
   it("asks for a stop word said twice in a part of its own, after the others", () => {
     const groups = scriptFor("en-US");
-    expect(groups.map((g) => g.n)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(groups.filter((g) => !g.onlyWhenAsked).map((g) => g.n)).toEqual([1, 2, 3, 4, 5, 6]);
     const twice = stepsOf(groups, { only: [6] });
     expect(twice.map((s) => s.say)).toEqual(["Stop stop", "Wait wait", "Stop stop", "Wait wait", "Stop stop", "Wait wait"]);
     expect(twice.every((s) => s.kind === "stop" && s.id.startsWith("g6-"))).toBe(true);
@@ -523,6 +544,20 @@ describe("voice check: the scorecard", () => {
     // For a line that counts what went wrong, a hit is the wrong one.
     const silent = [row(2, "silent", 1, "stopped itself", { otherSound: true }), row(2, "silent", 2, "kept talking", { otherSound: true })];
     expect(scorecard(groups, silent).find((l) => l.text.includes("other sound"))!.result).toBe("2 of 2 (1 of them went wrong)");
+  });
+
+  it("says when the sound of the run was kept, and that none of it is in the result", () => {
+    const info = { label: "x", when: "w", browser: "b", output: "o", microphone: "m", language: "en-US", stt: "{}", sts: "{}", echoDb: null, voiceDb: null };
+    expect(toText(info, [])).not.toContain("sound of each try");
+    expect(toText({ ...info, audioKeptIn: "bench/results/audio-x/" }, [])).toContain("The sound of each try was kept on the tester's own machine (bench/results/audio-x/); none of it is in this result");
+  });
+
+  it("says in how many tries without a reaction a short sound was at the microphone", () => {
+    const quiet = row(3, "stop", 1, "no reaction", { timeline: ["0 cue", "900 log something"] });
+    const heard = row(3, "stop", 2, "no reaction", { timeline: ["-700 short-sound 200 ms", "0 cue", "1300 short-sound 288 ms"] });
+    const before = row(3, "stop", 3, "no reaction", { timeline: ["-700 short-sound 200 ms", "0 cue"] });
+    const line = scorecard(groups, [quiet, heard, before]).find((l) => l.text.includes("a short sound was at the microphone"))!;
+    expect(line.result).toBe("1");
   });
 
   it("names the code a run was made on, when it is known", () => {
