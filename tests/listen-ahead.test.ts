@@ -1325,6 +1325,38 @@ describe('listening ahead: "always", one stop word that the VAD does not report'
     expect(own.finals).toEqual(["enough"]);
   });
 
+  // Measured with a person's voice (20 December 2026): said over the
+  // assistant, "Stop" came back from Chrome as "top".
+  it("takes a word the recogniser writes in a stop word's place: 'top' for 'stop'", async () => {
+    const t = await speaking();
+    t.hears("top");
+    quiet(300);
+    expect(t.player.pauses).toBe(1);
+    quiet(500);
+    expect(t.barges).toHaveLength(1);
+    // The app gets what the recogniser wrote, not a corrected word.
+    expect(t.finals).toEqual(["top"]);
+  });
+
+  it("takes 'know' for 'no' and 'weight' for 'wait'", async () => {
+    for (const word of ["know", "weight"]) {
+      const t = await speaking();
+      t.hears(word);
+      quiet(300);
+      quiet(500);
+      expect(t.barges).toHaveLength(1);
+    }
+  });
+
+  it("does not take a sound-alike of a word that is not a stop word", async () => {
+    // "sun" and "son" would be a group; neither is a stop word.
+    const t = await speaking();
+    t.hears("tops");
+    quiet(2000);
+    expect(t.player.pauses).toBe(0);
+    expect(t.finals).toEqual([]);
+  });
+
   it("leaves an ordinary word alone", async () => {
     const t = await speaking();
     t.hears("okay");
@@ -1347,7 +1379,7 @@ describe('listening ahead: "always", one stop word that the VAD does not report'
     const t = await speaking();
     t.hears("stop");
     vi.advanceTimersByTime(200);
-    t.hears("top");
+    t.hears("shop");
     quiet(2000);
     expect(t.player.pauses).toBe(0);
   });
@@ -1416,7 +1448,7 @@ describe('listening ahead: "always", one stop word that the VAD does not report'
     vi.advanceTimersByTime(300);
     expect(t.player.pauses).toBe(1);
     vi.advanceTimersByTime(200);
-    t.hears("top");
+    t.hears("shop");
     quiet(799);
     expect(resumed(t)).toBe(0);
     quiet(1);
