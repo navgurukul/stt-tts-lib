@@ -27,11 +27,7 @@
 import { globalSingleton } from "../internal/global-singleton.js";
 import { logger } from "../internal/logger.js";
 import { TtsSession, HF_BASE, PATH_MAP, WASM_BASE } from "@realtimex/piper-tts-web";
-import {
-  AudioPlayer,
-  sharedAudioPlayer,
-  type QueuedAudioKind,
-} from "./audio-player";
+import { AudioPlayer, sharedAudioPlayer, type QueuedAudioKind } from "./audio-player";
 import { ensureWasmCached, type WasmPaths } from "./wasm-cache.js";
 import {
   ensureVoiceStored,
