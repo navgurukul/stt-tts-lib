@@ -343,6 +343,12 @@ export interface Row {
   agreed: boolean | null;
   /** How many times the tester spoke after the cue; for a try that stopped, before it stopped. null: not measured. */
   saidTimes: number | null;
+  /**
+   * Sound at the microphone that cannot be the phrase: a stretch at the tester's level that began before the
+   * cue; in a quiet answer, more stretches than the phrase has words; when nobody was to speak, any stretch.
+   * Somebody else talking, a door, a second saying. null: not measured.
+   */
+  otherSound: boolean | null;
   /** "ms after the cue, what, text". */
   timeline: string[];
 }
@@ -408,6 +414,16 @@ export function scoreTry(step: Step, input: TryInput): Row {
   const saidAt = input.saidAt ?? null;
   const saidTimes = saidAt === null ? null : saidAt.filter((t) => t >= cueAt && (!barge || t < barge.t)).length;
 
+  // ---- was there sound that was not the phrase?
+  let otherSound: boolean | null = null;
+  if (saidAt !== null) {
+    const afterCue = saidAt.filter((t) => t >= cueAt).length;
+    otherSound =
+      step.kind === "silent"
+        ? afterCue > 0
+        : saidAt.some((t) => t < cueAt) || (step.kind === "quiet" && afterCue > wordsOf(step.say).length);
+  }
+
   // ---- what happened
   let outcome: Outcome;
   let hit = false;
@@ -442,7 +458,10 @@ export function scoreTry(step: Step, input: TryInput): Row {
         // stop" may come as one stretch of sound or two; a third is again.)
         outcome = "stopped after saying it again";
       } else {
-        const carriedOn = pause !== null && after.some((e) => e.type === "resume" && e.t > pause.t && e.t < barge.t);
+        // The reply sounded again before it was stopped: noted by the page, or plain from a second pause.
+        // (The library carries on by itself, without calling the player's `resume`. Until the evening of 21 December the
+        // page waited for that call, so no run ever had a "resume" and a late stop was counted as a stop.)
+        const carriedOn = pause !== null && after.some((e) => (e.type === "resume" || e.type === "pause") && e.t > pause.t && e.t < barge.t);
         outcome = carriedOn ? "stopped after carrying on" : "stopped";
       }
     } else {
@@ -478,6 +497,7 @@ export function scoreTry(step: Step, input: TryInput): Row {
     testerSaysStopped,
     agreed: testerSaysStopped === null || invalid ? null : testerSaysStopped === (barge !== null),
     saidTimes,
+    otherSound,
     timeline: events.map((e) => `${Math.round(e.t - cueAt)} ${e.type}${e.text ? ` ${e.text}` : ""}`),
   };
 }
@@ -596,6 +616,12 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
         if (measured) lines.push({ group: group.n, text: "  tries in which the tester said it again", result: `${again} of ${measured}`, bar: "", belowBar: null });
       }
     }
+    // One run missed five quiet answers in a row while something else sounded in the room. Only the loudness readings showed it.
+    const noisy = counted.filter((r) => r.otherSound);
+    if (noisy.length) {
+      const wrong = noisy.filter((r) => (group.bar && "atMost" in group.bar ? r.hit : !r.hit)).length;
+      lines.push({ group: group.n, text: "  tries with other sound at the microphone", result: `${noisy.length} of ${counted.length}${wrong ? ` (${wrong} of them went wrong)` : ""}`, bar: "", belowBar: null });
+    }
     const invalid = mine.filter((r) => r.invalid);
     if (invalid.length) {
       const reasons = [...new Set(invalid.map((r) => r.invalid))].join("; ");
@@ -637,6 +663,8 @@ export interface RunInfo {
   voiceDb: number | null;
   /** Set when a computer voice said the phrases in place of a person (`--robot`): the name of that voice. */
   saidBy?: string;
+  /** The commit the run was made on, as the runner read it from git; "+changes" when files were changed and not committed. */
+  code?: string;
 }
 
 /** Says plainly that no person spoke: such a run finds faults before a person's time is asked for, and replaces no person's run. */
@@ -644,7 +672,7 @@ const saidByLine = (info: RunInfo) =>
   info.saidBy ? `Phrases said by a computer voice (${info.saidBy}) through this machine's loudspeakers, not by a person` : "";
 
 const settingsLine = (info: RunInfo) =>
-  `stt ${info.stt === "{}" ? "defaults" : info.stt}, sts ${info.sts === "{}" ? "defaults" : info.sts}, language ${info.language}`;
+  `stt ${info.stt === "{}" ? "defaults" : info.stt}, sts ${info.sts === "{}" ? "defaults" : info.sts}, language ${info.language}${info.code ? `, code ${info.code}` : ""}`;
 const levelsLine = (info: RunInfo) =>
   info.echoDb === null || info.voiceDb === null
     ? "Loudness at the microphone: not measured"

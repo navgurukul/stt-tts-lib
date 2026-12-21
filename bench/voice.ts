@@ -137,6 +137,12 @@ const rms = (xs: number[]) => (xs.length ? Math.sqrt(xs.reduce((a, x) => a + x *
 
 /** [time, what the player puts out, the microphone as the library gets it]. Every 20 ms. */
 let levels: number[][] = [];
+/**
+ * For noting when a paused reply sounds again. The library carries on by itself, without calling the
+ * player's `resume`, so the meter has to see it. null: no pause is open. false: paused, the player has
+ * not gone quiet yet. true: quiet since the pause.
+ */
+let quietSincePause: boolean | null = null;
 let microphoneName = "not looked at";
 async function startMeters(): Promise<void> {
   let microphone = () => 0;
@@ -163,7 +169,15 @@ async function startMeters(): Promise<void> {
   }
   const round = (x: number) => Math.round(x * 1e5) / 1e5;
   setInterval(() => {
-    levels.push([now(), round(player.getOutputLevel?.() ?? 0), round(microphone())]);
+    const out = player.getOutputLevel?.() ?? 0;
+    if (quietSincePause !== null) {
+      if (out <= AUDIBLE) quietSincePause = true;
+      else if (quietSincePause) {
+        quietSincePause = null;
+        mark("resume");
+      }
+    }
+    levels.push([now(), round(out), round(microphone())]);
     if (levels.length > 60000) levels.splice(0, 30000);
   }, 20);
 }
@@ -249,10 +263,13 @@ async function open(): Promise<void> {
     ...player,
     pauseKeepingPosition: () => {
       mark("pause");
+      quietSincePause = false;
       player.pauseKeepingPosition();
     },
     resume: () => {
-      mark("resume");
+      // Not the way the library carries on after a pause (the meter notes that), but an app may call it.
+      if (quietSincePause !== null) mark("resume");
+      quietSincePause = null;
       return player.resume();
     },
   };
@@ -260,7 +277,11 @@ async function open(): Promise<void> {
     {
       onFinalTranscript: (text) => mark("final", text),
       onInterimTranscript: (text) => mark("interim", text),
-      onBargeIn: () => mark("barge-in"),
+      onBargeIn: () => {
+        // What sounds after this is the next reply or a filler, not the paused one.
+        quietSincePause = null;
+        mark("barge-in");
+      },
       onSpeakingChange: (speaking) => mark(speaking ? "speaking-on" : "speaking-off"),
       onError: (error) => mark("error", String((error as { code?: string }).code ?? error)),
       onLog: (message) => mark("log", message),
@@ -277,6 +298,7 @@ async function open(): Promise<void> {
   };
   closeConversation = () => {
     closeConversation = null;
+    quietSincePause = null;
     try {
       controls.stopConversation();
       controls.destroy();
@@ -477,6 +499,7 @@ async function run(): Promise<void> {
     echoDb: checked.echoDb,
     voiceDb: checked.voiceDb,
     ...(robot ? { saidBy: robot } : {}),
+    ...(query.get("code") ? { code: query.get("code") as string } : {}),
   };
   const lines = scorecard(groups, allRows);
   const text = toText(info, lines);

@@ -156,6 +156,32 @@ describe("voice check: speaking over the assistant", () => {
     expect(row.counted).toBe(true);
   });
 
+  it("sees that the reply carried on from a second pause alone", () => {
+    // Measured, 21 December 2026, on a page that noted no "resume": paused at 1.5 s, carried on at 2.8 s,
+    // Chrome's "stop" at 2.95 s, paused again at 3.3 s, stopped at 3.8 s. The tester said it had not stopped.
+    const events = [at(1540, "pause"), at(2951, "chrome-result", "stop"), at(3259, "pause"), at(3761, "barge-in"), at(3762, "final", "stop")];
+    const row = judge(stop, events);
+    expect(row.outcome).toBe("stopped after carrying on");
+    expect(row.hit).toBe(false);
+    expect(row.counted).toBe(true);
+  });
+
+  it("flags sound that cannot be the phrase", () => {
+    const yes = step("quiet", "Yes", 1);
+    const heard = [at(900, "final", "yes")];
+    const at_ = (...ms: number[]) => ({ saidAt: ms.map((t) => CUE + t) });
+    expect(judge(yes, heard, at_(600)).otherSound).toBe(false);
+    expect(judge(yes, heard, at_(-900, 600)).otherSound).toBe(true); // somebody before the cue
+    expect(judge(yes, heard, at_(600, 3100)).otherSound).toBe(true); // more stretches than words
+    expect(judge(step("quiet", "One two three four five", 2), heard, at_(600, 1400, 2300)).otherSound).toBe(false); // said with gaps
+    expect(judge(yes, heard).otherSound).toBe(null); // not measured
+    expect(judge(stop, [], at_(700, 2000)).otherSound).toBe(false); // saying it again has its own line
+    expect(judge(stop, [], at_(-500, 700)).otherSound).toBe(true);
+    const reply = step("silent", "The sun heats the oceans.", 1);
+    expect(judge(reply, [], at_()).otherSound).toBe(false);
+    expect(judge(reply, [], at_(1200)).otherSound).toBe(true);
+  });
+
   it("keeps a stop that came only after the reply had carried on apart", () => {
     const row = judge(stop, [at(700, "pause"), at(1300, "resume"), at(2600, "pause"), at(3400, "barge-in"), at(3420, "final", "stop")]);
     expect(row.outcome).toBe("stopped after carrying on");
@@ -419,6 +445,7 @@ describe("voice check: the scorecard", () => {
     testerSaysStopped: null,
     agreed: null,
     saidTimes: null,
+    otherSound: null,
     timeline: [],
     ...more,
   });
@@ -481,6 +508,27 @@ describe("voice check: the scorecard", () => {
     const lines = scorecard(groups, rows);
     expect(lines.find((l) => l.text.includes("too short"))!.result).toBe("1");
     expect(scorecard(groups, [rows[1]]).some((l) => l.text.includes("too short"))).toBe(false);
+  });
+
+  it("says in how many tries other sound was at the microphone, and how many of those went wrong", () => {
+    const rows = [
+      row(1, "quiet", 1, "delivered with its first word"),
+      row(1, "quiet", 2, "delivered with its first word", { otherSound: true }),
+      row(1, "quiet", 3, "Chrome wrote nothing like it", { otherSound: true }),
+      row(1, "quiet", 4, "Chrome wrote nothing like it", { otherSound: false }),
+    ];
+    const line = scorecard(groups, rows).find((l) => l.text.includes("other sound"))!;
+    expect(line.result).toBe("2 of 4 (1 of them went wrong)");
+    expect(scorecard(groups, [rows[0]]).some((l) => l.text.includes("other sound"))).toBe(false);
+    // For a line that counts what went wrong, a hit is the wrong one.
+    const silent = [row(2, "silent", 1, "stopped itself", { otherSound: true }), row(2, "silent", 2, "kept talking", { otherSound: true })];
+    expect(scorecard(groups, silent).find((l) => l.text.includes("other sound"))!.result).toBe("2 of 2 (1 of them went wrong)");
+  });
+
+  it("names the code a run was made on, when it is known", () => {
+    const info = { label: "x", when: "w", browser: "b", output: "o", microphone: "m", language: "en-US", stt: "{}", sts: "{}", echoDb: null, voiceDb: null };
+    expect(toText({ ...info, code: "1c682ae+changes" }, [])).toContain("settings: stt defaults, sts defaults, language en-US, code 1c682ae+changes");
+    expect(toText(info, [])).toContain("language en-US\n");
   });
 
   it("breaks the misses down and reports agreement and times", () => {

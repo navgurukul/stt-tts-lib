@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { here, openPage, readArgs } from "./browser.mjs";
 
 const args = readArgs();
@@ -42,6 +42,13 @@ for (const name of ["stt", "sts"]) {
 const label = (args.label || "voice").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+/, "") || "voice";
 
 const query = new URLSearchParams({ label });
+// Which code the run was made on: a result cannot be compared with another without it.
+const git = (...gitArgs) => {
+  const out = spawnSync("git", gitArgs, { cwd: here, encoding: "utf8" });
+  return out.status === 0 ? out.stdout.trim() : null;
+};
+const commit = git("rev-parse", "--short", "HEAD");
+if (commit) query.set("code", git("status", "--porcelain", "--untracked-files=no") ? `${commit}+changes` : commit);
 for (const key of ["stt", "sts", "lang", "only", "tries", "voice", "meters"]) if (args[key]) query.set(key, args[key]);
 const chromeArgs = ["--window-size=1000,800", "--use-fake-ui-for-media-stream"];
 if (args.fakeMic) {
