@@ -4,6 +4,7 @@ A repeatable test of a spoken conversation in `stt.mode: "vad"`: voice clips are
 
 ```bash
 powershell -File bench/make-clips.ps1   # once, Windows: makes the voice clips
+node bench/make-clips-mac.mjs           # once, macOS: the same clips in the Mac's voices
 npm run bench                           # about 10 minutes, headless Chrome
 npm run bench -- --only=turn,pause      # some scenarios
 npm run bench -- --stt='{"vad":{"minSilenceMs":800}}' --label=short-silence
@@ -58,6 +59,17 @@ The echo scenario is harsher than a laptop, where the browser cancels most of th
 A `turn` is scored on every final transcript of its session joined together, so a turn delivered in two parts has lost no words; `finals` says how many parts it came in.
 
 Computer voices are easy for the voice detector: they are clear, evenly loud and slow. A maintainer's real-microphone run found the detector missing or confirming late on quick human speech in cases where this bench showed no loss. Read a clean `turn` score as "the logic is right when the detector hears the speech", not as "a person will be heard". The `short` scenario covers one of those cases; the others need a person's voice (see `npm run bench:room` from pull request 10, and the checks each pull request lists).
+
+## Clips on a Mac
+
+`node bench/make-clips-mac.mjs` makes the same 50 clips with macOS' `say`, in the voices Daniel and Samantha. `--m=<voice> --f=<voice>` choose others; `say -v '?'` lists what is installed. Clips of other voices that `meta.json` already lists stay listed.
+
+It was written and unit-tested on Windows, against a stand-in for `say`. Nobody has run it on a Mac yet: the first run there is its test.
+
+Two things differ from the Windows clips, so the numbers do too:
+
+- **The voices.** The numbers quoted in pull requests and in the wiki were made with the two Windows voices. Use Mac-made clips to compare a change before and after on the same clips, not against those numbers.
+- **Word timings.** The Windows voice engine reports when each word starts; `say` does not. Without them the bench spreads the words across the speech by their length, as it does for recordings of people. Measured on the 30 Windows clips of more than one word, against the engine's own times: a word's start is off by 54 ms in the middle case, by 200 ms or more for one word in ten, and by 487 ms at worst. One-word clips are not affected (the word spans the whole speech either way). Scores of sentences can move, most of all the words lost at the start of a turn.
 
 ## Using recordings of real people
 
