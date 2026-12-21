@@ -396,11 +396,11 @@ describe("voice check: the scorecard", () => {
       row(3, "stop", 2, "paused and carried on", { chromeWrote: "Top" }),
       row(3, "stop", 3, "paused and carried on", { chromeWrote: "top" }),
       row(3, "stop", 4, "no reaction", { chromeWrote: "" }),
-      row(3, "stop", 5, "paused and carried on", { chromeWrote: "the water cycle describes how water moves between a | b" }),
+      row(3, "stop", 5, "paused and carried on", { chromeWrote: "the water cycle describes how water moves between the sea and the | sky top" }),
     ];
     const line = scorecard(groups, rows).find((l) => l.text.includes("what Chrome wrote"))!;
     expect(line.group).toBe(3);
-    expect(line.result).toBe('"top" ×2, nothing, "the water cycle describes how water move…"');
+    expect(line.result).toBe('"top" ×2, nothing, "the water cycle describes … etween the sea and the sky top"');
     expect(wroteInstead([])).toBe("");
     // Nothing failed: no such line.
     expect(scorecard(groups, [rows[0]]).some((l) => l.text.includes("what Chrome wrote"))).toBe(false);

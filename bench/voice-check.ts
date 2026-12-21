@@ -449,12 +449,15 @@ export function lastAttempts(rows: Row[]): Row[] {
  * What Chrome wrote in some tries, most frequent first: `"top" ×6, nothing ×3`.
  * A scorecard that says only "Chrome never wrote the word" leaves the
  * reader to ask what it wrote instead, and that is what a fix is made from.
+ * A long text keeps both its ends: where Chrome also hears the assistant,
+ * the tester's word comes after the assistant's, at the end.
  */
 export function wroteInstead(rows: Row[]): string {
   const counts = new Map<string, number>();
   for (const row of rows) {
-    const text = row.chromeWrote.trim().toLowerCase().replace(/\|/g, " ");
-    const key = text ? `"${text.length > 40 ? `${text.slice(0, 40)}…` : text}"` : "nothing";
+    const text = row.chromeWrote.toLowerCase().replace(/[|\s]+/g, " ").trim();
+    const short = text.length > 60 ? `${text.slice(0, 25).trimEnd()} … ${text.slice(-30).trimStart()}` : text;
+    const key = text ? `"${short}"` : "nothing";
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return [...counts]
