@@ -3,6 +3,7 @@ import {
   heardThePrompt,
   lastAttempts,
   scorecard,
+  wroteInstead,
   scoreTry,
   scriptFor,
   stepsOf,
@@ -389,6 +390,32 @@ describe("voice check: the scorecard", () => {
     expect(result("first text")).toBe("median 700 ms (700 to 700, 1 tries)");
   });
 
+  it("says what Chrome wrote in the tries that failed, most frequent first", () => {
+    const rows = [
+      row(3, "stop", 1, "stopped", { chromeWrote: "stop" }),
+      row(3, "stop", 2, "paused and carried on", { chromeWrote: "Top" }),
+      row(3, "stop", 3, "paused and carried on", { chromeWrote: "top" }),
+      row(3, "stop", 4, "no reaction", { chromeWrote: "" }),
+      row(3, "stop", 5, "paused and carried on", { chromeWrote: "the water cycle describes how water moves between a | b" }),
+    ];
+    const line = scorecard(groups, rows).find((l) => l.text.includes("what Chrome wrote"))!;
+    expect(line.group).toBe(3);
+    expect(line.result).toBe('"top" ×2, nothing, "the water cycle describes how water move…"');
+    expect(wroteInstead([])).toBe("");
+    // Nothing failed: no such line.
+    expect(scorecard(groups, [rows[0]]).some((l) => l.text.includes("what Chrome wrote"))).toBe(false);
+  });
+
+  it("says it for quiet answers that missed too", () => {
+    const rows = [
+      row(1, "quiet", 1, "delivered with its first word", { chromeWrote: "yes" }),
+      row(1, "quiet", 2, "Chrome wrote nothing like it", { chromeWrote: "" }),
+    ];
+    const line = scorecard(groups, rows).find((l) => l.text.includes("what Chrome wrote"))!;
+    expect(line.text.trim()).toBe("what Chrome wrote in the tries that missed");
+    expect(line.result).toBe("nothing");
+  });
+
   it("gives a stop word said twice a line of its own, with no bar yet", () => {
     const rows = [...many(3, "stop", Array(12).fill("no reaction")), ...many(6, "stop", ["stopped", "stopped", "stopped", "paused and carried on", "no reaction", "invalid"])];
     expect(lineFor(rows, 3).result).toBe("0 of 12");
@@ -404,6 +431,7 @@ describe("voice check: the scorecard", () => {
       "paused, then carried on",
       "no reaction",
       "of the tries that did not stop it: Chrome never wrote the word",
+      "what Chrome wrote in the tries that did not stop it",
       "tries left out",
     ]);
     expect(lines.findIndex((l) => l.group === 6)).toBeGreaterThan(lines.findIndex((l) => l.group === 3));

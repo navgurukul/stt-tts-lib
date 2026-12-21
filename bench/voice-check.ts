@@ -446,6 +446,24 @@ export function lastAttempts(rows: Row[]): Row[] {
 }
 
 /**
+ * What Chrome wrote in some tries, most frequent first: `"top" ×6, nothing ×3`.
+ * A scorecard that says only "Chrome never wrote the word" leaves the
+ * reader to ask what it wrote instead, and that is what a fix is made from.
+ */
+export function wroteInstead(rows: Row[]): string {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const text = row.chromeWrote.trim().toLowerCase().replace(/\|/g, " ");
+    const key = text ? `"${text.length > 40 ? `${text.slice(0, 40)}…` : text}"` : "nothing";
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts]
+    .sort((a, b) => b[1] - a[1])
+    .map(([key, n]) => (n > 1 ? `${key} ×${n}` : key))
+    .join(", ");
+}
+
+/**
  * The lines people will quote. Counts beside a proposed bar; no verdict on
  * the whole run, because on 4 to 12 tries a line near its bar changes sides
  * from one run to the next by chance.
@@ -481,6 +499,8 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("delivered, but without the first word", of(group.n, (r) => r.outcome === "delivered without its first word"));
       extra("Chrome wrote it and the library did not deliver it", of(group.n, (r) => r.outcome === "Chrome wrote it, the library did not deliver it"));
       extra("Chrome wrote nothing like it", of(group.n, (r) => r.outcome === "Chrome wrote nothing like it"));
+      const missed = counted.filter((r) => !r.hit);
+      if (missed.length) lines.push({ group: group.n, text: "  what Chrome wrote in the tries that missed", result: wroteInstead(missed), bar: "", belowBar: null });
     } else if (group.kind === "silent") {
       extra("paused itself and carried on", of(group.n, (r) => r.outcome === "paused itself"));
       extra("tries in which words were delivered as the user's", of(group.n, (r) => r.counted && r.delivered !== ""));
@@ -492,6 +512,8 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("no reaction", of(group.n, (r) => r.outcome === "no reaction"));
       extra("stopped, but on words other than the ones said", of(group.n, (r) => r.outcome === "stopped on other words"));
       extra("of the tries that did not stop it: Chrome never wrote the word", of(group.n, (r) => r.counted && !r.hit && r.outcome !== "stopped after carrying on" && !r.promptHeard));
+      const failed = counted.filter((r) => !r.hit);
+      if (failed.length) lines.push({ group: group.n, text: "  what Chrome wrote in the tries that did not stop it", result: wroteInstead(failed), bar: "", belowBar: null });
     }
     const invalid = mine.filter((r) => r.invalid);
     if (invalid.length) {
