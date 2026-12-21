@@ -10,6 +10,7 @@ import {
   stepsOf,
   STOP_QUESTION,
   toMarkdown,
+  TOO_SHORT_LOG,
   toText,
   voiceThreshold,
   wordsOf,
@@ -460,6 +461,18 @@ describe("voice check: the scorecard", () => {
     const lines = scorecard(groups, [first, again]);
     expect(lines.find((l) => l.group === 3)!.result).toBe("1 of 1");
     expect(lines.find((l) => l.text.includes("repeated"))!.result).toBe("1");
+  });
+
+  it("says how many of the tries with no reaction were a sound too short for the voice detector", () => {
+    const short = `1400 log [VAD] A sound ${TOO_SHORT_LOG} while the assistant speaks`;
+    const rows = [
+      row(3, "stop", 1, "no reaction", { timeline: ["0 cue", short] }),
+      row(3, "stop", 2, "no reaction", { timeline: ["0 cue"] }),
+      row(3, "stop", 3, "paused and carried on", { timeline: ["0 cue", short] }),
+    ];
+    const lines = scorecard(groups, rows);
+    expect(lines.find((l) => l.text.includes("too short"))!.result).toBe("1");
+    expect(scorecard(groups, [rows[1]]).some((l) => l.text.includes("too short"))).toBe(false);
   });
 
   it("breaks the misses down and reports agreement and times", () => {

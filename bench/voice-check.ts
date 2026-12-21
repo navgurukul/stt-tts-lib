@@ -217,6 +217,8 @@ export function voiceThreshold(echoDb: number | null, voiceDb: number | null): n
 }
 
 /** Readings a breath apart are one saying; a single reading is a click. */
+/** Part of the library's log line for a sound the voice detector gave up on while a reply played. */
+export const TOO_SHORT_LOG = "too short for the voice detector";
 const SAYING_GAP_MS = 300;
 const SAYING_MIN_READINGS = 2;
 
@@ -579,6 +581,8 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("stopped only after the tester said it again", of(group.n, (r) => r.outcome === "stopped after saying it again"));
       extra("paused, then carried on", of(group.n, (r) => r.outcome === "paused and carried on"));
       extra("no reaction", of(group.n, (r) => r.outcome === "no reaction"));
+      // The library says when the voice detector called a sound too short. With no such line the detector noticed nothing.
+      extra("  of those: a sound too short for the voice detector", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => e.includes(TOO_SHORT_LOG))));
       extra("stopped, but on words other than the ones said", of(group.n, (r) => r.outcome === "stopped on other words"));
       extra("of the tries that did not stop it: Chrome never wrote the word", of(group.n, (r) => r.counted && !r.hit && r.outcome !== "stopped after carrying on" && !r.promptHeard));
       const failed = counted.filter((r) => !r.hit);
