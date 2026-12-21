@@ -49,6 +49,8 @@ Demos in this repo:
 - **`sample-consumer/`** — full app (STT, TTS, STS tabs) at `/`
 - **`sample-consumer/sts-only.html`** — **STS-only** page using **`useSpeechToSpeech` alone** (no separate STT/TTS/player hooks in app code)
 
+Both have a **Try it on and off** box for `listenAhead`, `sharedMicrophone` and `echoGuard`: pick a setting, initialise and talk, press **Change settings**, pick the other and talk again. "Library default" sets nothing, so you hear what an app gets when it leaves the option out. An option that changes how a conversation feels gets a switch there in the change that adds it.
+
 ## Quick Start
 
 Install and (for TTS/STS) peer deps:
