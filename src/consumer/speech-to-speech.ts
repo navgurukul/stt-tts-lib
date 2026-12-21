@@ -153,11 +153,15 @@ const INTERRUPT_WORD_OWN_WORDS_MS = 3000;
  */
 const OWN_ECHO_WINDOW_MS = 8000;
 /**
- * What a recogniser may write when it is the assistant that speaks: words
- * in one group count as the same word. Each group also joins the two
- * scripts a Hindi word is written in.
+ * What a recogniser may write for a word: words in one group count as the
+ * same word. Used both ways: for the assistant's own words coming back
+ * from the loudspeaker, and for a stop word the user says over the
+ * assistant, which the recogniser often gets with its first sound cut off
+ * ("top" for "stop": measured with a person's voice, 20 December 2026).
+ * Each group also joins the two scripts a Hindi word is written in.
  */
 const SOUND_ALIKE: readonly (readonly string[])[] = [
+  ["stop", "top"],
   ["no", "know", "nope"],
   ["wait", "weight"],
   ["hey", "hay"],
@@ -1036,6 +1040,15 @@ export function createSpeechToSpeechControls(
     // on" must not make a lone "on" an interruption.
     if (words.length === 1) interruptWords.add(words[0]);
   }
+  /**
+   * A stop word, or a word the recogniser writes in one's place ("top"
+   * for "stop"). Only ever asked of a word that stands alone.
+   */
+  const isInterruptWord = (word: string): boolean =>
+    interruptWords.has(word) ||
+    SOUND_ALIKE.some(
+      (group) => group.includes(word) && group.some((w) => interruptWords.has(w)),
+    );
 
   /** A player written against an older version may lack the newer methods. */
   const agentQueueSize = (): number =>
@@ -1059,7 +1072,7 @@ export function createSpeechToSpeechControls(
   const isRealInterrupt = (transcript: string): boolean => {
     const words = spokenWords(transcript);
     if (words.length >= 2) return true;
-    return words.length === 1 && interruptWords.has(words[0]);
+    return words.length === 1 && isInterruptWord(words[0]);
   };
 
   /**
@@ -1586,7 +1599,7 @@ export function createSpeechToSpeechControls(
       utteranceBase = lastWords;
     }
     const said = spokenWords(textAfter(words, utteranceBase));
-    const alone = said.length === 1 && interruptWords.has(said[0]);
+    const alone = said.length === 1 && isInterruptWord(said[0]);
     if (!alone || !interruptWordPossible()) {
       if (interruptWord) {
         log(
