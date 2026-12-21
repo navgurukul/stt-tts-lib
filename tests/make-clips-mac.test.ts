@@ -65,7 +65,11 @@ describe("bench clips on macOS: the list", () => {
   });
 });
 
-describe("bench clips on macOS: making them", () => {
+// Each of these starts the stand-in for `say` up to fifty times, which
+// takes longer than the usual five seconds on a slow or busy machine.
+const SLOW = 60_000;
+
+describe("bench clips on macOS: making them", { timeout: SLOW }, () => {
   it("writes every clip for both voices, and the assistant's for one", () => {
     const result = makeClips({ out: path.join(dir, "clips"), say, log: quiet });
     expect(result).toEqual({ made: 50, missing: [] });
