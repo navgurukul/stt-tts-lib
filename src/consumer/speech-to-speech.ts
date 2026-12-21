@@ -37,7 +37,8 @@ const DEFAULT_MAX_HISTORY_TURNS = 10;
 /**
  * Single words that interrupt the assistant on their own. English, and the
  * Hindi equivalents in Devanagari and as the recogniser spells them in
- * Latin letters.
+ * Latin letters. What a recogniser writes in their place ("top" for
+ * "stop") counts too: see `SOUND_ALIKE`.
  */
 const INTERRUPT_WORDS = [
   "stop",
@@ -153,11 +154,24 @@ const INTERRUPT_WORD_OWN_WORDS_MS = 3000;
  */
 const OWN_ECHO_WINDOW_MS = 8000;
 /**
- * What a recogniser may write when it is the assistant that speaks: words
- * in one group count as the same word. Each group also joins the two
- * scripts a Hindi word is written in.
+ * What a recogniser may write for a stop word: words in one group count as
+ * the same word, whoever said it. A group begins with the stop word as the
+ * list above spells it. Each group also joins the two scripts a Hindi word
+ * is written in.
+ *
+ * One table for both speakers, on purpose. A word that is taken for the
+ * user's stop word when the user says it is also taken for the
+ * assistant's own when the assistant has just said it.
+ *
+ * Kept short. Each entry is either the same sounds written another way
+ * ("know", "weight", "hay", "paws", "bus" for the Hindi "bas") or was seen
+ * in a live run: Chrome wrote "top" for a "Stop" said over the assistant
+ * (20 December 2026, a Mac, built-in loudspeakers). Words that are only
+ * near a stop word ("now", "what", "shop") are not here: said alone they
+ * are as likely to be what the user meant.
  */
 const SOUND_ALIKE: readonly (readonly string[])[] = [
+  ["stop", "top"],
   ["no", "know", "nope"],
   ["wait", "weight"],
   ["hey", "hay"],
@@ -166,20 +180,32 @@ const SOUND_ALIKE: readonly (readonly string[])[] = [
   ["nahi", "nahin", "नहीं", "नही"],
   ["ruko", "rukiye", "ruk", "रुको", "रुकिए", "रुक"],
 ];
+/** `word`, and every word a recogniser may write in its place. */
+function writtenAs(word: string): string[] {
+  const forms = new Set([word]);
+  for (const group of SOUND_ALIKE) {
+    if (group.includes(word)) group.forEach((form) => forms.add(form));
+  }
+  return [...forms];
+}
 /**
  * Could `spoken`, a word of the assistant's, come back from the recogniser
- * as the stop word `stop`? The same word, one that sounds like it, or a
- * longer form of it ("stopped", "waiting").
+ * as `stop`, a stop word or what the recogniser wrote for one? The same
+ * word, one that sounds like it, or a longer form ("stopped", "waiting")
+ * of the word itself or of the stop word it stands for ("stopped" for a
+ * "top").
  */
 function soundsLike(spoken: string, stop: string): boolean {
-  if (spoken === stop) return true;
+  if (writtenAs(stop).includes(spoken)) return true;
+  const stems = [stop];
   for (const group of SOUND_ALIKE) {
-    if (group.includes(stop) && group.includes(spoken)) return true;
+    if (group.includes(stop)) stems.push(group[0]);
   }
-  return (
-    stop.length >= 4 &&
-    spoken.startsWith(stop) &&
-    spoken.length - stop.length <= 4
+  return stems.some(
+    (stem) =>
+      stem.length >= 4 &&
+      spoken.startsWith(stem) &&
+      spoken.length - stem.length <= 4,
   );
 }
 
@@ -515,13 +541,15 @@ export function createSpeechToSpeechControls(
    */
   let utteranceBase = "";
   /**
-   * A single stop word heard while a reply is in progress, not yet taken:
-   * the words before it, and when it was reported.
+   * A stop word heard while a reply is in progress, not yet taken: the
+   * words before it, and when it was reported. Said more than once ("stop
+   * stop"), it is still one stop word.
    */
   let interruptWord: {
-    word: string;
+    /** The utterance: one stop word, or nothing but stop words. */
+    words: string[];
     base: string;
-    /** When the recogniser reported it. */
+    /** When the recogniser first reported it. */
     at: number;
     /** `voiceEvidenceAt` as it stood then. */
     evidenceAt: number;
@@ -798,10 +826,13 @@ export function createSpeechToSpeechControls(
     }
     if (
       settling &&
-      spokenWords(turnBaseline).length > spokenWords(settling.base).length
+      spokenWords(turnBaseline).length >= spokenWords(settling.base).length
     ) {
       // Worked out from a time, the turn would begin after that word: the
-      // recogniser reported it longer ago than the turn reaches back.
+      // recogniser reported it longer ago than the turn reaches back. Also
+      // with as many words before it as the word itself had: the
+      // recogniser has then rewritten a word into the stop word ("up"
+      // into "stop"), and the text of that time is the stop word.
       turnBaseline = settling.base;
     }
     waitingHeard = [];
@@ -1034,7 +1065,9 @@ export function createSpeechToSpeechControls(
     const words = spokenWords(entry);
     // One word per entry. Two or more words interrupt anyway, and "hold
     // on" must not make a lone "on" an interruption.
-    if (words.length === 1) interruptWords.add(words[0]);
+    if (words.length !== 1) continue;
+    // And what a recogniser writes for it: "top" for "stop".
+    for (const form of writtenAs(words[0])) interruptWords.add(form);
   }
 
   /** A player written against an older version may lack the newer methods. */
@@ -1105,6 +1138,11 @@ export function createSpeechToSpeechControls(
       // judged as a stop word of its own: see `noteUtterance`. What it has
       // heard so far belongs to no turn.
       waitingHeard = [{ at: 0, text: stt.getFullTranscript() }];
+      // Nor to the next utterance: the pause has ruled on these words. A
+      // stop word reported next is looked at alone, however soon it
+      // follows them (a first "stop" written as some other word, then a
+      // second one written correctly).
+      utteranceBase = lastWords;
       // While the reply was paused there was no echo to compare with. The
       // sound that paused it counts as a voice at the microphone. Not so
       // when it has just been found to be the assistant's own: then
@@ -1516,7 +1554,11 @@ export function createSpeechToSpeechControls(
   // reports nothing at all, or reports the sound and its end before the
   // recogniser has the word. So the word is taken from the recogniser
   // alone: it opens the turn, the reply is paused, and the turn ends as a
-  // short turn does. Two or more words are left to the VAD.
+  // short turn does. Other words, two or more, are left to the VAD.
+  //
+  // The word said again ("stop stop", "no no no") is one stop word here:
+  // people repeat it when the assistant carries on. So is any utterance
+  // made of stop words and nothing else ("no stop").
   //
   // Nothing here knows whose voice it was. The checks keep the assistant's
   // own words out (a new utterance, nothing after it, and where the echo
@@ -1557,22 +1599,25 @@ export function createSpeechToSpeechControls(
    * `enqueueAudioIntoPlayer` with its third argument), and only where the
    * player keeps track of them.
    */
-  const assistantSaidLately = (word: string): boolean => {
+  const assistantSaidLately = (words: string[]): boolean => {
     if (typeof player.getRecentlySpokenText !== "function") return false;
     const texts = player.getRecentlySpokenText(INTERRUPT_WORD_OWN_WORDS_MS);
     // A player of the app's own: take nothing for granted about its answer.
     if (!Array.isArray(texts)) return false;
-    return texts.some(
-      (text) =>
-        typeof text === "string" &&
-        spokenWords(text).some((spoken) => soundsLike(spoken, word)),
+    const said = texts.flatMap((text) =>
+      typeof text === "string" ? spokenWords(text) : [],
+    );
+    // Every one of them: a word the assistant did not say is the user's.
+    return words.every((word) =>
+      said.some((spoken) => soundsLike(spoken, word)),
     );
   };
 
   /**
    * The recogniser's words have changed (`lastWords` still holds the old
    * ones). Keeps track of where the utterance it is on began, and looks
-   * at that utterance: is it a stop word and nothing else?
+   * at that utterance: is it a stop word and nothing else? Said once, or
+   * again and again.
    */
   const noteUtterance = (words: string, now: number) => {
     const count = (joined: string) => (joined ? joined.split(" ").length : 0);
@@ -1586,26 +1631,33 @@ export function createSpeechToSpeechControls(
       utteranceBase = lastWords;
     }
     const said = spokenWords(textAfter(words, utteranceBase));
-    const alone = said.length === 1 && interruptWords.has(said[0]);
+    const alone =
+      said.length > 0 && said.every((word) => interruptWords.has(word));
     if (!alone || !interruptWordPossible()) {
       if (interruptWord) {
         log(
-          `[Stop word] "${interruptWord.word}" was not the whole of it — left to the voice detector`,
+          `[Stop word] "${interruptWord.words.join(" ")}" was not the whole of it — left to the voice detector`,
           "info",
         );
       }
       forgetInterruptWord();
       return;
     }
-    if (interruptWord) return;
+    if (interruptWord) {
+      // The word again, or the recogniser's second thoughts about it
+      // ("top", then "stop"). Still a stop word and nothing else: it is
+      // taken when the first report said it would be.
+      interruptWord.words = said;
+      return;
+    }
     interruptWord = {
-      word: said[0],
+      words: said,
       base: utteranceBase,
       at: now,
       evidenceAt: voiceEvidenceAt,
     };
     log(
-      `[Stop word] "${said[0]}" heard while the assistant speaks — taken if nothing follows for ${INTERRUPT_WORD_SETTLE_MS} ms`,
+      `[Stop word] "${said.join(" ")}" heard while the assistant speaks — taken if no other word follows for ${INTERRUPT_WORD_SETTLE_MS} ms`,
       "info",
     );
     // Taken from a timer, never from inside the recogniser's own callback:
@@ -1617,10 +1669,11 @@ export function createSpeechToSpeechControls(
     interruptWordTimer = null;
     const candidate = interruptWord;
     if (!candidate) return;
+    const heard = candidate.words.join(" ");
     if (!interruptWordPossible()) {
       interruptWord = null;
       log(
-        `[Stop word] "${candidate.word}" ignored — by then no reply was in progress, or the recogniser had closed`,
+        `[Stop word] "${heard}" ignored — by then no reply was in progress, or the recogniser had closed`,
         "info",
       );
       return;
@@ -1628,8 +1681,14 @@ export function createSpeechToSpeechControls(
     const voice = voiceAtMicrophone(candidate);
     if (voice === false) {
       interruptWord = null;
+      // How long before, so that a live run can say whether the time
+      // allowed is too short for a browser that reports words late.
+      const last =
+        candidate.evidenceAt > 0
+          ? `the last such sound was ${candidate.at - candidate.evidenceAt} ms before`
+          : "there has been no such sound";
       log(
-        `[Stop word] "${candidate.word}" ignored — nothing at the microphone was louder than the assistant's echo in the ${INTERRUPT_WORD_EVIDENCE_MS} ms before the recogniser reported it`,
+        `[Stop word] "${heard}" ignored — nothing at the microphone was louder than the assistant's echo in the ${INTERRUPT_WORD_EVIDENCE_MS} ms before the recogniser reported it (${last})`,
         "info",
       );
       return;
@@ -1638,17 +1697,17 @@ export function createSpeechToSpeechControls(
     // own words decide: a stop word it has just said itself is its echo.
     // Where the guard did hear a voice louder than the echo, the word is
     // the user's even if the assistant was saying the same one.
-    if (voice === null && assistantSaidLately(candidate.word)) {
+    if (voice === null && assistantSaidLately(candidate.words)) {
       interruptWord = null;
       log(
-        `[Stop word] "${candidate.word}" ignored — the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms, and the echo guard cannot tell whose voice this was`,
+        `[Stop word] "${heard}" ignored — the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms, and the echo guard cannot tell whose voice this was`,
         "info",
       );
       return;
     }
     const sounding = player.isPlaying();
     log(
-      `[Stop word] "${candidate.word}" taken as the start of the user's turn, ${Date.now() - candidate.at} ms after the recogniser reported it${sounding ? "" : " — between two sentences, the rest of the reply is removed"}`,
+      `[Stop word] "${heard}" taken as the start of the user's turn, ${Date.now() - candidate.at} ms after the recogniser reported it${sounding ? "" : " — between two sentences, the rest of the reply is removed"}`,
       "info",
     );
     // Opens the turn; `markTurnStart` makes the word its first.

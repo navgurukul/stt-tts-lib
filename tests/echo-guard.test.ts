@@ -20,7 +20,10 @@ import { createSpeechToSpeechControls } from "../src/consumer/speech-to-speech";
 import { speechRuntime } from "../src/consumer/runtime";
 import { internalSpeechState } from "../src/internal/speech-state";
 import type { VADController } from "../src/stt/vad-controller";
-import type { SpeechToSpeechInitConfig } from "../src/consumer/types";
+import type {
+  SpeechToSpeechHandlers,
+  SpeechToSpeechInitConfig,
+} from "../src/consumer/types";
 import { EchoGuard } from "../src/consumer/echo-guard";
 
 /** What the assistant plays at sample `i`: speech is never steady. */
@@ -198,6 +201,7 @@ async function conversation(
   config: Partial<SpeechToSpeechInitConfig> = {},
   levels = true,
   transcribe = true,
+  handlers: SpeechToSpeechHandlers = {},
 ) {
   const state = {
     playing: false,
@@ -275,7 +279,7 @@ async function conversation(
   speechRuntime.vad = vad as unknown as VADController;
   const finals: string[] = [];
   const controls = createSpeechToSpeechControls(
-    { onFinalTranscript: (text) => finals.push(text) },
+    { ...handlers, onFinalTranscript: (text) => finals.push(text) },
     { player: player as any },
   );
   await controls.startConversation();
@@ -583,8 +587,13 @@ describe("the echo guard and a lone stop word heard by the recogniser", () => {
   });
 
   /** The recogniser listens through the assistant's replies. */
-  const always = () =>
-    conversation({ stt: { mode: "vad", listenAhead: "always" } } as never);
+  const always = (handlers: SpeechToSpeechHandlers = {}) =>
+    conversation(
+      { stt: { mode: "vad", listenAhead: "always" } } as never,
+      true,
+      true,
+      handlers,
+    );
 
   it("does not believe a word when nothing at the microphone was louder than the echo", async () => {
     const t = await always();
@@ -661,6 +670,59 @@ describe("the echo guard and a lone stop word heard by the recogniser", () => {
     vi.advanceTimersByTime(2000);
     expect(t.paused.length).toBe(1);
     expect(t.finals).toEqual([]);
+  });
+
+  // "top" is how Chrome writes a "Stop" said over the assistant.
+  it("believes 'top' and 'stop stop' when a voice was louder than the echo a moment before", async () => {
+    for (const words of ["top", "stop stop"]) {
+      const t = await always();
+      // Whatever the assistant was saying: the guard heard a voice.
+      t.state.said = ["Stop at the top."];
+      t.assistantSpeaks();
+      t.state.user = 0.3;
+      vi.advanceTimersByTime(300);
+      t.state.user = 0;
+      vi.advanceTimersByTime(400);
+      t.hears(words);
+      vi.advanceTimersByTime(300);
+      expect(t.paused.length, words).toBe(1);
+      vi.advanceTimersByTime(500);
+      FakeSpeechRecognition.settle();
+      expect(t.finals, words).toEqual([words]);
+    }
+  });
+
+  it("does not believe 'top' or 'stop stop' when nothing at the microphone was louder than the echo", async () => {
+    for (const words of ["top", "stop stop", "no no"]) {
+      const t = await always();
+      t.assistantSpeaks();
+      t.hears(words); // the assistant's own words, through the loudspeaker
+      vi.advanceTimersByTime(2000);
+      expect(t.paused, words).toEqual([]);
+      expect(t.finals, words).toEqual([]);
+    }
+  });
+
+  it("says in the log how long before the report the last voice was", async () => {
+    const logs: string[] = [];
+    const t = await always({ onLog: (message) => logs.push(message) });
+    t.assistantSpeaks();
+    t.hears("no");
+    vi.advanceTimersByTime(300);
+    expect(logs.some((line) => line.includes("there has been no such sound"))).toBe(true);
+
+    t.state.user = 0.3;
+    vi.advanceTimersByTime(300);
+    t.state.user = 0;
+    vi.advanceTimersByTime(3000);
+    t.hears("no stop");
+    vi.advanceTimersByTime(300);
+    const line = logs.find((entry) => entry.includes("the last such sound was"));
+    expect(line).toBeDefined();
+    const ms = Number(/the last such sound was (\d+) ms before/.exec(line!)![1]);
+    expect(ms).toBeGreaterThan(2200);
+    expect(ms).toBeLessThan(3400);
+    expect(t.paused).toEqual([]);
   });
 
   it("does not believe it when that voice was more than 2.2 s before the report", async () => {
