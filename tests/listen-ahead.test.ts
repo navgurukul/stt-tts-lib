@@ -1393,11 +1393,65 @@ describe('listening ahead: "always", one stop word that the VAD does not report'
     expect(t.player.pauses).toBe(0);
   });
 
-  it("leaves 'stop stop' to the VAD: two words are not a lone word", async () => {
+  // Measured with a person's voice (20 and 21 December 2026): a stop word
+  // said once was written by Chrome in none of 24 tries. People said it
+  // again, and then Chrome wrote it twice: "stop stop", "no no", "top top".
+  // In three of those tries the VAD reported nothing, and nothing happened.
+  it("takes a stop word said again, 300 ms after the second one", async () => {
     const t = await speaking();
-    t.hears("stop");
-    vi.advanceTimersByTime(150);
+    t.hears("no");
+    vi.advanceTimersByTime(173);
+    t.hears("no no");
+    vi.advanceTimersByTime(299);
+    expect(t.player.pauses).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(t.player.pauses).toBe(1);
+    quiet(500);
+    expect(t.barges).toHaveLength(1);
+    expect(t.finals).toEqual(["no no"]);
+  });
+
+  it("takes 'stop stop' and 'top top' that the recogniser reports in one go", async () => {
+    for (const words of ["stop stop", "top top"]) {
+      const t = await speaking();
+      t.hears(words);
+      quiet(300);
+      expect(t.player.pauses).toBe(1);
+      quiet(500);
+      expect(t.barges).toHaveLength(1);
+      expect(t.finals).toEqual([words]);
+    }
+  });
+
+  it("takes two different stop words: 'no wait'", async () => {
+    const t = await speaking();
+    t.hears("no wait");
+    quiet(300);
+    quiet(500);
+    expect(t.finals).toEqual(["no wait"]);
+  });
+
+  it("does not wait again when the recogniser repeats the same words (interim, then final)", async () => {
+    const t = await speaking();
     t.hears("stop stop");
+    vi.advanceTimersByTime(200);
+    t.hears("stop stop");
+    vi.advanceTimersByTime(100);
+    expect(t.player.pauses).toBe(1);
+  });
+
+  it("leaves stop words alone when other words follow them", async () => {
+    const t = await speaking();
+    t.hears("no no");
+    vi.advanceTimersByTime(200);
+    t.hears("no no that is not it"); // perhaps the assistant's own sentence
+    quiet(2000);
+    expect(t.player.pauses).toBe(0);
+  });
+
+  it("leaves more than three stop words to the VAD", async () => {
+    const t = await speaking();
+    t.hears("no no no no");
     quiet(2000);
     expect(t.player.pauses).toBe(0);
   });
@@ -1578,6 +1632,18 @@ describe('listening ahead: "always", a stop word the assistant has just said its
   it("leaves a lone 'no' alone when the reply holds a 'No.'", async () => {
     const t = await speaking(["That is a good question.", "No."]);
     t.hears("no");
+    leftAlone(t);
+  });
+
+  it("leaves 'no no' alone when the reply holds a 'No.'", async () => {
+    const t = await speaking(["No, no, that is not it."]);
+    t.hears("no no");
+    leftAlone(t);
+  });
+
+  it("leaves 'wait stop' alone when the reply holds either word", async () => {
+    const t = await speaking(["Please stop the tap."]);
+    t.hears("wait stop");
     leftAlone(t);
   });
 

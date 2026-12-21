@@ -133,6 +133,15 @@ const SHORT_TURN_QUIET_MS = 800;
  */
 const INTERRUPT_WORD_SETTLE_MS = 300;
 /**
+ * A stop word said again is still only a stop word: "stop stop", "no no
+ * no". Up to this many stop words, and nothing else, are taken as one is.
+ * Measured with a person's voice (20 and 21 December 2026, a laptop's
+ * loudspeakers): said once over the assistant, a stop word was written
+ * by Chrome in none of 24 tries; people then said it again, and where
+ * Chrome wrote anything it was the word twice.
+ */
+const INTERRUPT_WORD_REPEATS = 3;
+/**
  * Such a word is believed only if a voice was at the microphone within
  * this long before the recogniser reported it: the recogniser reports a
  * short word well after it was said. A sound that comes after the report
@@ -519,10 +528,12 @@ export function createSpeechToSpeechControls(
    */
   let utteranceBase = "";
   /**
-   * A single stop word heard while a reply is in progress, not yet taken:
-   * the words before it, and when it was reported.
+   * A stop word (or the same said again: "stop stop") heard while a reply
+   * is in progress, not yet taken: the words before it, and when it was
+   * reported.
    */
   let interruptWord: {
+    /** As the recogniser wrote it: "stop", "top top". */
     word: string;
     base: string;
     /** When the recogniser reported it. */
@@ -1529,7 +1540,8 @@ export function createSpeechToSpeechControls(
   // reports nothing at all, or reports the sound and its end before the
   // recogniser has the word. So the word is taken from the recogniser
   // alone: it opens the turn, the reply is paused, and the turn ends as a
-  // short turn does. Two or more words are left to the VAD.
+  // short turn does. A stop word said again ("stop stop") is taken the
+  // same way; any other two or more words are left to the VAD.
   //
   // Nothing here knows whose voice it was. The checks keep the assistant's
   // own words out (a new utterance, nothing after it, and where the echo
@@ -1585,7 +1597,7 @@ export function createSpeechToSpeechControls(
   /**
    * The recogniser's words have changed (`lastWords` still holds the old
    * ones). Keeps track of where the utterance it is on began, and looks
-   * at that utterance: is it a stop word and nothing else?
+   * at that utterance: is it a stop word, or a few, and nothing else?
    */
   const noteUtterance = (words: string, now: number) => {
     const count = (joined: string) => (joined ? joined.split(" ").length : 0);
@@ -1599,7 +1611,10 @@ export function createSpeechToSpeechControls(
       utteranceBase = lastWords;
     }
     const said = spokenWords(textAfter(words, utteranceBase));
-    const alone = said.length === 1 && isInterruptWord(said[0]);
+    const alone =
+      said.length >= 1 &&
+      said.length <= INTERRUPT_WORD_REPEATS &&
+      said.every(isInterruptWord);
     if (!alone || !interruptWordPossible()) {
       if (interruptWord) {
         log(
@@ -1610,15 +1625,20 @@ export function createSpeechToSpeechControls(
       forgetInterruptWord();
       return;
     }
-    if (interruptWord) return;
+    const heard = said.join(" ");
+    // The same words again (an interim result, then the final one): the
+    // wait that is running goes on.
+    if (interruptWord?.word === heard) return;
+    // Said again, or written differently: the wait starts afresh.
+    if (interruptWordTimer) clearTimeout(interruptWordTimer);
     interruptWord = {
-      word: said[0],
+      word: heard,
       base: utteranceBase,
       at: now,
       evidenceAt: voiceEvidenceAt,
     };
     log(
-      `[Stop word] "${said[0]}" heard while the assistant speaks — taken if nothing follows for ${INTERRUPT_WORD_SETTLE_MS} ms`,
+      `[Stop word] "${heard}" heard while the assistant speaks — taken if nothing follows for ${INTERRUPT_WORD_SETTLE_MS} ms`,
       "info",
     );
     // Taken from a timer, never from inside the recogniser's own callback:
@@ -1651,7 +1671,10 @@ export function createSpeechToSpeechControls(
     // own words decide: a stop word it has just said itself is its echo.
     // Where the guard did hear a voice louder than the echo, the word is
     // the user's even if the assistant was saying the same one.
-    if (voice === null && assistantSaidLately(candidate.word)) {
+    if (
+      voice === null &&
+      candidate.word.split(" ").some((word) => assistantSaidLately(word))
+    ) {
       interruptWord = null;
       log(
         `[Stop word] "${candidate.word}" ignored — the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms, and the echo guard cannot tell whose voice this was`,
