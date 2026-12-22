@@ -1,0 +1,124 @@
+// Shared by run.mjs and room.mjs: serves a bench page with Vite, opens it in
+// Chrome and returns a way to run code in the page.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+
+export const here = path.dirname(fileURLToPath(import.meta.url));
+
+/** Command-line switches as an object: --only=turn --headed → { only: "turn", headed: "true" }. */
+export function readArgs() {
+  return Object.fromEntries(
+    process.argv.slice(2).map((a) => {
+      const [k, ...v] = a.replace(/^--/, "").split("=");
+      return [k, v.join("=") || "true"];
+    }),
+  );
+}
+
+export function requireClips() {
+  if (!fs.existsSync(path.join(here, "clips", "meta.json"))) {
+    throw new Error("No clips. Run bench/make-clips.ps1 (Windows) or add your own: see bench/README.md.");
+  }
+}
+
+/**
+ * @param page        path of the page on the server, for example "/" or "/room.html"
+ * @param query       URLSearchParams for the page
+ * @param profile     name of a throwaway Chrome profile in the temp folder
+ * @param chromeArgs  switches for Chrome besides the ones every bench needs
+ */
+export async function openPage({ page, query, profile, chromeArgs }) {
+  const chromePath =
+    process.env.CHROME_PATH ||
+    [
+      "C:/Program Files/Google/Chrome/Application/chrome.exe",
+      "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/usr/bin/google-chrome",
+      "/usr/bin/chromium",
+    ].find((p) => fs.existsSync(p));
+  if (!chromePath) throw new Error("Chrome not found. Set CHROME_PATH.");
+
+  const server = await createServer({
+    root: here,
+    configFile: path.join(here, "..", "vite.config.ts"),
+    publicDir: false,
+    server: { port: 5391, strictPort: true, open: false, watch: null, hmr: false },
+    logLevel: "error",
+    plugins: [
+      {
+        name: "bench-clips",
+        configureServer(s) {
+          s.middlewares.use("/clips", (req, res, next) => {
+            const file = path.join(here, "clips", path.basename(decodeURIComponent((req.url || "").split("?")[0])));
+            if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return next();
+            res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+            fs.createReadStream(file).pipe(res);
+          });
+        },
+      },
+    ],
+  });
+  await server.listen();
+
+  const origin = "http://localhost:5391";
+  const cdpPort = 9339;
+  const chrome = spawn(
+    chromePath,
+    [
+      `--user-data-dir=${path.join(os.tmpdir(), profile)}`,
+      `--remote-debugging-port=${cdpPort}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--autoplay-policy=no-user-gesture-required",
+      ...chromeArgs,
+      `${origin}${page}?${query}`,
+    ],
+    { stdio: "ignore" },
+  );
+
+  let ws;
+  const close = async () => {
+    try { ws?.close(); } catch {}
+    try { chrome.kill(); } catch {}
+    await server.close();
+  };
+  try {
+    let target;
+    for (let i = 0; i < 60 && !target; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      try {
+        const list = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json();
+        target = list.find((t) => t.type === "page" && t.url.startsWith(origin));
+      } catch {}
+    }
+    if (!target) throw new Error("Chrome did not open the bench page");
+    ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  let seq = 0;
+  const waiting = new Map();
+  ws.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); }
+  };
+  /** Runs an expression in the page; a promise is waited for. Throws what the page throws. */
+  const evaluate = (expression) =>
+    new Promise((resolve, reject) => {
+      const id = ++seq;
+      waiting.set(id, (d) => {
+        const problem = d.result?.exceptionDetails;
+        if (problem) reject(new Error(problem.exception?.description ?? problem.text));
+        else resolve(d.result?.result?.value);
+      });
+      ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
+    });
+  return { evaluate, close };
+}

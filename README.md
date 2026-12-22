@@ -49,6 +49,8 @@ Demos in this repo:
 - **`sample-consumer/`** — full app (STT, TTS, STS tabs) at `/`
 - **`sample-consumer/sts-only.html`** — **STS-only** page using **`useSpeechToSpeech` alone** (no separate STT/TTS/player hooks in app code)
 
+Both have a **Try it on and off** box for `listenAhead`, `sharedMicrophone` and `echoGuard`: pick a setting, initialise and talk, press **Change settings**, pick the other and talk again. "Library default" sets nothing, so you hear what an app gets when it leaves the option out. An option that changes how a conversation feels gets a switch there in the change that adds it.
+
 ## Quick Start
 
 Install and (for TTS/STS) peer deps:
@@ -452,7 +454,48 @@ See [Quick Start](#quick-start) for config fields, handlers, and examples.
 | `heuristics` | Filler LLM: **`apiEndpoint`**, **`apiKey`**, **`model`**, `shortFillerWords`, `longFillerWords`, delays, `fillerRequestTimeoutMs`, prompts, `maxHistoryTurns`. Optional `completeFiller`. Alias: `llmEndpoint` → `apiEndpoint`. |
 | `language`   | Web Speech BCP-47 tag (default `en-US`).                                                                                                                                                                                        |
 
+| `listenAhead` | `vad` mode. Keep Web Speech open while the conversation waits for the user, so the first words of a turn are heard. Default **`true`** on desktop, `false` on Android and iOS. See below. |
+
+| `sharedMicrophone` | `vad` mode. Web Speech listens to the VAD's microphone stream (echo cancellation on) in place of opening the microphone a second time, so it does not hear the loudspeaker. Needs a browser whose recogniser accepts a track (measured on Chrome 159); ignored elsewhere. Default **`true`** on desktop, `false` on Android and iOS. See below. |
+
 `continueOnSilence` / `silenceThresholdMs` apply to **`useSpeechToText` only**, not STS (VAD defines utterance ends).
+
+#### `listenAhead`: hearing the first words
+
+In `vad` mode the VAD reports speech only after it has heard `minSpeechMs` of it (250 ms), and the browser then needs a few hundred milliseconds more before Web Speech captures audio. If Web Speech is opened only then, it never hears the start of the turn: "My name is Ravi" arrives as "Ravi", and a lone "yes" may not arrive at all.
+
+With `listenAhead` Web Speech is already open while the conversation waits for the user. The VAD still decides when a turn starts and ends, and nothing else about turns changes:
+
+- Text is shown to the app (`onInterimTranscript`) only once the VAD has reported speech.
+- Words that Web Speech reported before the user began to speak (someone else in the room) are left out of the turn. If Web Speech has rewritten those words in the meantime, some of them can remain. "Began to speak" is the first sound the VAD noticed: short words with gaps between them ("one ... two ... three") are confirmed only by the second or third word, and the first ones still belong to the turn.
+- The VAD can miss a soft first word altogether. So a turn the VAD has confirmed also takes the words Web Speech reported up to one pause (`vad.minSilenceMs`, 1.2 seconds by default) before the VAD noticed a sound. Only a new utterance counts: words that follow earlier ones with less than half a second between them carry on somebody else's sentence, and are left out. The cost: a short remark by someone else that begins and ends in that last moment before the user speaks is taken as the start of the turn. In all, a turn reaches back at most 2.5 seconds from the moment the VAD confirmed speech. The log says when early words were taken, and how early they were.
+- A sound the VAD calls too short to be speech (a quick "yes", "no", "five") is still delivered as a turn when Web Speech has one to three words for it, at the latest 0.8 seconds after the VAD gave up on it. With no words, or more than three, it is ignored as before. Only the words for that sound are taken, none from before it. Such a turn ends when Web Speech has reported no new word for 0.8 seconds, so a speaker who is still talking is not cut off; if the VAD confirms speech meanwhile, it is one turn and the VAD ends it as usual. It is not done for a sound that began while the assistant was audible. With `listenAhead: false` such a word is lost, as it always was.
+- At the end of a turn `onFinalTranscript` waits for the browser to close the Web Speech session, at most 0.6 seconds. The browser reports the last word, or a correction, after it has been told to stop; without the wait that word was dropped. The log says how long the browser took each time (`The recogniser closed … ms after the stop`). With `listenAhead: false` the final is sent at once, as before.
+- Web Speech is closed while the assistant speaks, and opens again when its reply is over. An answer that starts within about a second of the assistant's last sound can still lose its first word (in the simulated bench: every time at 0.3 s, 5 of 14 at 0.9 s, none at 1.0 s).
+- After two minutes with no turn Web Speech is closed until the user next speaks.
+- If Web Speech fails while only waiting, nothing is reported at that moment: it is tried again when the user speaks. `onError` is called if it fails again then, or if that turn comes out empty.
+
+`listenAhead: "always"` also keeps Web Speech open while the assistant speaks, so that an answer given the moment the assistant finishes keeps its first word, and Web Speech is already listening when the user speaks over the assistant. With `sharedMicrophone` (below) Web Speech then listens to the echo-cancelled stream and did not write down the assistant's own words in a test with loudspeakers; without it, it did, and those words can be taken for the user's, so use headphones. It was meant to let a single word said over the assistant ("stop", "wait") interrupt it. In that test, with computer voices, none did, with any setting. Whether a person's voice does is not yet checked. A turn in this mode takes no words from before the sound the VAD noticed, because they may be the assistant's own: a first word the VAD missed is lost, as it was before.
+
+**Privacy and cost.** With the browser's online recogniser, microphone audio now goes to its speech service whenever the conversation is waiting for the user, not only once speech has been detected. `manual` mode and `useSpeechToText` already work that way. Set `listenAhead: false` to open Web Speech only on detected speech, as before.
+
+#### `sharedMicrophone`: one microphone stream for the VAD and Web Speech
+
+Left to itself, Web Speech opens its own copy of the microphone. That copy has no echo cancellation: on a laptop with loudspeakers it wrote down the assistant's own words in 8 of 10 test runs. The VAD's stream is opened with echo cancellation, noise suppression and automatic gain, and the browser takes the assistant's voice out of it.
+
+With `sharedMicrophone` (the default in `vad` mode on desktop) each Web Speech session is started on a copy of the VAD's track, `recognition.start(track)`. In the same test Web Speech then wrote none of the assistant's words (0 of 7 runs) and still wrote down a voice in the room.
+
+- Needs a browser whose recogniser accepts a track. Measured on Chrome 159; the argument is a recent addition to Web Speech. Browsers that do not know it ignore it and open the microphone as before, so nothing breaks, but nothing improves either.
+- If the VAD has no microphone open when a session starts, that session uses the microphone as before.
+- If the browser refuses the track, reports `audio-capture` or `service-not-allowed` on it, closes two sessions on it in a row within a second, or keeps failing on it, Web Speech opens the microphone itself from then on, and only a failure there reaches `onError`. The log says so. The track is tried again once the VAD has reopened the microphone.
+- The VAD's own track is never stopped by Web Speech: each session gets a copy and stops the copy when it ends.
+- Chrome sometimes does not report the end of a session it was asked to stop (3 of 21 stops in one person's test on a Mac, Chrome 159; once it stayed that way for about a minute, and nothing was heard meanwhile). A session that has not ended 300 ms after the stop, once its results are no longer wanted, is aborted; if it has still not ended a second later, the recogniser object is replaced. The log says so both times. Checked with unit tests only: whether the abort makes Chrome end such a session has not been seen in a browser.
+- Off by default on Android and iOS, where it has not been tried.
+- `stt: { sharedMicrophone: false }` restores the old behaviour.
+- It does not by itself make a single word said over the assistant ("stop") interrupt it: in the same test none did, with or without `listenAhead: "always"`.
+- Measured on one Windows laptop with Chrome 159, a USB microphone and computer voices (`npm run bench:room`, see `bench/README.md`). Not yet checked with a person speaking, on other machines, or on a phone.
+
+Code that uses `STTLogic` directly can hand it a track of its own: `new STTLogic(onLog, onTranscript, { audioTrack: () => track })`. `useSpeechToText` has no VAD stream and is unchanged.
 
 ### Deprecated
 
@@ -728,6 +771,26 @@ What the library now does by itself, without an error:
 - **Audio that stops arriving.** If the browser stops delivering audio for about five seconds while the page is visible (for example it suspended the audio context), the audio context is woken, then the microphone is reopened. After two failed tries, about 20 seconds in all, `onError` reports `audio-capture`. A hidden page is not judged, and a muted microphone is not detected: it still delivers silence.
 - **After any failure** the next `startTranscription()` starts afresh.
 
+### The assistant hearing itself — `echoGuard`
+
+On loudspeakers the microphone picks up the assistant's own voice. The voice detector reports it as speech, however faint, so the assistant would pause itself again and again. Making the detector stricter does not help: an echo is real speech.
+
+The echo guard (speech-to-speech, `vad` mode, on by default) compares how loud the microphone is with how loud the assistant is playing. While the assistant speaks alone that ratio stays near one value. The guard learns it, and how late the microphone hears the loudspeaker, as the assistant speaks. Speech during a reply counts as the user's only when the microphone is louder than the echo by a margin (6 dB).
+
+```ts
+initialize({ stt, tts, echoGuard: { marginDb: 9 } }); // stricter
+initialize({ stt, tts, echoGuard: false });           // off
+```
+
+- A user who is no louder at the microphone than the loudspeaker cannot interrupt while the guard is on. Headphones or a lower volume fix that.
+- With headphones, or where the browser's echo cancellation removes the echo, the guard learns that almost nothing comes back and lets the user through.
+- If the user starts to answer before the detector has let go of the echo, the guard starts the turn itself once the room is quiet.
+- The first time the assistant speaks, the guard needs about a tenth of a second of its voice before it has an opinion; until then speech is taken as the user's, as before.
+- Where there is an echo, a loud noise during a reply can pause the assistant for a moment (it carries on, as after any sound with no words). Without the guard the echo itself would do that all the time.
+- The guard finds a delay between loudspeaker and microphone of up to 0.8 s. With a slower loudspeaker (some wireless ones) it is of little use; turn it off there.
+- It compares loudness, nothing else. It has been measured only on a simulated echo with no echo cancellation; how it behaves with a real room and the browser's echo cancellation is not yet known.
+- A player of your own needs `getOutputLevel()` for the guard to work, and `addPlayingChangeListener()` if your app also sets `setPlayingChangeCallback`; without them the guard is off.
+
 ### Repeated words — `transcriptDedupe`
 
 | Value                  | Behaviour                                                                                                                                         |
@@ -816,6 +879,8 @@ stt.startTranscription({
 The same real-microphone check, with a video playing on the speakers, gave 25% word errors with the managed feed, no better than without it. Treat this option as unproven for echo until someone measures a benefit.
 
 So the library uses the managed feed only when the session is actually on-device. In every other case (on-device off, no language pack, Android, an older browser, or `"prefer"` falling back mid-session) it uses the browser's own microphone and does not open a second feed. `onRecognitionSetup` reports which one a session got. As a safety net, a managed feed that returns two empty results and no text at all is also dropped.
+
+**With the shared microphone.** Speech-to-speech in `vad` mode already starts each Web Speech session on a copy of the VAD's microphone track (`sharedMicrophone`, on by default on desktop). There the managed microphone is not opened: the VAD's stream has echo cancellation on, and a second microphone would undo the sharing. `onRecognitionSetup` then reports `"browser"`. On that path Chrome's web service does return text for a live microphone track (Chrome 159, Windows and macOS); the empty text in the table above was measured with a recorded clip as the feed. Whether a managed feed would also work with the web service has not been measured.
 
 It is marked experimental because it has only been tested with a recorded clip on one browser, not with a real microphone and a speaker playing at the same time, which is the case it is meant for.
 
@@ -1165,6 +1230,8 @@ npm run clean        # Remove dist/
 
 Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`).
 
+Working on this repo with Claude Code: `.claude/settings.json` sets the model to Fable at high effort for everyone who opens it.
+
 ## Built With
 
 - **[ONNX Runtime Web](https://github.com/microsoft/onnxruntime)** - ML inference engine for WASM
@@ -1186,6 +1253,9 @@ Pull requests run all four checks in GitHub Actions (`.github/workflows/ci.yml`)
 | Repeated words are kept ("no no no" stays "no no no"). | Nothing, unless you relied on the old collapsing: `transcriptDedupe: "aggressive"`. |
 | A denied or missing microphone, an unsupported language, or repeated browser failures stop listening and call `onError`. Before, the library restarted silently for ever. | Handle `onError` and show the user why listening stopped. |
 | The console shows only warnings and errors. | `setSpeechLogLevel("debug")` for the old output. |
+| Speech-to-speech in `vad` mode has an echo guard: speech during a reply counts as the user's only when the microphone is louder than the assistant's own voice coming back through the loudspeaker. | Nothing, or `echoGuard: false` for the old behaviour. |
+| Speech-to-speech in `vad` mode on desktop keeps Web Speech open while waiting for the user (`listenAhead`), so the first words of a turn are heard. Microphone audio therefore reaches the browser's speech service while waiting, not only after speech is detected. `onFinalTranscript` then waits for the browser's last result, at most 0.6 seconds, so that the last word of a turn is not dropped. | Nothing, or `stt: { listenAhead: false }` for the old behaviour. |
+| Speech-to-speech in `vad` mode on desktop starts Web Speech on the VAD's microphone stream (`sharedMicrophone`), so that it does not hear the loudspeaker. | Nothing, or `stt: { sharedMicrophone: false }` for the old behaviour. |
 | `wasmPaths.onnxWasm` is used when you pass it (it was ignored before). | Check that the URL serves the WASM files of the `onnxruntime-web` version you have installed. |
 
 - **Transcripts keep repeated words.** "no no no" is no longer turned into "no". Only text repeated across a browser recognition restart is removed. New option **`transcriptDedupe`** (`"boundary"` default, `"aggressive"` for the old behaviour, `"off"`).

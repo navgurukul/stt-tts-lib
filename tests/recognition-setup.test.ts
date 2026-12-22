@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FakeSpeechRecognition,
   enableFakeOnDeviceRecognition,
+  FakeMicTrack,
   installFakeSpeechRecognition,
 } from "./helpers/fake-speech-recognition";
 
@@ -475,6 +476,38 @@ describe("managed microphone", () => {
     const live = mic.tracks.filter((t) => t.readyState === "live");
     expect(live).toHaveLength(1);
     expect(recognition.starts).toEqual([{ track: live[0], processLocally: true }]);
+  });
+});
+
+describe("managed microphone when a shared microphone stream is given", () => {
+  it("opens no second microphone: the session listens on a copy of the shared stream", async () => {
+    const mic = installFakeMicrophone();
+    enableFakeOnDeviceRecognition("available");
+    const shared = new FakeMicTrack();
+    const { stt, recognition, setups } = createStt({
+      microphone: "managed",
+      onDeviceRecognition: "prefer",
+      audioTrack: () => shared as unknown as MediaStreamTrack,
+    });
+    stt.start();
+    await settle();
+
+    expect(mic.getUserMedia).not.toHaveBeenCalled();
+    expect(shared.copies).toHaveLength(1);
+    expect(recognition.starts).toEqual([
+      { track: shared.copies[0], processLocally: true },
+    ]);
+    expect(setups.at(-1)?.microphone).toBe("browser");
+  });
+
+  it("opens its own feed again when no shared stream is given", async () => {
+    const mic = installFakeMicrophone();
+    const { stt, recognition } = createManaged();
+    stt.start();
+    await settle();
+
+    expect(mic.getUserMedia).toHaveBeenCalledTimes(1);
+    expect(recognition.starts[0].track).toBe(mic.tracks[0]);
   });
 });
 

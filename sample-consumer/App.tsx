@@ -18,6 +18,7 @@ import {
 } from "./lib/stsAgentTurn";
 import {
   probeLlmProxy,
+  describeTryForm,
   toSpeechToSpeechInitConfig,
   type StsInitForm,
 } from "./lib/stsForm";
@@ -160,6 +161,9 @@ function DemoApp() {
       setStsStatus("Initializing...");
       log("🚀 Initializing Speech-to-Speech...", "info");
       log("Loading VAD model (ORT + Silero)…", "info");
+      if ((form.sttMode ?? "vad") === "vad") {
+        log(`🧪 Started with ${describeTryForm(form.tryOut)}`, "info");
+      }
 
       llmRef.current = {
         apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
@@ -302,6 +306,16 @@ function DemoApp() {
     setStsStatus("Stopped");
     log("⏹️ Conversation stopped", "info");
   }, [log, sts.stopConversation]);
+
+  /** End the session, so the settings unlock and another one can be tried. */
+  const changeStsSettings = useCallback(() => {
+    interviewGenRef.current += 1;
+    agentAbortRef.current?.abort();
+    sts.destroy();
+    setManualAwaitingResume(false);
+    setStsStatus("Not initialized");
+    log("🧪 Session ended. Change a setting, then Initialize STS again", "info");
+  }, [log, sts.destroy]);
 
   const startStt = useCallback(() => {
     log("Starting Speech-to-Text...", "info");
@@ -452,6 +466,7 @@ function DemoApp() {
           onInit={(form) => void initSts(form)}
           onStart={(aiStartsIntro) => void startSts(aiStartsIntro)}
           onStop={stopSts}
+          onChangeSettings={changeStsSettings}
           micPaused={sts.micPaused}
           onPauseMic={sts.pauseMicrophone}
           onResumeMic={() => void sts.resumeMicrophone()}
