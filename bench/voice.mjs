@@ -53,7 +53,7 @@ const git = (...gitArgs) => {
 };
 const commit = git("rev-parse", "--short", "HEAD");
 if (commit) query.set("code", git("status", "--porcelain", "--untracked-files=no") ? `${commit}+changes` : commit);
-for (const key of ["stt", "sts", "lang", "only", "tries", "voice", "meters"]) if (args[key]) query.set(key, args[key]);
+for (const key of ["stt", "sts", "mic", "lang", "only", "tries", "voice", "meters"]) if (args[key]) query.set(key, args[key]);
 // Only when typed. The label in the folder's name is the cleaned one, so the page and the runner name the same place.
 const keepAudio = Boolean(args["save-audio"]) && !["false", "0", "no"].includes(args["save-audio"]);
 if (keepAudio) query.set("saveAudio", "1");

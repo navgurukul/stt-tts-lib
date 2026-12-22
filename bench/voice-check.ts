@@ -709,6 +709,8 @@ export interface RunInfo {
   /** Library settings given on the command line, as JSON text; "{}" for the defaults. */
   stt: string;
   sts: string;
+  /** Set by `--mic`: the microphone processing that was asked for in place of the library's, and what the browser gave. */
+  mic?: string;
   /** dB at the microphone, as the library gets it: the assistant alone, and the tester alone. null when not measured. */
   echoDb: number | null;
   voiceDb: number | null;
@@ -727,7 +729,7 @@ const saidByLine = (info: RunInfo) =>
   info.saidBy ? `Phrases said by a computer voice (${info.saidBy}) through this machine's loudspeakers, not by a person` : "";
 
 const settingsLine = (info: RunInfo) =>
-  `stt ${info.stt === "{}" ? "defaults" : info.stt}, sts ${info.sts === "{}" ? "defaults" : info.sts}, language ${info.language}${info.code ? `, code ${info.code}` : ""}`;
+  `stt ${info.stt === "{}" ? "defaults" : info.stt}, sts ${info.sts === "{}" ? "defaults" : info.sts}${info.mic ? `, microphone ${info.mic} (a test of the browser, not a library setting)` : ""}, language ${info.language}${info.code ? `, code ${info.code}` : ""}`;
 const levelsLine = (info: RunInfo) =>
   info.echoDb === null || info.voiceDb === null
     ? "Loudness at the microphone: not measured"

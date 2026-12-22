@@ -252,6 +252,24 @@ async function prepareVoice(sentences: string[]): Promise<void> {
 // ------------------------------------------------------------ conversation
 
 const settings = { stt: readJson("stt"), sts: readJson("sts") };
+
+// --mic='{"echoCancellation":false}': a test of the browser's own sound processing, not a library setting.
+// Every microphone this page opens (the library's and the meters') is asked for these instead.
+const micOverrides = readJson("mic") as Record<string, unknown>;
+/** What the browser says it gave for those, on the microphone opened last. */
+let micGot: Record<string, unknown> = {};
+if (Object.keys(micOverrides).length > 0) {
+  const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = (constraints?: MediaStreamConstraints) => {
+    if (!constraints?.audio) return open(constraints);
+    const audio = typeof constraints.audio === "object" ? constraints.audio : {};
+    return open({ ...constraints, audio: { ...audio, ...micOverrides } }).then((stream) => {
+      const got = stream.getAudioTracks()[0]?.getSettings() as Record<string, unknown> | undefined;
+      if (got) micGot = Object.fromEntries(Object.keys(micOverrides).map((key) => [key, got[key]]));
+      return stream;
+    });
+  };
+}
 let closeConversation: (() => void) | null = null;
 /** Called when the stop-word model of the conversation being opened is ready, or has failed. */
 let modelSettled: (() => void) | null = null;
@@ -576,6 +594,7 @@ async function run(): Promise<void> {
     language,
     stt: JSON.stringify(settings.stt),
     sts: JSON.stringify(settings.sts),
+    mic: Object.keys(micOverrides).length > 0 ? `asked for ${JSON.stringify(micOverrides)}, got ${JSON.stringify(micGot)}` : undefined,
     echoDb: checked.echoDb,
     voiceDb: checked.voiceDb,
     ...(robot ? { saidBy: robot } : {}),

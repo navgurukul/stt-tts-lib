@@ -267,6 +267,8 @@ Checked so far only as a dry run (`--fakeMic` with a computer voice's "stop", he
 
 Other switches: `--lang=hi-IN` asks for Hindi words (रुको, बस, नहीं; the assistant still speaks English; not yet run by anyone); `--voice=` another Piper voice; `--meters=0` opens no extra microphone stream for the loudness readings; `--timeout=40` (minutes). `--fakeMic=<wav>` starts Chrome with that file in place of the microphone, no sound out and nobody at the keys: it shows that the page runs and writes its files, and its numbers mean nothing.
 
+`--mic='{"echoCancellation":false}'` asks the browser for other microphone processing than the library does (it also takes `noiseSuppression` and `autoGainControl`), for every microphone the page opens. It is a test of the browser, not a library setting: the library always asks for all three. The scorecard says what was asked for and what the browser gave. It showed, on one Windows laptop with a computer voice, that echo cancellation is what takes a word said over the assistant down by about 20 dB, and that without it the assistant pauses itself in most tries.
+
 What it cannot tell you:
 
 - It is one person, one machine, one room. Say which when you quote a number.
