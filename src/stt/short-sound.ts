@@ -44,6 +44,13 @@ export interface ShortSound {
   startedAt: number;
   /** When the frame arrived that completed the quiet. */
   endedAt: number;
+  /**
+   * How long no frame had been called speech before this sound began, in
+   * ms. null: nothing was called speech since the watcher began or was
+   * cleared. A word said on its own has a long quiet before it; a piece of
+   * somebody's running talk has a short one.
+   */
+  quietBeforeMs: number | null;
 }
 
 interface Kept {
@@ -62,7 +69,9 @@ export class ShortSoundWatcher {
   /** Samples in `frames`. */
   private kept = 0;
   /** The sound now open: counted in samples from its first speech frame. null: none. */
-  private open: { startedAt: number; samples: number; speech: number; sinceSpeech: number } | null = null;
+  private open: { startedAt: number; samples: number; speech: number; sinceSpeech: number; quietBeforeMs: number | null } | null = null;
+  /** When the last speech frame ended, on the frames' clock. null: none since the start or a clear. */
+  private speechEndedAt: number | null = null;
 
   constructor(options: ShortSoundOptions = {}) {
     const samples = (ms: number) => Math.round((ms * SAMPLE_RATE) / 1000);
@@ -87,8 +96,14 @@ export class ShortSoundWatcher {
       this.kept -= this.frames.shift()!.frame.length;
     }
 
+    // A frame arrives when it is complete, so `at` is where its sound ended.
+    const frameMs = (frame.length * 1000) / SAMPLE_RATE;
     if (!this.open) {
-      if (speech) this.open = { startedAt: at, samples: frame.length, speech: frame.length, sinceSpeech: 0 };
+      if (speech) {
+        const quietBeforeMs = this.speechEndedAt === null ? null : Math.max(0, at - frameMs - this.speechEndedAt);
+        this.open = { startedAt: at, samples: frame.length, speech: frame.length, sinceSpeech: 0, quietBeforeMs };
+        this.speechEndedAt = at;
+      }
       return null;
     }
     const sound = this.open;
@@ -96,6 +111,7 @@ export class ShortSoundWatcher {
     if (speech) {
       sound.speech += frame.length;
       sound.sinceSpeech = 0;
+      this.speechEndedAt = at;
       return null;
     }
     sound.sinceSpeech += frame.length;
@@ -112,6 +128,7 @@ export class ShortSoundWatcher {
       speechMs: (sound.speech * 1000) / SAMPLE_RATE,
       startedAt: sound.startedAt,
       endedAt: at,
+      quietBeforeMs: sound.quietBeforeMs,
     };
   }
 
@@ -125,6 +142,7 @@ export class ShortSoundWatcher {
     this.frames = [];
     this.kept = 0;
     this.open = null;
+    this.speechEndedAt = null;
   }
 
   private last(samples: number): Float32Array {

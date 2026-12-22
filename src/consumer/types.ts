@@ -392,6 +392,13 @@ export type StopWordModelEvent =
        * words for it.
        */
       asTurn: boolean;
+      /**
+       * How long the microphone had been quiet before the sound began, in
+       * ms. null: not known. A word less than 700 ms after other sound is
+       * not taken in a quiet moment: it is as likely a piece of somebody's
+       * running talk as a word said on its own.
+       */
+      quietBeforeMs: number | null;
       /** Why it was, or was not, acted on: a sentence for a log. */
       why: string;
     };

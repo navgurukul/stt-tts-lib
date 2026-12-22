@@ -594,6 +594,25 @@ describe("voice check: the scorecard", () => {
     expect(lines.find((l) => l.text.includes("took it for the turn"))!.result).toBe("1 of 3");
     expect(lines.find((l) => l.text.includes("and it reached the app"))!.result).toBe("1 of 3");
     expect(modelHearings(rows[0].timeline)).toEqual([{ words: ["stop"], acted: false, asTurn: true }]);
+    expect(lines.find((l) => l.text.includes("a turn nobody meant"))!.result).toBe("0 of 3");
+    expect(lines.some((l) => l.text.includes("other sound had just ended"))).toBe(false);
+  });
+
+  it("counts the turns the stop-word model took that nobody meant, and the words it left alone", () => {
+    // The line the library writes now: it says how long it had been quiet before the sound.
+    const model = (at: number, words: string, what: string) => `${at} log [Stop-word model] "${words}" in a 256 ms sound, 420 ms after other sound, checked in 150 ms — ${what}`;
+    const taken = "taken: no reply was in progress: it is the user's turn, unless the recogniser has words for it";
+    const left = "not acted on: no reply was in progress, and other sound ended 420 ms before it: as likely a piece of running talk as a word on its own";
+    const rows = [
+      row(7, "quiet", 1, "Chrome wrote nothing like it", { say: "Stop", timeline: ["0 cue", model(1050, "no", taken)] }),
+      row(7, "quiet", 2, "delivered with its first word", { say: "Wait", timeline: ["0 cue", model(1400, "wait", taken)] }),
+      row(7, "quiet", 3, "Chrome wrote nothing like it", { say: "No", timeline: ["0 cue", model(1300, "no", left)] }),
+    ];
+    const lines = scorecard(scriptFor("en-US"), rows).filter((l) => l.group === 7);
+    expect(lines.find((l) => l.text.includes("a turn nobody meant"))!.result).toBe("1 of 3");
+    expect(lines.find((l) => l.text.includes("other sound had just ended"))!.result).toBe("1");
+    expect(lines.find((l) => l.text.includes("heard the word that was said"))!.result).toBe("2 of 3");
+    expect(lines.find((l) => l.text.includes("took it for the turn"))!.result).toBe("1 of 3");
   });
 
   it("names the code a run was made on, when it is known", () => {

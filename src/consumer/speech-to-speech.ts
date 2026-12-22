@@ -163,6 +163,16 @@ const INTERRUPT_WORD_EVIDENCE_MS = 2200;
  */
 const INTERRUPT_WORD_OWN_WORDS_MS = 3000;
 /**
+ * `quietMoment`: a stop word is taken for the user's turn only when the
+ * microphone had been quiet for this long before it. In a room where
+ * somebody was talking the model was asked about 36 pieces of that talk
+ * and heard a lone "no" in one, which became a turn nobody meant; other
+ * sound had ended about 0.4 s before it. A word a person says on its own
+ * has a pause before it. The number is a first guess: one such turn was
+ * seen, and the computer voice's words in a quiet room had 0.9 s or more.
+ */
+const QUIET_WORD_ALONE_MS = 700;
+/**
  * Words heard while a reply is paused are compared with what the
  * assistant said in the clips that sounded within this long. The
  * recogniser reports words late, and the pause itself takes a moment.
@@ -1886,6 +1896,13 @@ export function createSpeechToSpeechControls(
         why: `${quiet}, and the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms`,
       };
     }
+    const quietBefore = sound.quietBeforeMs ?? null;
+    if (quietBefore !== null && quietBefore < QUIET_WORD_ALONE_MS) {
+      return {
+        take: null,
+        why: `${quiet}, and other sound ended ${Math.round(quietBefore)} ms before it: as likely a piece of running talk as a word on its own`,
+      };
+    }
     if (!turnOpen && !shouldAcceptVadSpeechStart()) {
       return { take: null, why: `${quiet}, and a turn cannot begin now` };
     }
@@ -1929,6 +1946,7 @@ export function createSpeechToSpeechControls(
     ms: number,
   ) => {
     const stopWord = loneStopWord(words, INTERRUPT_WORD_REPEATS);
+    const quietBefore = sound.quietBeforeMs ?? null;
     let acted = false;
     let take: "text" | "turn" | null = null;
     let why: string;
@@ -1957,7 +1975,7 @@ export function createSpeechToSpeechControls(
     }
     const heard = words.length > 0 ? `"${words.join(" ")}"` : "No word";
     log(
-      `[Stop-word model] ${heard} in a ${Math.round(sound.soundMs)} ms sound, checked in ${ms} ms — ${acted ? `the reply is stopped: ${why}` : take ? `taken: ${why}` : `not acted on: ${why}`}`,
+      `[Stop-word model] ${heard} in a ${Math.round(sound.soundMs)} ms sound${quietBefore === null ? "" : `, ${Math.round(quietBefore)} ms after other sound`}, checked in ${ms} ms — ${acted ? `the reply is stopped: ${why}` : take ? `taken: ${why}` : `not acted on: ${why}`}`,
       "info",
     );
     if (acted && stopWord) stopForModelWord(stopWord);
@@ -1970,6 +1988,7 @@ export function createSpeechToSpeechControls(
       soundMs: sound.soundMs,
       acted,
       asTurn: take !== null,
+      quietBeforeMs: quietBefore,
       why,
     });
   };

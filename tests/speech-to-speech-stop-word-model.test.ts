@@ -124,8 +124,8 @@ function fakeVad(withShortSounds = true) {
       listeners.misfire.forEach((fn) => fn());
       FakeSpeechRecognition.settle();
     },
-    /** A short sound has just ended (or ended `agoMs` ago). */
-    shortSound: (agoMs = 0) => {
+    /** A short sound has just ended (or ended `agoMs` ago), after `quietBeforeMs` of quiet (null: not known). */
+    shortSound: (agoMs = 0, quietBeforeMs: number | null = null) => {
       const endedAt = Date.now() - agoMs;
       const sound: VadShortSound = {
         audio: new Float32Array(8000),
@@ -133,6 +133,7 @@ function fakeVad(withShortSounds = true) {
         speechMs: 320,
         startedAt: endedAt - 700,
         endedAt,
+        quietBeforeMs,
         confirmed: true,
       };
       listeners.short.forEach((fn) => fn(sound));
@@ -270,6 +271,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A recogniser left listening would reopen its session, and set timers, after the test.
+  speechRuntime.stt?.destroy();
   speechRuntime.tts = null;
   speechRuntime.ttsReady = false;
   speechRuntime.stsInit = null;
@@ -577,6 +580,29 @@ describe.each([
       expect(t.events).toEqual(["final:stop"]);
       expect(t.heard()).toMatchObject([{ stopWord: "stop", acted: false, asTurn: true }]);
       expect(t.heard()[0].why).toMatch(/it is the user's turn, unless the recogniser has words/);
+    });
+
+    it("is not taken when other sound ended just before it: a piece of running talk", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true } });
+      t.mic.voiceStart();
+      t.mic.shortSound(0, 420);
+      await t.model.hears("no");
+      t.voiceStops();
+      recogniserCloses();
+
+      expect(t.events).toEqual([]);
+      expect(t.heard()).toMatchObject([{ stopWord: "no", acted: false, asTurn: false, quietBeforeMs: 420 }]);
+      expect(t.heard()[0].why).toMatch(/other sound ended 420 ms before it/);
+    });
+
+    it("is taken after a pause, and when the length of the quiet is not known", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true } });
+      t.mic.voiceStart();
+      t.mic.shortSound(0, 700);
+      await t.model.hears("no");
+      t.voiceStops();
+      expect(t.events).toEqual(["final:no"]);
+      expect(t.heard()).toMatchObject([{ stopWord: "no", asTurn: true, quietBeforeMs: 700 }]);
     });
 
     it("gives way to the recogniser's words, and the app gets one turn", async () => {

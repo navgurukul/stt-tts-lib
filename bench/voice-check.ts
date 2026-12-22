@@ -686,6 +686,15 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
         lines.push({ group: group.n, text: "  the stop-word model (an experiment) heard the word that was said", result: `${counted.filter((r) => heardIt(r, false)).length} of ${counted.length}`, bar: "", belowBar: null });
         lines.push({ group: group.n, text: "    and took it for the turn (`quietMoment`)", result: `${counted.filter((r) => heardIt(r, true)).length} of ${counted.length}`, bar: "", belowBar: null });
         lines.push({ group: group.n, text: "    and it reached the app", result: `${counted.filter((r) => r.hit && heardIt(r, true)).length} of ${counted.length}`, bar: "", belowBar: null });
+        // The cost of `quietMoment`: a turn nobody meant. Seen once in a room where somebody else was talking.
+        const tookAnother = (r: Row) => {
+          const said = new Set(wordsOf(r.say));
+          return modelHearings(r.timeline).some((h) => h.asTurn && !h.words.every((w) => said.has(w)));
+        };
+        if (rows.some((r) => modelHearings(r.timeline).some((h) => h.asTurn))) {
+          lines.push({ group: group.n, text: "  it took a stop word that was not the one said (a turn nobody meant)", result: `${counted.filter(tookAnother).length} of ${counted.length}`, bar: "", belowBar: null });
+        }
+        extra("it left a stop word alone because other sound had just ended", of(group.n, (r) => r.counted && r.timeline.some((e) => e.includes("[Stop-word model]") && e.includes("other sound ended"))));
       }
     } else if (group.kind === "silent") {
       extra("paused itself and carried on", of(group.n, (r) => r.outcome === "paused itself"));
