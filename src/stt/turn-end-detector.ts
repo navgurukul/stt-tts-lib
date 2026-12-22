@@ -62,6 +62,13 @@ export interface TurnEndDetectorDeps {
   now: () => number;
   onTurnStart: () => void;
   onTurnEnd: () => void;
+  /**
+   * After an early end the VAD is still inside its stretch of speech and
+   * does not report a new sound. This does: a sound has begun...
+   */
+  onSoundStart?: () => void;
+  /** ...and it was too short to open a turn. */
+  onMisfire?: () => void;
   onEvent?: (event: TurnCheckEvent) => void;
 }
 
@@ -151,6 +158,7 @@ export class TurnEndDetector {
   public segmentEnd(): void {
     const turnOpen = this.state === "talking" || this.state === "settling";
     const silenceMs = this.silenceMs;
+    if (this.state === "closed") this.dropClosedSound();
     this.toIdle();
     if (turnOpen) this.endTurn("timeout", silenceMs);
   }
@@ -165,7 +173,10 @@ export class TurnEndDetector {
 
     if (this.state === "closed") {
       if (isSpeech) {
-        if (this.closedSpeechMs === 0) this.closedSpeechStart = this.written - samples.length;
+        if (this.closedSpeechMs === 0) {
+          this.closedSpeechStart = this.written - samples.length;
+          this.deps.onSoundStart?.();
+        }
         this.closedSpeechMs += frameMs;
         this.closedQuietMs = 0;
         if (this.closedSpeechMs >= this.options.minSpeechMs) {
@@ -179,7 +190,7 @@ export class TurnEndDetector {
           this.closedQuietMs >=
           Math.max(this.options.fallbackSilenceMs, MIN_NOISE_RESET_MS)
         ) {
-          this.closedSpeechMs = 0;
+          this.dropClosedSound();
         }
       }
       return;
@@ -319,6 +330,13 @@ export class TurnEndDetector {
   ): void {
     this.deps.onEvent?.({ type: "end", reason, silenceMs });
     this.deps.onTurnEnd();
+  }
+
+  /** A sound since the early end of a turn came to nothing: too short for a turn. */
+  private dropClosedSound(): void {
+    if (this.closedSpeechMs === 0) return;
+    this.closedSpeechMs = 0;
+    this.deps.onMisfire?.();
   }
 
   private toClosed(): void {

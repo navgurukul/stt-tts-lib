@@ -76,6 +76,25 @@ const FATAL_RECOGNITION_ERRORS = new Set([
 /** Errors that are part of normal listening and never count as failures. */
 const BENIGN_RECOGNITION_ERRORS = new Set(["no-speech"]);
 
+/** A session on a shared track that the browser ends sooner than this did not work. */
+const SHARED_TRACK_MIN_SESSION_MS = 1000;
+/** After this many such sessions in a row the shared track is left alone. */
+const MAX_SHARED_TRACK_FAILURES = 2;
+/** Errors that, on a shared track, are tried once more on the microphone before being reported. */
+const SHARED_TRACK_RETRY_ERRORS = new Set(["audio-capture", "service-not-allowed"]);
+/** If the browser never reports `end`, our copy of the track is stopped after this long. */
+const SHARED_TRACK_RELEASE_MS = 3000;
+/**
+ * A session that was asked to stop normally reports `end` within 250 ms
+ * (measured: 3 to 250 ms). One whose results are no longer wanted and that
+ * has still not ended this long after the stop is aborted, so that the next
+ * session can open. Aborting one that was only slow loses nothing: its
+ * results were already being dropped.
+ */
+const STALE_SESSION_ABORT_MS = 300;
+/** If it has not ended this long after the abort either, the recogniser object is replaced. */
+const STALE_SESSION_REPLACE_MS = 1000;
+
 /** Give up after this many errors in a row from sessions that barely ran. */
 const MAX_CONSECUTIVE_ERRORS = 5;
 /** A session that ran at least this long counts as having worked. */
@@ -229,6 +248,19 @@ export interface ResetSTTOptions {
    * `getFullTranscript()`.
    */
   onError?: (error: SpeechRecognitionFailure) => void;
+
+  /**
+   * A microphone track for the recogniser to listen to in place of opening
+   * the microphone itself. Asked at the start of every recognition session;
+   * return null to let the recogniser use the microphone as before.
+   *
+   * Browsers whose recogniser takes a track use it (measured: Chrome 159). Give it the track your voice
+   * detector listens to (echo cancellation on) and the recogniser no longer
+   * hears what the loudspeaker plays. Browsers that do not know the argument
+   * ignore it. The recogniser gets a copy of the track, stopped when its
+   * session ends, so the track you return is never stopped here.
+   */
+  audioTrack?: () => MediaStreamTrack | null | undefined;
 }
 
 // Alias to match previous public surface
@@ -341,7 +373,30 @@ export class ResetSTTLogic {
    */
   private sessionFollowsSilentRestart = false;
   private consecutiveErrors = 0;
+  private audioTrackSource?: () => MediaStreamTrack | null | undefined;
+  /** Our copy of the shared microphone track, while a session listens to it. */
+  private sessionTrack: MediaStreamTrack | null = null;
+  /** Stops that copy if the browser never reports the session's end. */
+  private sessionTrackTimer: number | null = null;
+  /** What the last session listened to, so that a change is logged once. */
+  private lastSessionShared: boolean | null = null;
+  /** Sessions on the shared track that failed one after the other. */
+  private sharedTrackFailures = 0;
+  /** The shared track this session's copy was made from. */
+  private sessionTrackSource: MediaStreamTrack | null = null;
+  /**
+   * A shared track the recogniser could not listen on. Sessions open the
+   * microphone themselves for as long as the source is this track; a new
+   * one (the microphone was reopened) is tried again.
+   */
+  private failedSharedSource: MediaStreamTrack | null = null;
   private browserSessionStartedAt = 0;
+  /** When the browser was last asked to stop a session. */
+  private stopRequestedAt = 0;
+  /** Aborts, then replaces, a stopped session that never reports `end`. */
+  private staleSessionTimer: number | null = null;
+  /** We aborted a session ourselves; the `aborted` error it reports is expected. */
+  private expectAbortError = false;
   /** `start()` threw during a silent restart; retry once the old session ends. */
   private restartStartFailed = false;
   /** The session opened by the restart in flight has been started. */
@@ -349,6 +404,16 @@ export class ResetSTTLogic {
   /** That session ended before the restart finished; restart once more. */
   private restartAgain = false;
   private lastResultTimestamp: number = 0;
+  /**
+   * `stop()` was asked to wait for the browser's last result: the browser
+   * has been told to stop, and the transcript goes out when it has closed
+   * the session or the wait is over.
+   */
+  private lastResultWait: {
+    since: number;
+    textAtStop: string;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   private freezeCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private sessionStartTime: number = 0;
   private static readonly FREEZE_RESTART_STALL_MS = 2000;
@@ -375,6 +440,7 @@ export class ResetSTTLogic {
     this.transcriptDedupe = options.transcriptDedupe ?? "boundary";
     this.cumulativeFinals = options.cumulativeFinals === true;
     this.onErrorCallback = options.onError;
+    this.audioTrackSource = options.audioTrack;
 
     // Initialize filler manager if any filler is enabled
     if (options.enableShortFiller || options.enableLongFiller) {
@@ -467,6 +533,19 @@ export class ResetSTTLogic {
 
   public getFullTranscript(): string {
     return this.composeTranscript(true);
+  }
+
+  /** `stop()` is waiting for the browser's last result. */
+  public isAwaitingLastResult(): boolean {
+    return this.lastResultWait !== null;
+  }
+
+  /**
+   * Stop waiting for the browser's last result and send the transcript
+   * now. Does nothing when no `stop()` is waiting.
+   */
+  public deliverPendingTranscript(): void {
+    this.finishStop("asked");
   }
 
   public clearTranscript(): void {
@@ -711,6 +790,11 @@ export class ResetSTTLogic {
 
     this.errorHandler = (event: Event) => {
       const errorEvent = event as SpeechRecognitionErrorEvent;
+      // The abort of a session that would not close: not a failure.
+      if (errorEvent.error === "aborted" && this.expectAbortError) {
+        this.expectAbortError = false;
+        return;
+      }
       if (errorEvent.error === "aborted" && this.isRestarting) {
         this.onLog("Aborted during restart (ignored)", "info");
         this.isRecognitionRunning = false;
@@ -719,6 +803,17 @@ export class ResetSTTLogic {
       const code = errorEvent.error;
       this.onLog(`SpeechRecognition error: ${code}`, "error");
       this.isRecognitionRunning = false;
+
+      // "No microphone" or "service not allowed" from a session that was
+      // listening to the shared track may be about the track, not about the
+      // microphone: the next session opens the microphone itself, and only
+      // that one failing is reported. A denied permission or an unsupported
+      // language is reported at once, as before.
+      const onSharedTrack = this.sessionTrackSource;
+      if (onSharedTrack && SHARED_TRACK_RETRY_ERRORS.has(code)) {
+        this.stopUsingSharedTrack(onSharedTrack);
+        return;
+      }
 
       // Retrying cannot fix these (no permission, no microphone, unsupported
       // language), so stop and tell the consumer instead of looping.
@@ -738,6 +833,11 @@ export class ResetSTTLogic {
         }
         this.consecutiveErrors++;
         if (this.consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+          if (onSharedTrack) {
+            this.stopUsingSharedTrack(onSharedTrack);
+            this.consecutiveErrors = 0;
+            return;
+          }
           this.failListening(code);
         }
       }
@@ -745,13 +845,29 @@ export class ResetSTTLogic {
     this.recognition.addEventListener("error", this.errorHandler);
 
     this.endHandler = () => {
+      this.clearStaleSessionWatch();
+      this.expectAbortError = false;
+      // A session this class asked to stop, and whose last result it is
+      // waiting for, was not closed by the browser.
+      const closedByBrowser =
+        this.isRecognitionRunning && this.lastResultWait === null;
       this.isRecognitionRunning = false;
+      if (this.sessionTrack) {
+        this.noteSharedSessionEnd(
+          closedByBrowser &&
+            Date.now() - this.browserSessionStartedAt < SHARED_TRACK_MIN_SESSION_MS,
+        );
+      }
+      this.releaseSessionTrack();
       // The old session is over, so anything after this is new speech.
       this.ignoreStaleResults = false;
 
-      // Consumer explicitly stopped — do nothing.
+      // Consumer explicitly stopped — nothing to restart. If the stop is
+      // waiting for the last result, this is the moment: none can follow.
       if (!this.isListening) {
         this.restartStartFailed = false;
+        // Last: the transcript's receiver may start listening again.
+        this.finishStop("closed");
         return;
       }
       // The restart tried to start before the old session had ended. It has
@@ -788,8 +904,11 @@ export class ResetSTTLogic {
     this.recognition.addEventListener("end", this.endHandler);
 
     this.startHandler = () => {
+      // The `start` of a session we have since asked to stop (it was opened
+      // and closed within a few milliseconds). Its results are not wanted,
+      // and it is not running as far as we are concerned.
+      if (this.ignoreStaleResults) return;
       this.isRecognitionRunning = true;
-      this.ignoreStaleResults = false;
       const rid = this.awaitingRestartFirstResultId;
       if (rid != null && this.restartMetrics[rid]) {
         if (!this.restartMetrics[rid].startedAt) {
@@ -880,10 +999,104 @@ export class ResetSTTLogic {
    * example while the previous session is still winding down).
    */
   private openBrowserSession(): void {
-    this.recognition.start();
+    const source = this.liveSharedSource();
+    let track = this.copyOf(source);
+    if (track) {
+      try {
+        this.recognition.start(track);
+      } catch {
+        // Either the browser will not take this track, or the previous
+        // session is still open. Without the track the first works and the
+        // second fails as it always has.
+        track.stop();
+        track = null;
+        this.recognition.start();
+        this.stopUsingSharedTrack(source);
+      }
+    } else {
+      this.recognition.start();
+    }
+    this.releaseSessionTrack();
+    this.sessionTrack = track;
+    this.sessionTrackSource = track ? source : null;
+    const shared = track !== null;
+    if (this.audioTrackSource && shared !== this.lastSessionShared) {
+      this.lastSessionShared = shared;
+      this.onLog(
+        shared
+          ? "Recogniser asked to listen on the shared microphone stream (browsers whose recogniser takes a track do; others use the microphone)"
+          : "Recogniser is opening the microphone itself: no shared stream to listen on",
+        "info",
+      );
+    }
     this.isRecognitionRunning = true;
     this.ignoreStaleResults = false;
     this.browserSessionStartedAt = Date.now();
+    // A session could be opened, so the one before it has ended.
+    this.clearStaleSessionWatch();
+    this.expectAbortError = false;
+  }
+
+  /** The shared microphone track, if there is a live one the recogniser has not already failed on. */
+  private liveSharedSource(): MediaStreamTrack | null {
+    if (!this.audioTrackSource) return null;
+    try {
+      const source = this.audioTrackSource();
+      if (!source || source.readyState !== "live") return null;
+      if (source === this.failedSharedSource) return null;
+      return source;
+    } catch {
+      return null;
+    }
+  }
+
+  /** A copy for one session: the session stops its copy, never the track it was made from. */
+  private copyOf(source: MediaStreamTrack | null): MediaStreamTrack | null {
+    try {
+      return source ? source.clone() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private releaseSessionTrack(): void {
+    if (this.sessionTrackTimer !== null) {
+      clearTimeout(this.sessionTrackTimer);
+      this.sessionTrackTimer = null;
+    }
+    try {
+      this.sessionTrack?.stop();
+    } catch {
+      // already stopped
+    }
+    this.sessionTrack = null;
+    this.sessionTrackSource = null;
+  }
+
+  /**
+   * A session on the shared track ended. One that the browser closed by
+   * itself almost at once did not work; after two in a row, or as soon as
+   * the browser says it has no audio, sessions go back to the microphone.
+   */
+  private noteSharedSessionEnd(failed: boolean): void {
+    if (!failed) {
+      this.sharedTrackFailures = 0;
+      return;
+    }
+    this.sharedTrackFailures++;
+    if (this.sharedTrackFailures >= MAX_SHARED_TRACK_FAILURES) {
+      this.stopUsingSharedTrack(this.sessionTrackSource);
+    }
+  }
+
+  private stopUsingSharedTrack(source: MediaStreamTrack | null): void {
+    if (!source || this.failedSharedSource === source) return;
+    this.failedSharedSource = source;
+    this.sharedTrackFailures = 0;
+    this.onLog(
+      "The recogniser could not listen on the shared microphone stream; it opens the microphone itself until the microphone is reopened",
+      "warning",
+    );
   }
 
   /**
@@ -892,12 +1105,107 @@ export class ResetSTTLogic {
    */
   private stopBrowserSession(): void {
     this.ignoreStaleResults = true;
+    this.stopRequestedAt = Date.now();
     try {
       this.recognition.stop();
     } catch {
       // end/abort may already have run
     }
     this.isRecognitionRunning = false;
+    this.releaseSessionTrackLater();
+  }
+
+  /**
+   * `end` stops our copy of the shared track. If the browser never sends
+   * it, the microphone must still not stay open.
+   */
+  private releaseSessionTrackLater(): void {
+    if (this.sessionTrack && this.sessionTrackTimer === null) {
+      this.sessionTrackTimer = window.setTimeout(
+        () => this.releaseSessionTrack(),
+        SHARED_TRACK_RELEASE_MS,
+      );
+    }
+  }
+
+  /**
+   * The browser was asked to stop a session and its results are no longer
+   * wanted, but `end` has not come. Chrome sometimes never sends it (seen on
+   * a shared track), and until it does every `start()` throws, so the
+   * recogniser would stay deaf. Abort the session once it is overdue; if
+   * even that brings no `end`, replace the recogniser object.
+   */
+  private watchStaleSession(): void {
+    if (this.staleSessionTimer !== null) return;
+    const overdueIn = Math.max(
+      0,
+      STALE_SESSION_ABORT_MS - (Date.now() - this.stopRequestedAt),
+    );
+    this.staleSessionTimer = window.setTimeout(() => {
+      this.staleSessionTimer = null;
+      this.abortStaleSession();
+    }, overdueIn);
+  }
+
+  private clearStaleSessionWatch(): void {
+    if (this.staleSessionTimer !== null) {
+      clearTimeout(this.staleSessionTimer);
+      this.staleSessionTimer = null;
+    }
+  }
+
+  private abortStaleSession(): void {
+    this.onLog(
+      `[STT] The recogniser has not closed its session ${Date.now() - this.stopRequestedAt} ms after the stop — aborting it`,
+      "warning",
+    );
+    this.expectAbortError = true;
+    try {
+      (this.recognition as any).abort?.();
+    } catch {
+      // nothing to abort
+    }
+    this.staleSessionTimer = window.setTimeout(() => {
+      this.staleSessionTimer = null;
+      this.replaceRecognition();
+    }, STALE_SESSION_REPLACE_MS);
+  }
+
+  /**
+   * The session did not end even when aborted. Leave that recogniser object
+   * behind, make a new one, and carry on as if the old session had ended.
+   */
+  private replaceRecognition(): void {
+    const SpeechRecognitionAPI =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognitionAPI) return;
+    this.onLog(
+      "[STT] The session did not end even when aborted — replacing the recogniser",
+      "warning",
+    );
+    this.removeRecognitionListeners();
+    this.expectAbortError = false;
+    this.recognition = new SpeechRecognitionAPI();
+    this.setupRecognition();
+    // What `end` would have done: free the track, and open the session a
+    // start is waiting for.
+    this.endHandler?.(new Event("end"));
+  }
+
+  private removeRecognitionListeners(): void {
+    try {
+      if (this.resultHandler)
+        this.recognition.removeEventListener("result", this.resultHandler);
+      if (this.errorHandler)
+        this.recognition.removeEventListener("error", this.errorHandler);
+      if (this.endHandler)
+        this.recognition.removeEventListener("end", this.endHandler);
+      if (this.startHandler)
+        this.recognition.removeEventListener("start", this.startHandler);
+    } catch {
+      // the object is being left behind anyway
+    }
   }
 
   /**
@@ -919,12 +1227,14 @@ export class ResetSTTLogic {
       internalSpeechState.setSpeaking(false);
     }
     this.ignoreStaleResults = true;
+    this.stopRequestedAt = Date.now();
     try {
       (this.recognition as any).abort?.();
     } catch {
       // already ended
     }
     this.isRecognitionRunning = false;
+    this.releaseSessionTrack();
 
     const message = describeRecognitionError(code);
     this.onLog(`Listening stopped: ${message}`, "error");
@@ -995,6 +1305,7 @@ export class ResetSTTLogic {
         // Usually the previous session has not reported `end` yet. The end
         // handler retries the start as soon as it does.
         this.restartStartFailed = true;
+        if (this.ignoreStaleResults) this.watchStaleSession();
         this.onLog(
           `Recognition not ready to restart yet (${e}) — will retry when the previous session ends`,
           "warning",
@@ -1050,6 +1361,11 @@ export class ResetSTTLogic {
     preserveTranscript?: boolean;
   }): void {
     if (this.isListening) return;
+    // A stop that is still waiting for its last result belongs to the
+    // session before this one: its transcript goes out first.
+    this.finishStop("asked");
+    // Whoever received that transcript may have started listening again.
+    if (this.isListening) return;
 
     try {
       this.isListening = true;
@@ -1088,6 +1404,7 @@ export class ResetSTTLogic {
             (error as { name?: string } | null)?.name === "InvalidStateError";
           if (!previousStillEnding) throw error;
           this.restartStartFailed = true;
+          this.watchStaleSession();
           this.onLog(
             "Previous recognition session is still ending — listening starts as soon as it does",
             "info",
@@ -1130,7 +1447,19 @@ export class ResetSTTLogic {
     }
   }
 
-  public stop(): void {
+  /**
+   * Stop listening and send the transcript through `onTranscript`, once.
+   *
+   * @param options.lastResultWaitMs Wait up to this long for the browser to
+   *   close the session before the transcript is sent. After `stop()` the
+   *   browser still reports what it makes of the audio it has already taken
+   *   in: often the speaker's last word, sometimes a correction. Without a
+   *   wait (the default) the transcript is sent at once, with the words
+   *   reported so far, and anything reported later is dropped. With a wait,
+   *   `onTranscript` is called later, from a timer or the browser's `end`
+   *   event, and `isListeningActive()` is false meanwhile.
+   */
+  public stop(options?: { lastResultWaitMs?: number }): void {
     if (!this.isListening) return;
 
     try {
@@ -1142,41 +1471,109 @@ export class ResetSTTLogic {
       this.silenceAutoStopScheduled = true;
       this.stopMicTimer();
 
-      // Fold the active session (finals + interim) into the committed
-      // transcript before emitting. This is the one and only place the
-      // consumer-facing `onTranscript` callback is invoked.
-      this.commitCurrentSession();
-      const finalTranscript = this.committedTranscript.trim();
-
-      this.stopBrowserSession();
-
-      this.onLog(
-        `Stopped listening (total mic time: ${(this.micOnTime / 1000).toFixed(
-          1,
-        )}s, restarts: ${this.restartCount})`,
-        "info",
-      );
-      logger.debug(
-        `%c[STT] ⏹️  Explicit STOP — emitting onTranscript once (len=${finalTranscript.length}, silent restarts during session=${this.restartCount})`,
-        "color:#2c3e50;font-weight:bold",
-      );
-
-      // Emit the final transcript exactly once.
-      try {
-        this.onTranscript(finalTranscript);
-      } catch (e) {
-        this.onLog(`onTranscript callback threw: ${e}`, "warning");
-      }
-
-      if (this.onWordsUpdate) {
-        const words = finalTranscript.split(/\s+/).filter((w) => w.length > 0);
-        this.heardWords = words;
+      const waitMs = options?.lastResultWaitMs ?? 0;
+      // Only a session that is open can still report something. During a
+      // silent restart there is none.
+      if (waitMs > 0 && this.isRecognitionRunning && !this.isRestarting) {
+        this.lastResultWait = {
+          since: Date.now(),
+          textAtStop: this.composeTranscript(true),
+          timer: setTimeout(() => this.finishStop("timeout"), waitMs),
+        };
+        this.stopRequestedAt = Date.now();
         try {
-          this.onWordsUpdate(words);
-        } catch {}
+          this.recognition.stop();
+        } catch {
+          // The session had already ended: nothing more will come.
+          this.finishStop("closed");
+        }
+        return;
       }
+
+      // Fold the active session (finals + interim) into the committed
+      // transcript before emitting.
+      this.commitCurrentSession();
+      this.stopBrowserSession();
+      this.emitStopped();
     } catch (error) {
       this.onLog(`Failed to stop: ${error}`, "error");
+    }
+  }
+
+  /**
+   * The wait for the browser's last result is over: because the browser
+   * closed the session, because the time is up, or because the caller
+   * asked for the transcript now.
+   */
+  private finishStop(reason: "closed" | "timeout" | "asked"): void {
+    const wait = this.lastResultWait;
+    if (!wait) return;
+    clearTimeout(wait.timer);
+    this.lastResultWait = null;
+    this.clearFreezeCheckTimer();
+    if (reason === "closed") {
+      this.isRecognitionRunning = false;
+    } else {
+      // The session is still closing. What it reports from here on is for
+      // a transcript that has already gone out.
+      this.ignoreStaleResults = true;
+      this.isRecognitionRunning = false;
+      this.releaseSessionTrackLater();
+      this.watchStaleSession();
+    }
+
+    const waited = Date.now() - wait.since;
+    this.commitCurrentSession();
+    const changed = this.committedTranscript.trim() !== wait.textAtStop.trim();
+    const what = changed
+      ? "its last result changed the text"
+      : "the text did not change";
+    this.onLog(
+      reason === "closed"
+        ? `[STT] The recogniser closed ${waited} ms after the stop — ${what}`
+        : reason === "timeout"
+          ? `[STT] The recogniser had not closed ${waited} ms after the stop — sending what it had reported (${what})`
+          : `[STT] Not waiting for the recogniser to close any longer (${waited} ms) — ${what}`,
+      "info",
+    );
+    try {
+      this.emitStopped();
+    } catch (error) {
+      this.onLog(`Failed to stop: ${error}`, "error");
+    }
+  }
+
+  /**
+   * Send the committed transcript: the one and only place the
+   * consumer-facing `onTranscript` callback is invoked.
+   */
+  private emitStopped(): void {
+    const finalTranscript = this.committedTranscript.trim();
+
+    this.onLog(
+      `Stopped listening (total mic time: ${(this.micOnTime / 1000).toFixed(
+        1,
+      )}s, restarts: ${this.restartCount})`,
+      "info",
+    );
+    logger.debug(
+      `%c[STT] ⏹️  Explicit STOP — emitting onTranscript once (len=${finalTranscript.length}, silent restarts during session=${this.restartCount})`,
+      "color:#2c3e50;font-weight:bold",
+    );
+
+    // Emit the final transcript exactly once.
+    try {
+      this.onTranscript(finalTranscript);
+    } catch (e) {
+      this.onLog(`onTranscript callback threw: ${e}`, "warning");
+    }
+
+    if (this.onWordsUpdate) {
+      const words = finalTranscript.split(/\s+/).filter((w) => w.length > 0);
+      this.heardWords = words;
+      try {
+        this.onWordsUpdate(words);
+      } catch {}
     }
   }
 
@@ -1225,6 +1622,11 @@ export class ResetSTTLogic {
 
   public destroy(): void {
     this.clearFreezeCheckTimer();
+    this.clearStaleSessionWatch();
+    if (this.lastResultWait) {
+      clearTimeout(this.lastResultWait.timer);
+      this.lastResultWait = null;
+    }
     this.isListening = false;
     this.stopMicTimer();
 
@@ -1237,6 +1639,8 @@ export class ResetSTTLogic {
     try {
       (this.recognition as any).abort?.();
     } catch (e) {}
+    // The `end` listener is removed below, so it will not do this.
+    this.releaseSessionTrack();
     try {
       if (this.resultHandler)
         this.recognition.removeEventListener("result", this.resultHandler);

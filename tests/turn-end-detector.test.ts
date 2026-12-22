@@ -15,6 +15,7 @@ type Answer = { probability: number; ms: number } | null;
 function setup(options: Partial<TurnEndDetectorOptions> = {}) {
   let now = 0;
   const log: string[] = [];
+  const sounds: string[] = [];
   const events: TurnCheckEvent[] = [];
   const checks: Array<{
     audio: Float32Array;
@@ -33,6 +34,8 @@ function setup(options: Partial<TurnEndDetectorOptions> = {}) {
       now: () => now,
       onTurnStart: () => log.push("start"),
       onTurnEnd: () => log.push("end"),
+      onSoundStart: () => sounds.push("sound"),
+      onMisfire: () => sounds.push("misfire"),
       onEvent: (event) => {
         events.push(event);
         if (event.type === "end") log.push(`reason:${event.reason}`);
@@ -86,7 +89,7 @@ function setup(options: Partial<TurnEndDetectorOptions> = {}) {
     now += ms;
   };
 
-  return { detector, log, events, checks, transcript, frames, forMs, flush, answer, startTurn, block, burst };
+  return { detector, log, sounds, events, checks, transcript, frames, forMs, flush, answer, startTurn, block, burst };
 }
 
 describe("TurnEndDetector", () => {
@@ -319,6 +322,50 @@ describe("TurnEndDetector", () => {
     t.frames(SILENCE, 2);
     t.detector.segmentEnd();
     expect(t.log).toEqual(["start", "reason:timeout", "end"]);
+  });
+
+  /** A turn that the model has ended while the VAD's own segment is still open. */
+  const endedEarly = async () => {
+    const t = setup();
+    t.startTurn();
+    t.forMs(SILENCE, 300);
+    await t.answer({ probability: 0.93, ms: 0 });
+    t.frames(SILENCE, 3);
+    expect(t.log).toEqual(["start", "reason:model", "end"]);
+    // The VAD reports the first sound of a segment itself.
+    expect(t.sounds).toEqual([]);
+    return t;
+  };
+
+  it("says that a sound has begun after an early end, before the turn it opens", async () => {
+    const t = await endedEarly();
+    t.frames(SPEECH, 1);
+    expect(t.sounds).toEqual(["sound"]);
+    expect(t.log).toHaveLength(3);
+    t.forMs(SPEECH, 416);
+    expect(t.log.slice(3)).toEqual(["start"]);
+    expect(t.sounds).toEqual(["sound"]);
+  });
+
+  it("reports a sound too short for a turn after an early end, once", async () => {
+    const t = await endedEarly();
+    t.forMs(SPEECH, 200);
+    t.forMs(SILENCE, 3000);
+    t.detector.segmentEnd();
+    expect(t.sounds).toEqual(["sound", "misfire"]);
+    expect(t.log).toHaveLength(3);
+  });
+
+  it("reports it when the VAD's segment ends first, and says nothing after a plain silence", async () => {
+    const t = await endedEarly();
+    t.forMs(SPEECH, 200);
+    t.detector.segmentEnd();
+    expect(t.sounds).toEqual(["sound", "misfire"]);
+
+    const quiet = await endedEarly();
+    quiet.forMs(SILENCE, 3000);
+    quiet.detector.segmentEnd();
+    expect(quiet.sounds).toEqual([]);
   });
 
   it("opens a new turn when the speaker starts again after an early end", async () => {

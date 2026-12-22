@@ -1,7 +1,11 @@
 import { useMemo, useState } from "react";
 import { parsePositiveInt } from "../lib/parsePositiveInt";
 import type { WasmFormConfig } from "../lib/wasmPaths";
-import type { StsInitForm } from "../lib/stsForm";
+import {
+  defaultTryForm,
+  type StsInitForm,
+  type StsTryForm,
+} from "../lib/stsForm";
 import {
   DEFAULT_NVIDIA_CHAT_MODEL,
   defaultNvidiaApiKey,
@@ -90,6 +94,7 @@ export function StsPanel({
   aiResponse,
   locked,
   onInit,
+  onChangeSettings,
   onStart,
   onStop,
   micPaused = false,
@@ -111,6 +116,8 @@ export function StsPanel({
   aiResponse: string;
   locked: boolean;
   onInit: (form: StsInitForm) => void;
+  /** Ends the session so that the settings can be changed and tried again. */
+  onChangeSettings?: () => void;
   onStart: (aiStartsIntro: boolean) => void;
   onStop: () => void;
   micPaused?: boolean;
@@ -140,6 +147,7 @@ export function StsPanel({
   const [fillerTimeout, setFillerTimeout] = useState("15000");
   const [languageHint, setLanguageHint] = useState("English");
   const [wasm, setWasm] = useState<WasmFormConfig>(defaultWasm);
+  const [tryOut, setTryOut] = useState<StsTryForm>(defaultTryForm);
 
   const fillersOn = shortFiller || longFiller;
 
@@ -152,6 +160,8 @@ export function StsPanel({
       sttMode: manualSttMode ? "manual" : "vad",
       endOfTurn: smartEndOfTurn && !manualSttMode ? "smart" : "silence",
       wasm,
+      // These three only exist in VAD mode.
+      tryOut: manualSttMode ? defaultTryForm : tryOut,
       heuristics: {
         shortFillerWords: shortFiller,
         longFillerWords: longFiller,
@@ -169,6 +179,7 @@ export function StsPanel({
       manualSttMode,
       smartEndOfTurn,
       wasm,
+      tryOut,
       shortFiller,
       longFiller,
       shortDelay,
@@ -315,6 +326,100 @@ export function StsPanel({
       </div>
 
       <div className="config-panel">
+        <h3>🧪 Try it on and off</h3>
+        <p className="hint">
+          Each of these changes how a conversation feels. Pick a setting,
+          Initialize STS and talk; then press Change settings, pick the
+          other setting and do the same again. The log says which settings a
+          conversation started with.
+          “Library default” is what an app gets when it sets nothing.
+          {manualSttMode ? " Not used in manual STT mode." : ""}
+        </p>
+        <div className="config-grid">
+          <div>
+            <label htmlFor="try-listen-ahead">
+              Listen before you speak (<code>listenAhead</code>)
+            </label>
+            <select
+              id="try-listen-ahead"
+              disabled={fieldDisabled || manualSttMode}
+              value={tryOut.listenAhead}
+              onChange={(e) =>
+                setTryOut((t) => ({
+                  ...t,
+                  listenAhead: e.target.value as StsTryForm["listenAhead"],
+                }))
+              }
+            >
+              <option value="default">
+                Library default (on on a laptop, off on a phone)
+              </option>
+              <option value="off">Off</option>
+              <option value="on">On</option>
+              <option value="always">
+                Always (also while the assistant speaks)
+              </option>
+            </select>
+            <p className="hint">
+              Off: the first words of a turn can be lost. Always: one word
+              such as “stop” can interrupt; best with headphones.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="try-shared-microphone">
+              One microphone for both (<code>sharedMicrophone</code>)
+            </label>
+            <select
+              id="try-shared-microphone"
+              disabled={fieldDisabled || manualSttMode}
+              value={tryOut.sharedMicrophone}
+              onChange={(e) =>
+                setTryOut((t) => ({
+                  ...t,
+                  sharedMicrophone: e.target
+                    .value as StsTryForm["sharedMicrophone"],
+                }))
+              }
+            >
+              <option value="default">
+                Library default (on on a laptop, off on a phone)
+              </option>
+              <option value="off">Off</option>
+              <option value="on">On</option>
+            </select>
+            <p className="hint">
+              On: speech recognition hears the echo-cancelled microphone, so
+              it does not write down the assistant’s own words.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="try-echo-guard">
+              Echo guard (<code>echoGuard</code>)
+            </label>
+            <select
+              id="try-echo-guard"
+              disabled={fieldDisabled || manualSttMode}
+              value={tryOut.echoGuard}
+              onChange={(e) =>
+                setTryOut((t) => ({
+                  ...t,
+                  echoGuard: e.target.value as StsTryForm["echoGuard"],
+                }))
+              }
+            >
+              <option value="default">Library default (on)</option>
+              <option value="off">Off</option>
+              <option value="on">On</option>
+            </select>
+            <p className="hint">
+              Off: on loudspeakers the assistant can interrupt itself. On: a
+              quiet voice may not interrupt it.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="config-panel">
         <h3>🎙️ Interview start (demo)</h3>
         <p className="hint">
           Two flows: the AI can open with the scripted intro below, or you speak
@@ -398,6 +503,16 @@ export function StsPanel({
         >
           Initialize STS
         </button>
+        {onChangeSettings && (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={!ready}
+            onClick={onChangeSettings}
+          >
+            Change settings
+          </button>
+        )}
         <button
           type="button"
           className="btn-primary"

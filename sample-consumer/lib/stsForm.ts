@@ -11,6 +11,47 @@ export type StsHeuristicsForm = {
   languageHint: string;
 };
 
+/** One behaviour to compare. `default` leaves the choice to the library. */
+export type TryChoice = "default" | "on" | "off";
+
+/**
+ * Behaviours the demo lets you try both ways. Every option of the library
+ * that changes how a conversation feels gets a switch here, so that it can
+ * be compared with the same voice in the same room.
+ */
+export type StsTryForm = {
+  /** `stt.listenAhead`. `always` also listens while the assistant speaks. */
+  listenAhead: TryChoice | "always";
+  /** `stt.sharedMicrophone`. */
+  sharedMicrophone: TryChoice;
+  /** `echoGuard`. */
+  echoGuard: TryChoice;
+};
+
+export const defaultTryForm: StsTryForm = {
+  listenAhead: "default",
+  sharedMicrophone: "default",
+  echoGuard: "default",
+};
+
+function onOff(choice: TryChoice | undefined): boolean | undefined {
+  if (choice === "on") return true;
+  if (choice === "off") return false;
+  return undefined;
+}
+
+/** One line for the log: what this conversation was started with. */
+export function describeTryForm(tryOut: StsTryForm | undefined): string {
+  const t = tryOut ?? defaultTryForm;
+  const say = (choice: string) =>
+    choice === "default" ? "library default" : choice;
+  return (
+    `listen ahead: ${say(t.listenAhead)}, ` +
+    `shared microphone: ${say(t.sharedMicrophone)}, ` +
+    `echo guard: ${say(t.echoGuard)}`
+  );
+}
+
 export type StsInitForm = {
   voiceId: string;
   apiEndpoint: string;
@@ -22,12 +63,19 @@ export type StsInitForm = {
   endOfTurn?: "silence" | "smart";
   heuristics: StsHeuristicsForm;
   wasm: WasmFormConfig;
+  /** Left out: every behaviour stays at the library's default. */
+  tryOut?: StsTryForm;
 };
 
 export function toSpeechToSpeechInitConfig(
   form: StsInitForm,
 ): SpeechToSpeechInitConfig {
   const apiEndpoint = normalizeNvidiaApiEndpoint(form.apiEndpoint);
+  const tryOut = form.tryOut ?? defaultTryForm;
+  const listenAhead =
+    tryOut.listenAhead === "always" ? "always" : onOff(tryOut.listenAhead);
+  const sharedMicrophone = onOff(tryOut.sharedMicrophone);
+  const echoGuard = onOff(tryOut.echoGuard);
   return {
     stt: {
       mode: form.sttMode ?? "vad",
@@ -37,6 +85,9 @@ export function toSpeechToSpeechInitConfig(
         minSilenceMs: 1500,
         endOfTurn: form.endOfTurn ?? "silence",
       },
+      // A choice of "default" sets nothing, so the library decides.
+      ...(listenAhead !== undefined ? { listenAhead } : {}),
+      ...(sharedMicrophone !== undefined ? { sharedMicrophone } : {}),
       heuristics: {
         apiEndpoint,
         apiKey: form.apiKey,
@@ -56,6 +107,7 @@ export function toSpeechToSpeechInitConfig(
     },
     bargeIn: true,
     smartBargeIn: true,
+    ...(echoGuard !== undefined ? { echoGuard } : {}),
   };
 }
 

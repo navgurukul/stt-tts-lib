@@ -146,6 +146,8 @@ export class AudioPlayer {
   // Queue-related properties
   private audioQueue: QueuedAudio[] = [];
   private isPlaying = false;
+  private outputAnalyser: AnalyserNode | null = null;
+  private outputSamples: Float32Array<ArrayBuffer> | null = null;
   private isQueueProcessing = false;
   /** When true, queue drain is paused (manual stop); queue contents are kept. */
   private queuePlaybackHalted = false;
@@ -463,7 +465,7 @@ export class AudioPlayer {
     gainNode.gain.value = this.config.volume;
 
     source.connect(gainNode);
-    gainNode.connect(ctx.destination);
+    gainNode.connect(this.outputTap(ctx));
 
     this.activeClip = { audioData, sampleRate: rate };
     if (kind) this.activeClip.kind = kind;
@@ -701,6 +703,38 @@ export class AudioPlayer {
     this.onStatusCallback?.(message);
   }
 
+  /**
+   * Where clips are connected: a node that measures what is being played,
+   * on its way to the loudspeaker.
+   */
+  private outputTap(ctx: AudioContext): AudioNode {
+    if (this.outputAnalyser && this.outputAnalyser.context === ctx) {
+      return this.outputAnalyser;
+    }
+    if (typeof ctx.createAnalyser !== "function") return ctx.destination;
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    analyser.connect(ctx.destination);
+    this.outputAnalyser = analyser;
+    this.outputSamples = new Float32Array(analyser.fftSize);
+    return analyser;
+  }
+
+  /**
+   * How loud the audio being played is right now (RMS over about 45 ms,
+   * full scale 1). 0 when nothing is playing.
+   */
+  getOutputLevel(): number {
+    const analyser = this.outputAnalyser;
+    if (!analyser || !this.outputSamples || !this.isPlaying) return 0;
+    analyser.getFloatTimeDomainData(this.outputSamples);
+    let sum = 0;
+    for (let i = 0; i < this.outputSamples.length; i++) {
+      sum += this.outputSamples[i] * this.outputSamples[i];
+    }
+    return Math.sqrt(sum / this.outputSamples.length);
+  }
+
   private getAudioContext(): AudioContext {
     if (!this.audioContext) {
       const Ctx = window.AudioContext || (window as any).webkitAudioContext;
@@ -784,6 +818,7 @@ export const sharedAudioPlayer = {
 
   /** Queued clips of the assistant's reply (fillers not counted) */
   getAgentQueueSize: () => AudioPlayer.getInstance().getAgentQueueSize(),
+  getOutputLevel: () => AudioPlayer.getInstance().getOutputLevel(),
 
   /** Wait for completion */
   waitForQueueCompletion: () =>
