@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error a plain script, no types
-import { ITEMS, installedVoices, makeClips, wavInfo } from "../bench/make-clips-mac.mjs";
+import { ITEMS, installedVoices, makeClips, matchingVoices, wavInfo } from "../bench/make-clips-mac.mjs";
 
 type Entry = { id: string; file: string; kind: string; voice: string; text: string; words?: unknown };
 
@@ -20,6 +20,8 @@ if (args[0] === "-v" && args[1] === "?") {
   console.log("Daniel              en_GB    # Hello! My name is Daniel.");
   console.log("Samantha            en_US    # Hello! My name is Samantha.");
   console.log("Eddy (English (UK)) en_GB    # Hello! My name is Eddy.");
+  console.log("Flo (English (UK))  en_GB    # Hello! My name is Flo.");
+  console.log("Flo (English (US))  en_US    # Hello! My name is Flo.");
   process.exit(0);
 }
 const rate = Number(process.env.STUB_RATE || 16000);
@@ -145,6 +147,33 @@ describe("bench clips on macOS: making them", { timeout: SLOW }, () => {
     expect(result).toEqual({ made: 27, missing: [] });
   });
 
+  it("finds a voice by its short name and speaks with the listed one", () => {
+    const said: string[] = [];
+    const result = makeClips({
+      out: path.join(dir, "clips"),
+      say,
+      voices: { f: "Eddy" },
+      log: (line: string) => said.push(line),
+    });
+    expect(result).toEqual({ made: 27, missing: [] });
+    expect(said[0]).toBe("Voice for Eddy: Eddy (English (UK))");
+    expect(calls()[1].slice(0, 2)).toEqual(["-v", "Eddy (English (UK))"]);
+  });
+
+  it("does not choose between two voices of one short name, and names them", () => {
+    const said: string[] = [];
+    const result = makeClips({
+      out: path.join(dir, "clips"),
+      say,
+      voices: { f: "Flo" },
+      log: (line: string) => said.push(line),
+    });
+    expect(result).toEqual({ made: 0, missing: ["Flo"] });
+    expect(said[0]).toBe(
+      "More than one voice is called Flo: Flo (English (UK)), Flo (English (US)). Pass the whole name: --f='Flo (English (UK))'.",
+    );
+  });
+
   it("stops when say writes another sample rate", () => {
     process.env.STUB_RATE = "22050";
     expect(() => makeClips({ out: path.join(dir, "clips"), say, log: quiet })).toThrow(
@@ -179,6 +208,15 @@ describe("bench clips on macOS: reading what say gives back", () => {
     // Cut in half: the header still claims half a second.
     const half = whole.subarray(0, 58 + 8000);
     expect(wavInfo(half).seconds).toBe(0.25);
+  });
+
+  it("matches the exact name first, a voice listed twice once, and no part of another name", () => {
+    expect(matchingVoices(["Daniel (Enhanced)", "Daniel"], "Daniel")).toEqual(["Daniel"]);
+    expect(matchingVoices(["Daniel (English (UK))", "Daniel (English (UK))"], "Daniel")).toEqual([
+      "Daniel (English (UK))",
+    ]);
+    expect(matchingVoices(["Daniela (Spanish (Spain))", "Bad News"], "Daniel")).toEqual([]);
+    expect(matchingVoices(["Bad News"], "Bad")).toEqual([]);
   });
 
   it("lists the installed voices by name", () => {

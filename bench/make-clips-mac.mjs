@@ -10,7 +10,8 @@
 // a change before and after on the same clips.
 //
 // Options: --m=<voice> --f=<voice> (default Daniel and Samantha; `say -v '?'`
-// lists what is installed), --out=<folder>.
+// lists what is installed), --out=<folder>. A short name is enough when only
+// one voice has it: "Daniel" finds "Daniel (English (UK))".
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -100,9 +101,22 @@ export function installedVoices(listing) {
 }
 
 /**
+ * The listed voices a name can mean. Some Macs list "Daniel", others "Daniel
+ * (English (UK))". The exact name wins; otherwise every voice with that name
+ * before its bracket. More than one is for the caller to refuse: another voice
+ * makes other clips, and other numbers.
+ */
+export function matchingVoices(installed, wanted) {
+  if (installed.includes(wanted)) return [wanted];
+  // A voice can be listed twice under one name.
+  return [...new Set(installed.filter((name) => name.startsWith(`${wanted} (`)))];
+}
+
+/**
  * Makes the clips. `say` is the command to run as [program, ...first
  * arguments]: ["say"] on a Mac, a stand-in in the unit tests.
- * Returns how many clips were written and which voices were missing.
+ * Returns how many clips were written and which voices were missing (or could
+ * be more than one).
  */
 export function makeClips({ out, say = ["say"], voices = DEFAULT_VOICES, log = console.log }) {
   const run = (args) => execFileSync(say[0], [...say.slice(1), ...args], { encoding: "utf8" });
@@ -111,12 +125,19 @@ export function makeClips({ out, say = ["say"], voices = DEFAULT_VOICES, log = c
 
   const made = [];
   const missing = [];
-  for (const [tag, voice] of Object.entries(voices)) {
-    if (!installed.includes(voice)) {
-      missing.push(voice);
-      log(`Voice not installed: ${voice}. \`say -v '?'\` lists the voices; pass another with --${tag}=<voice>.`);
+  for (const [tag, wanted] of Object.entries(voices)) {
+    const matches = matchingVoices(installed, wanted);
+    if (matches.length !== 1) {
+      missing.push(wanted);
+      log(
+        matches.length === 0
+          ? `Voice not installed: ${wanted}. \`say -v '?'\` lists the voices; pass another with --${tag}=<voice>.`
+          : `More than one voice is called ${wanted}: ${matches.join(", ")}. Pass the whole name: --${tag}='${matches[0]}'.`,
+      );
       continue;
     }
+    const voice = matches[0];
+    if (voice !== wanted) log(`Voice for ${wanted}: ${voice}`);
     for (const item of ITEMS) {
       // The assistant has one voice.
       if (item.kind === "agent" && tag !== "f") continue;

@@ -66,9 +66,9 @@ Computer voices are easy for the voice detector: they are clear, evenly loud and
 
 ## Clips on a Mac
 
-`node bench/make-clips-mac.mjs` makes the same 50 clips with macOS' `say`, in the voices Daniel and Samantha. `--m=<voice> --f=<voice>` choose others; `say -v '?'` lists what is installed. Clips of other voices that `meta.json` already lists stay listed.
+`node bench/make-clips-mac.mjs` makes the same 50 clips with macOS' `say`, in the voices Daniel and Samantha. `--m=<voice> --f=<voice>` choose others; `say -v '?'` lists what is installed. A short name is enough when only one installed voice has it (`Daniel` finds `Daniel (English (UK))`); where several do, the script lists them and stops. Clips of other voices that `meta.json` already lists stay listed.
 
-It was written and unit-tested on Windows, against a stand-in for `say`. Nobody has run it on a Mac yet: the first run there is its test.
+Its unit tests use a stand-in for `say`. On 22 December 2026 it was run on a Mac: all 50 clips, 16 kHz, 16-bit, mono.
 
 Two things differ from the Windows clips, so the numbers do too:
 
