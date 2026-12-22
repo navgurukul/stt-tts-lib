@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error a plain script of the bench, without types
-import { audioFolder, cleanName, saveClips, wavBytes } from "../bench/voice-audio.mjs";
+import { audioFolder, cleanName, saveClips, setAsideEarlierRun, wavBytes } from "../bench/voice-audio.mjs";
 
 const pcm = (...samples: number[]) => Buffer.from(new Int16Array(samples).buffer).toString("base64");
 const everything = (dir: string): string[] =>
@@ -55,6 +55,22 @@ describe("voice check: keeping the sound of a run", () => {
     expect(bytes.readUInt32LE(40)).toBe(8);
     expect(bytes.readInt16LE(46)).toBe(1000);
     expect(bytes.readInt16LE(48)).toBe(-1000);
+  });
+
+  it("keeps an earlier run with the same label apart, and deletes nothing", () => {
+    const folder = audioFolder(results, "k7");
+    expect(setAsideEarlierRun(null)).toBeNull();
+    expect(setAsideEarlierRun(folder)).toBeNull();
+    const names: string[] = [];
+    for (const name of ["first", "second", "third"]) {
+      const aside = setAsideEarlierRun(folder);
+      if (aside) names.push(aside);
+      saveClips(folder, [{ name, sampleRate: 16000, pcm16: pcm(1, 2) }]);
+      // The same time on each, so the names would collide.
+      fs.utimesSync(folder, new Date(0), new Date(0));
+    }
+    expect(names).toEqual(["audio-k7-earlier-19700101T000000", "audio-k7-earlier-19700101T000000-2"]);
+    expect(everything(results).sort()).toEqual([`${names[0]}/first.wav`, `${names[1]}/second.wav`, "audio-k7/third.wav"].sort());
   });
 
   it("leaves out a clip with no sound in it", () => {
