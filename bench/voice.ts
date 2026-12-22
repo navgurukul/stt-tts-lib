@@ -253,6 +253,8 @@ async function prepareVoice(sentences: string[]): Promise<void> {
 
 const settings = { stt: readJson("stt"), sts: readJson("sts") };
 let closeConversation: (() => void) | null = null;
+/** Called when the stop-word model of the conversation being opened is ready, or has failed. */
+let modelSettled: (() => void) | null = null;
 let speak: (text: string) => void = () => {
   throw new Error("open() first");
 };
@@ -304,6 +306,9 @@ async function open(): Promise<void> {
       onSpeakingChange: (speaking) => mark(speaking ? "speaking-on" : "speaking-off"),
       onError: (error) => mark("error", String((error as { code?: string }).code ?? error)),
       onLog: (message) => mark("log", message),
+      onStopWordModel: (event) => {
+        if (event.type === "state" && event.state !== "loading") modelSettled?.();
+      },
     },
     { player: noted },
   );
@@ -326,7 +331,12 @@ async function open(): Promise<void> {
     }
     player.stopAndClear();
   };
+  // With the stop-word model on (--sts), a try waits until the model is ready or has failed: a try made while it
+  // was still downloading would count against it. The first time that is a 40 MB download.
+  const modelWanted = Boolean((settings.sts as { stopWordModel?: unknown }).stopWordModel);
+  const settled = new Promise<void>((resolve) => (modelSettled = resolve));
   await controls.startConversation();
+  if (modelWanted) await Promise.race([settled, sleep(120_000)]);
   await controls.startTranscription();
   mark("open");
 }
