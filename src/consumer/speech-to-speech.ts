@@ -8,7 +8,13 @@ import {
   VADController,
   describeVadFailure,
   type VadFailure,
+  type VadShortSound,
 } from "../stt/vad-controller.js";
+import {
+  createVoskStopWordModel,
+  loneStopWord,
+  type StopWordModel,
+} from "../stt/stop-word-model.js";
 import { internalSpeechState } from "../internal/speech-state.js";
 import { speechRuntime } from "./runtime.js";
 import { isSynthesizingActive, trackSynthesis } from "./synthesis-state.js";
@@ -31,6 +37,7 @@ import type {
   SpeechToSpeechInitConfig,
   SpeechToSpeechUseOptions,
   SpeechToSpeechVadConfig,
+  StopWordModelEvent,
 } from "./types.js";
 
 const DEFAULT_MAX_HISTORY_TURNS = 10;
@@ -448,6 +455,11 @@ export function createSpeechToSpeechControls(
   /** The recogniser listens to the VAD's microphone stream. */
   const sharedMicrophone =
     !manualMode && (stsConfig.stt.sharedMicrophone ?? !isPhoneBrowser());
+  /** `stopWordModel`, where it can do anything: `vad` mode with interruptions. */
+  const stopWordConfig =
+    !manualMode && bargeIn && stsConfig.stopWordModel
+      ? stsConfig.stopWordModel
+      : null;
   const minSpeechMs = conversationVadOptions(stsConfig.stt.vad).minSpeechMs!;
   const turnPauseMs = stsConfig.stt.vad?.minSilenceMs ?? DEFAULT_TURN_PAUSE_MS;
   const maxHistoryTurns =
@@ -542,6 +554,18 @@ export function createSpeechToSpeechControls(
     evidenceAt: number;
   } | null = null;
   let interruptWordTimer: ReturnType<typeof setTimeout> | null = null;
+  /** `stopWordModel`: the model, once asked for, and how far it has got. */
+  let stopWordModel: StopWordModel | null = null;
+  let stopWordState: "off" | "loading" | "ready" | "failed" = "off";
+  /** One sound is checked at a time; a sound that ends meanwhile is not checked. */
+  let stopWordChecking = false;
+  /** When the reply was last paused for a sound (`bargeHold`). */
+  let bargeHoldAt = 0;
+  /**
+   * The stop word for which the model has just stopped the reply. If the
+   * recogniser has no words for the turn, this is the turn's text.
+   */
+  let modelStopWord: string | null = null;
   /** When a voice was last known to be at the microphone during a reply. */
   let voiceEvidenceAt = 0;
   /**
@@ -825,7 +849,11 @@ export function createSpeechToSpeechControls(
   };
 
   const deliverFinalTranscript = (transcript: string) => {
-    const trimmed = textAfter(transcript, turnBaseline);
+    // A reply stopped by the stop-word model, and the recogniser wrote
+    // nothing for the turn: the word the model heard is what was said.
+    const modelWord = modelStopWord;
+    modelStopWord = null;
+    const trimmed = textAfter(transcript, turnBaseline) || modelWord || "";
     turnBaseline = "";
     holdPlaybackUntilFinal = false;
     stt.cancelPendingFillers();
@@ -1197,6 +1225,7 @@ export function createSpeechToSpeechControls(
     if (pausePlayback) {
       player.pauseKeepingPosition();
       bargeHold = true;
+      bargeHoldAt = Date.now();
       // With the recogniser already open, the user's first word ("stop")
       // was heard before the VAD reported speech: it counts. What was
       // heard before they began to speak does not.
@@ -1703,6 +1732,194 @@ export function createSpeechToSpeechControls(
     holdShortTurn();
   };
 
+  // -------------------------------------------------------------------
+  // The stop-word model (`stopWordModel`, an experiment). A small speech
+  // model in the page is given every short sound at the microphone and
+  // says which words are in it. It is slower to start than the voice
+  // detector and faster than the recogniser: its answer comes about half
+  // a second after a word ends.
+  //
+  // It acts in one case only. The voice detector has paused the reply for
+  // a sound and is waiting for the recogniser's words to rule on it; for
+  // a lone "stop" over the assistant's voice those words seldom come, and
+  // the reply would resume. If the model hears nothing but a stop word in
+  // that sound, the reply is stopped now. The turn stays open, and ends
+  // as any turn does. Every other hearing is only reported, so that what
+  // the model would have done can be counted before it is allowed to.
+  // -------------------------------------------------------------------
+
+  const reportStopWordModel = (event: StopWordModelEvent) => {
+    try {
+      handlers.onStopWordModel?.(event);
+    } catch (error) {
+      // Called from a promise: an error here would go unseen.
+      log(
+        `[Stop-word model] The app's onStopWordModel failed: ${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    }
+  };
+
+  const loadStopWordModel = () => {
+    if (!stopWordConfig) return;
+    if (stopWordState === "loading" || stopWordState === "ready") return;
+    const modelUrl =
+      typeof stopWordConfig.modelUrl === "string"
+        ? stopWordConfig.modelUrl.trim()
+        : "";
+    if (!stopWordConfig.model && !modelUrl) {
+      stopWordState = "failed";
+      const message = "No modelUrl was given: the library has no model address of its own.";
+      log(`[Stop-word model] ${message}`, "warning");
+      reportStopWordModel({ type: "state", state: "failed", message });
+      return;
+    }
+    const model = stopWordConfig.model ?? createVoskStopWordModel({ modelUrl });
+    stopWordModel = model;
+    stopWordState = "loading";
+    const began = Date.now();
+    log(
+      `[Stop-word model] Loading${stopWordConfig.model ? "" : ` from ${modelUrl}`} — the first time this downloads the model`,
+      "info",
+    );
+    reportStopWordModel({ type: "state", state: "loading" });
+    model.load().then(
+      () => {
+        // Destroyed while it was loading.
+        if (stopWordModel !== model) return;
+        stopWordState = "ready";
+        const ms = Date.now() - began;
+        log(
+          `[Stop-word model] Ready after ${ms} ms${stopWordConfig.act === false ? " — listening only: it will not stop a reply" : ""}`,
+          "info",
+        );
+        reportStopWordModel({ type: "state", state: "ready", ms });
+      },
+      (error) => {
+        if (stopWordModel !== model) return;
+        stopWordModel = null;
+        stopWordState = "failed";
+        const message = error instanceof Error ? error.message : String(error);
+        log(
+          `[Stop-word model] Could not be loaded; the conversation goes on without it: ${message}`,
+          "warning",
+        );
+        reportStopWordModel({ type: "state", state: "failed", message });
+        // The built-in one is made anew for the next try. A model of the
+        // app's own is asked to load again, so it is left as it is.
+        if (!stopWordConfig.model) {
+          try {
+            model.destroy();
+          } catch {
+            // Nothing was started.
+          }
+        }
+      },
+    );
+  };
+
+  const unloadStopWordModel = () => {
+    const model = stopWordModel;
+    stopWordModel = null;
+    stopWordState = "off";
+    stopWordChecking = false;
+    modelStopWord = null;
+    try {
+      model?.destroy();
+    } catch {
+      // Already gone.
+    }
+  };
+
+  /** The model heard nothing but a stop word in the sound the reply is paused for. */
+  const stopForModelWord = (word: string) => {
+    bargeHold = false;
+    bargeTranscriptBaseline = "";
+    // As for an interruption the recogniser confirms: everything the
+    // assistant had queued is out of date. The turn itself goes on, and
+    // the voice detector ends it; the user may be saying more.
+    discardAgentAudio(bargeQueuedBefore);
+    bargeQueuedBefore = 0;
+    announceBargeIn();
+    agentQueueAtVoiceStart = agentQueueSize();
+    modelStopWord = word;
+  };
+
+  const judgeModelHearing = (
+    sound: VadShortSound,
+    words: string[],
+    ms: number,
+  ) => {
+    const stopWord = loneStopWord(words, INTERRUPT_WORD_REPEATS);
+    let acted = false;
+    let why: string;
+    if (!stopWord) {
+      why = words.length > 0 ? "not a stop word on its own" : "no word in the sound";
+    } else if (!conversationActive || !vadListeningActive || micPaused) {
+      why = "by then the conversation had stopped, or the microphone was paused";
+    } else if (stopWordConfig?.act === false) {
+      why = "listening only";
+    } else if (!bargeHold) {
+      why = replyInProgress()
+        ? "the voice detector had not paused the reply for this sound, or had already ruled on it"
+        : "no reply was in progress";
+    } else if (bargeHoldAt > sound.endedAt) {
+      why = "the reply is paused for a later sound";
+    } else if (stopWord.split(" ").some((word) => assistantSaidLately(word))) {
+      // Always, whatever the echo guard says: the model cannot tell whose
+      // voice it was any better than the recogniser can.
+      why = `the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms`;
+    } else {
+      acted = true;
+      why = "the voice detector had paused the reply for this sound";
+    }
+    const heard = words.length > 0 ? `"${words.join(" ")}"` : "No word";
+    log(
+      `[Stop-word model] ${heard} in a ${Math.round(sound.soundMs)} ms sound, checked in ${ms} ms — ${acted ? `the reply is stopped: ${why}` : `not acted on: ${why}`}`,
+      "info",
+    );
+    if (acted && stopWord) stopForModelWord(stopWord);
+    reportStopWordModel({
+      type: "heard",
+      words,
+      stopWord,
+      ms,
+      soundMs: sound.soundMs,
+      acted,
+      why,
+    });
+  };
+
+  const onMicShortSound = (sound: VadShortSound) => {
+    const model = stopWordModel;
+    if (!model || stopWordState !== "ready") return;
+    if (!conversationActive || !vadListeningActive || micPaused) return;
+    if (stopWordChecking) {
+      log(
+        "[Stop-word model] A sound ended while the one before was still being checked — not checked",
+        "info",
+      );
+      return;
+    }
+    stopWordChecking = true;
+    const began = Date.now();
+    model.check(sound.audio).then(
+      (words) => {
+        if (stopWordModel !== model) return;
+        stopWordChecking = false;
+        judgeModelHearing(sound, words, Date.now() - began);
+      },
+      (error) => {
+        if (stopWordModel !== model) return;
+        stopWordChecking = false;
+        log(
+          `[Stop-word model] A sound could not be checked: ${error instanceof Error ? error.message : String(error)}`,
+          "warning",
+        );
+      },
+    );
+  };
+
   const onMicVadVoiceStart = (beganAgoMs?: number) => {
     if (shortTurnOpen && turnOpen && !micPaused) {
       // The VAD now hears the speaker whose turn began with a short sound.
@@ -1753,6 +1970,8 @@ export function createSpeechToSpeechControls(
     }
 
     bargeInAnnounced = false;
+    // A word the model stopped an earlier reply for belongs to that turn.
+    modelStopWord = null;
     agentQueueAtVoiceStart = agentQueueSize();
     recogniserDown = false;
     const alreadyListening = stt.isListeningActive();
@@ -1820,9 +2039,11 @@ export function createSpeechToSpeechControls(
       // the assistant was between two sentences when they began, so
       // nothing was sounding and no interrupt was started.
       const heard = textAfter(stt.getFullTranscript(), turnBaseline);
-      const interrupts = smartBargeIn
-        ? isRealInterrupt(heard)
-        : spokenWords(heard).length > 0;
+      // A reply the stop-word model stopped during this turn was
+      // interrupted, whatever the recogniser has for it.
+      const interrupts =
+        modelStopWord !== null ||
+        (smartBargeIn ? isRealInterrupt(heard) : spokenWords(heard).length > 0);
       if (interrupts) {
         discardAgentAudio(0);
         if (!bargeInAnnounced) announceBargeIn();
@@ -1862,6 +2083,13 @@ export function createSpeechToSpeechControls(
     listenAheadIfWaiting();
   };
 
+  if (stsConfig.stopWordModel && !stopWordConfig) {
+    log(
+      "[Stop-word model] Not used: it needs `vad` mode with `bargeIn` on",
+      "warning",
+    );
+  }
+
   if (!manualMode) {
     try {
       if (!micVad) {
@@ -1873,6 +2101,8 @@ export function createSpeechToSpeechControls(
         micVad.onVoiceStop(onMicVadVoiceStop),
         // Optional: a stand-in VAD in a test or an app need not have it.
         micVad.onSoundStart?.(onMicVadSoundStart) ?? (() => {}),
+        (stopWordConfig ? micVad.onShortSound?.(onMicShortSound) : null) ??
+          (() => {}),
         micVad.onVoiceMisfire(() => {
           echoSuspected = false;
           lastSoundAt = Date.now();
@@ -1912,6 +2142,8 @@ export function createSpeechToSpeechControls(
           }
           soundBeganAt = null;
           log("[VAD] Misfire (utterance too short) — resetting STT", "warning");
+          const modelWord = modelStopWord;
+          modelStopWord = null;
           holdPlaybackUntilFinal = false;
           internalSpeechState.setSpeaking(false);
           handlers.onSpeakingChange?.(false);
@@ -1921,6 +2153,12 @@ export function createSpeechToSpeechControls(
             stt.stop();
             suppressFinalTranscript = false;
             stt.clearTranscript();
+          }
+          if (modelWord) {
+            // The stop-word model has stopped the reply for this sound:
+            // the turn is not thrown away, its text is the word.
+            handlers.onFinalTranscript?.(modelWord);
+            appendSdkTurn({ role: "user", content: modelWord });
           }
         }),
         micVad.onError((failure) => {
@@ -1945,6 +2183,12 @@ export function createSpeechToSpeechControls(
           handlers.onError?.(failure);
         }),
       );
+      if (stopWordConfig && typeof micVad.onShortSound !== "function") {
+        log(
+          "[Stop-word model] Not used: this voice detector does not report short sounds",
+          "warning",
+        );
+      }
     } catch (error) {
       vadUnavailable = describeVadFailure(error);
       log(vadUnavailable.message, "error");
@@ -1982,6 +2226,7 @@ export function createSpeechToSpeechControls(
     listenAheadIdle = false;
     turnBaseline = "";
     waitingHeard = [];
+    modelStopWord = null;
     clearListenAheadTimers();
     stopEchoWatch();
   };
@@ -2015,6 +2260,8 @@ export function createSpeechToSpeechControls(
       internalSpeechState.setSpeaking(false);
       // Called again on a conversation that is already listening.
       listenAheadIfWaiting();
+      // Not waited for: the conversation starts without it.
+      loadStopWordModel();
       log(
         manualMode
           ? "[Manual] Conversation session open — no mic until startTranscription()"
@@ -2195,6 +2442,7 @@ export function createSpeechToSpeechControls(
       suppressFinalTranscript = false;
       ownPlayingListener?.();
       teardownVad();
+      unloadStopWordModel();
       stt.destroy();
       speechRuntime.stt = null;
       player.stopAndClear();

@@ -17,6 +17,7 @@ import {
 } from "./lib/stsAgentTurn";
 import {
   probeLlmProxy,
+  describeStopWordModel,
   describeTryForm,
   toSpeechToSpeechInitConfig,
   type StsInitForm,
@@ -49,6 +50,7 @@ function DemoApp() {
   const [finalTranscript, setFinalTranscript] = useState("");
   const [aiResponse, setAiResponse] = useState("");
   const [stsStatus, setStsStatus] = useState("Not initialized");
+  const [stopWordModelStatus, setStopWordModelStatus] = useState("");
   const [activeSttMode, setActiveSttMode] = useState<"vad" | "manual">("vad");
   const [manualAwaitingResume, setManualAwaitingResume] = useState(false);
 
@@ -70,6 +72,9 @@ function DemoApp() {
     onBargeIn: () => {
       agentAbortRef.current?.abort();
       log("Barge-in — aborted the agent reply", "info");
+    },
+    onStopWordModel: (event) => {
+      setStopWordModelStatus(describeStopWordModel(event));
     },
     onError: (error) => {
       // Kept for startStsTranscription, which explains it to the user.
@@ -273,6 +278,7 @@ function DemoApp() {
     agentAbortRef.current?.abort();
     sts.destroy();
     setManualAwaitingResume(false);
+    setStopWordModelStatus("");
     setStsStatus("Not initialized");
     log("🧪 Session ended. Change a setting, then Initialize STS again", "info");
   }, [log, sts.destroy]);
@@ -432,6 +438,7 @@ function DemoApp() {
           onStartTranscription={startStsTranscription}
           onPauseTranscription={pauseStsTranscription}
           onResumeTranscription={resumeStsTranscription}
+          stopWordModelStatus={stopWordModelStatus}
         />
       )}
       {tab === "stt" && (

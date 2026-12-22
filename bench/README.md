@@ -253,6 +253,16 @@ Comparing two settings: run it twice on this branch with the same person, machin
 
 Comparing two builds is harder. The four files (`bench/voice.html`, `voice.ts`, `voice.mjs`, `voice-check.ts`) need `bench/browser.mjs` and the player of pull request 10, so the oldest branch they can be copied onto is `feat/shared-microphone`. That branch does not have the fix for the voice's first download (pull request 12, on `main`), and this test starts Chrome with a profile of its own, so the voice may fail to load there with "No graph was found in the protobuf". This branch has `main` merged in for that reason.
 
+**With the stop-word model** (`stopWordModel`, an experiment; see the main README). Give it the address of the model file, and say the stop words as in any other run:
+
+```bash
+npm run bench:voice -- --yes --label=asha-model --only=3,7 --sts='{"stopWordModel":{"modelUrl":"https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz"}}'
+```
+
+That address is the copy the vosk-browser project serves (about 40 MB, downloaded once by the test's Chrome); any other copy the page may fetch will do. Add `"act":false` next to `modelUrl` for a run in which the model only listens. The scorecard then has two more lines for parts 3 and 6: in how many tries the model heard the word that was said, and in how many it stopped the reply for it. The try's timeline has a `[Stop-word model]` line for every short sound it checked. Run the same parts without `--sts` as well: the pair is the comparison.
+
+Checked so far only as a dry run (`--fakeMic` with a computer voice's "stop", headless Chrome 159, 22 December 2026): with the model the reply stopped in 3 of 3 tries, about 0.6 s after the detector paused it; without it, the same file paused the reply and it carried on in 3 of 3. A file for a microphone has no echo and no room, so this shows that the path works, not how well.
+
 Other switches: `--lang=hi-IN` asks for Hindi words (रुको, बस, नहीं; the assistant still speaks English; not yet run by anyone); `--voice=` another Piper voice; `--meters=0` opens no extra microphone stream for the loudness readings; `--timeout=40` (minutes). `--fakeMic=<wav>` starts Chrome with that file in place of the microphone, no sound out and nobody at the keys: it shows that the page runs and writes its files, and its numbers mean nothing.
 
 What it cannot tell you:

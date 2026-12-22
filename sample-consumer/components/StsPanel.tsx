@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { parsePositiveInt } from "../lib/parsePositiveInt";
 import type { WasmFormConfig } from "../lib/wasmPaths";
 import {
+  DEMO_STOP_WORD_MODEL_URL,
   defaultTryForm,
   type StsInitForm,
   type StsTryForm,
@@ -106,6 +107,7 @@ export function StsPanel({
   onStartTranscription,
   onPauseTranscription,
   onResumeTranscription,
+  stopWordModelStatus = "",
 }: {
   ready: boolean;
   initLoading: boolean;
@@ -132,6 +134,8 @@ export function StsPanel({
   onStartTranscription?: () => void;
   onPauseTranscription?: () => void;
   onResumeTranscription?: () => void;
+  /** What the stop-word model last reported: loading, ready, failed, what it heard. */
+  stopWordModelStatus?: string;
 }) {
   const [aiStartsIntro, setAiStartsIntro] = useState(true);
   const [manualSttMode, setManualSttMode] = useState(false);
@@ -401,6 +405,54 @@ export function StsPanel({
             <p className="hint">
               Off: on loudspeakers the assistant can interrupt itself. On: a
               quiet voice may not interrupt it.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="try-stop-word-model">
+              Stop-word model, an experiment (<code>stopWordModel</code>)
+            </label>
+            <select
+              id="try-stop-word-model"
+              disabled={fieldDisabled || manualSttMode}
+              value={tryOut.stopWordModel ?? "off"}
+              onChange={(e) =>
+                setTryOut((t) => ({
+                  ...t,
+                  stopWordModel: e.target
+                    .value as StsTryForm["stopWordModel"],
+                }))
+              }
+            >
+              <option value="off">Off (library default)</option>
+              <option value="listen">
+                Listening only (reports what it hears, stops nothing)
+              </option>
+              <option value="on">On (a lone “stop” stops the reply)</option>
+            </select>
+            <p className="hint">
+              A small speech model in this page listens for “stop”, “wait”
+              and “no”, which Chrome seldom writes when they are said alone
+              over the assistant. On: say one of them while the assistant
+              speaks. English only. The first time, about 40 MB is downloaded
+              from the address below; the browser keeps it.
+            </p>
+            <input
+              aria-label="Stop-word model address"
+              disabled={
+                fieldDisabled ||
+                manualSttMode ||
+                (tryOut.stopWordModel ?? "off") === "off"
+              }
+              value={tryOut.stopWordModelUrl ?? ""}
+              placeholder={DEMO_STOP_WORD_MODEL_URL}
+              onChange={(e) =>
+                setTryOut((t) => ({ ...t, stopWordModelUrl: e.target.value }))
+              }
+            />
+            <p className="hint" id="stop-word-model-status" aria-live="polite">
+              {(tryOut.stopWordModel ?? "off") === "off"
+                ? "Model: off. Nothing is downloaded."
+                : `Model: ${stopWordModelStatus || "not started yet. It loads when a conversation starts."}`}
             </p>
           </div>
         </div>

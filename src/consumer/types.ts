@@ -9,6 +9,7 @@ import type { AudioPlayerConfig } from "../tts/audio-player.js";
 import type { VADControllerOptions } from "../stt/vad-controller.js";
 import type { SpeechRecognitionFailure } from "../stt/stt-logic.js";
 import type { TranscriptDedupeMode } from "../stt/transcript-merge.js";
+import type { StopWordModel } from "../stt/stop-word-model.js";
 
 export type {
   SpeechRecognitionFailure,
@@ -292,6 +293,22 @@ export interface SpeechToSpeechInitConfig {
    */
   interruptWords?: string[];
   /**
+   * An experiment, off unless set. `vad` mode with `bargeIn`: a small
+   * speech model in the page listens to each short sound at the
+   * microphone for "stop", "wait" or "no", the words Chrome's recogniser
+   * seldom writes when they are said alone over the assistant's voice.
+   *
+   * When the voice detector has paused the reply for a sound, and the
+   * model hears nothing but a stop word in it, the reply is stopped at
+   * once (`onBargeIn`), without waiting for the recogniser. A sound the
+   * detector did not pause the reply for is only reported.
+   *
+   * Turning it on downloads the model (about 40 MB, once; the browser
+   * keeps it) and the `vosk-browser` package. Nothing is fetched while it
+   * is off. English only. See `onStopWordModel` for what it reports.
+   */
+  stopWordModel?: false | StopWordModelConfig;
+  /**
    * `vad` mode: do not let the assistant's own voice, heard back through
    * the loudspeaker, count as the user speaking.
    *
@@ -309,6 +326,57 @@ export interface SpeechToSpeechInitConfig {
    */
   echoGuard?: boolean | { marginDb?: number };
 }
+
+export interface StopWordModelConfig {
+  /**
+   * Where the model file is: a gzipped tar of the Vosk model
+   * `vosk-model-small-en-us-0.15` in a folder called `model`. The page must
+   * be allowed to fetch it (same origin, or CORS headers). The library has
+   * no address of its own: host the file, or name a public copy.
+   */
+  modelUrl: string;
+  /**
+   * false: listening only. Everything it hears is reported, and it never
+   * stops a reply.
+   * @default true
+   */
+  act?: boolean;
+  /**
+   * A model of the app's own, or a stand-in for tests, in place of the
+   * built-in one; `modelUrl` is then not used. `load()` is called when a
+   * conversation starts (again after a failure), `destroy()` when the
+   * conversation's controls are destroyed: give each set of controls a
+   * model of its own.
+   */
+  model?: StopWordModel;
+}
+
+/** What the stop-word model reports. See `SpeechToSpeechHandlers.onStopWordModel`. */
+export type StopWordModelEvent =
+  | {
+      type: "state";
+      /** `loading`: being fetched or started. `ready`: listening. `failed`: not available; the conversation goes on without it. */
+      state: "loading" | "ready" | "failed";
+      /** `ready`: how long loading took, in ms. */
+      ms?: number;
+      /** `failed`: why. */
+      message?: string;
+    }
+  | {
+      type: "heard";
+      /** The words the model made of the sound; `[unk]` stands for a word it does not know. Empty: no word. */
+      words: string[];
+      /** The stop word, when the sound was nothing else ("stop", "no no"); otherwise null. */
+      stopWord: string | null;
+      /** How long the model took, in ms. */
+      ms: number;
+      /** How long the sound was, in ms. */
+      soundMs: number;
+      /** The reply was stopped because of this. */
+      acted: boolean;
+      /** Why it was, or was not, acted on: a sentence for a log. */
+      why: string;
+    };
 
 /** Second argument to `useSpeechToSpeech`. */
 export interface SpeechToSpeechUseOptions {
@@ -337,6 +405,12 @@ export interface SpeechToSpeechHandlers {
    * with the interrupting utterance.
    */
   onBargeIn?: () => void;
+  /**
+   * `stopWordModel` only: the model's state (loading, ready, failed) and
+   * every short sound it has listened to, with what it heard and whether
+   * the reply was stopped for it.
+   */
+  onStopWordModel?: (event: StopWordModelEvent) => void;
   /** Web Speech hold changed. Speech over playback lifts the hold. */
   onMicrophonePauseChange?: (paused: boolean) => void;
   /**

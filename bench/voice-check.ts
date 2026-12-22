@@ -529,6 +529,20 @@ export function pcm16Base64(samples: Float32Array): string {
 /** How a short sound is noted in a try's timeline. */
 export const SHORT_SOUND = "short-sound";
 
+/**
+ * What the stop-word model (`stopWordModel`, an experiment) made of each short sound after the cue, read from the
+ * library's own log lines: the words, and whether it stopped the reply for them. Empty when the run had it off.
+ */
+export function modelHearings(timeline: string[]): { words: string[]; acted: boolean }[] {
+  const heard: { words: string[]; acted: boolean }[] = [];
+  for (const entry of timeline) {
+    const match = /^(-?\d+) log \[Stop-word model\] "([^"]*)" in a .* (the reply is stopped|not acted on)/.exec(entry);
+    if (!match || Number(match[1]) < 0) continue;
+    heard.push({ words: match[2].split(" ").filter(Boolean), acted: match[3] === "the reply is stopped" });
+  }
+  return heard;
+}
+
 // --------------------------------------------------------------- scorecard
 
 export interface Line {
@@ -638,6 +652,14 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("of the tries that did not stop it: Chrome never wrote the word", of(group.n, (r) => r.counted && !r.hit && r.outcome !== "stopped after carrying on" && !r.promptHeard));
       const failed = counted.filter((r) => !r.hit);
       if (failed.length) lines.push({ group: group.n, text: "  what Chrome wrote in the tries that did not stop it", result: wroteInstead(failed), bar: "", belowBar: null });
+      // Only in a run with the stop-word model on. What counts is the line above; these say what the model made of it.
+      if (rows.some((r) => r.timeline.some((e) => e.includes("[Stop-word model]")))) {
+        const said = (r: Row) => new Set(wordsOf(r.say));
+        const heardIt = (r: Row, acted: boolean) =>
+          modelHearings(r.timeline).some((h) => h.words.length > 0 && h.words.every((w) => said(r).has(w)) && (!acted || h.acted));
+        lines.push({ group: group.n, text: "  the stop-word model (an experiment) heard the word that was said", result: `${counted.filter((r) => heardIt(r, false)).length} of ${counted.length}`, bar: "", belowBar: null });
+        lines.push({ group: group.n, text: "    and stopped the reply for it", result: `${counted.filter((r) => heardIt(r, true)).length} of ${counted.length}`, bar: "", belowBar: null });
+      }
       if (group.kind === "stop") {
         // Not a fault of the tester's: people say it again when nothing happens. It says how to read the lines above.
         const again = counted.filter((r) => r.saidTimes !== null && r.saidTimes > wordsOf(r.say).length).length;

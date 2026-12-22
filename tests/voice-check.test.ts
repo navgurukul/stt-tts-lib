@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   heardThePrompt,
   lastAttempts,
+  modelHearings,
   sayings,
   pcm16Base64,
   scorecard,
@@ -558,6 +559,25 @@ describe("voice check: the scorecard", () => {
     const before = row(3, "stop", 3, "no reaction", { timeline: ["-700 short-sound 200 ms", "0 cue"] });
     const line = scorecard(groups, [quiet, heard, before]).find((l) => l.text.includes("a short sound was at the microphone"))!;
     expect(line.result).toBe("1");
+  });
+
+  it("says what the stop-word model heard, only in a run that had it on", () => {
+    const model = (at: number, words: string, acted: boolean) =>
+      `${at} log [Stop-word model] "${words}" in a 300 ms sound, checked in 150 ms — ${acted ? "the reply is stopped: the voice detector had paused the reply for this sound" : "not acted on: listening only"}`;
+    const rows = [
+      row(3, "stop", 1, "stopped", { say: "Stop", timeline: ["0 cue", model(1500, "stop", true)] }),
+      row(3, "stop", 2, "paused and carried on", { say: "Wait", timeline: ["0 cue", model(1400, "wait", false)] }),
+      // Another word than the one said, a word from before the cue, and a sound that was no stop word.
+      row(3, "stop", 3, "no reaction", { say: "No", timeline: [model(-900, "no", true), "0 cue", model(1300, "stop", true)] }),
+      row(3, "stop", 4, "no reaction", { say: "No", timeline: ["0 cue", model(1300, "no [unk]", false)] }),
+    ];
+    const lines = scorecard(groups, rows);
+    expect(lines.find((l) => l.text.includes("heard the word that was said"))!.result).toBe("2 of 4");
+    expect(lines.find((l) => l.text.includes("and stopped the reply for it"))!.result).toBe("1 of 4");
+
+    expect(modelHearings(rows[2].timeline)).toEqual([{ words: ["stop"], acted: true }]);
+    const off = [row(3, "stop", 1, "no reaction", { say: "Stop", timeline: ["0 cue", "900 log [Barge-in] Paused audio"] })];
+    expect(scorecard(groups, off).some((l) => l.text.includes("stop-word model"))).toBe(false);
   });
 
   it("names the code a run was made on, when it is known", () => {

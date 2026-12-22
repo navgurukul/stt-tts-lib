@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEMO_STOP_WORD_MODEL_URL,
   defaultTryForm,
+  describeStopWordModel,
   describeTryForm,
   toSpeechToSpeechInitConfig,
   type StsInitForm,
@@ -77,7 +79,7 @@ describe("demo: try it on and off", () => {
 
   it("says in one line what a conversation was started with", () => {
     expect(describeTryForm(undefined)).toBe(
-      "listen ahead: library default, shared microphone: library default, echo guard: library default",
+      "listen ahead: library default, shared microphone: library default, echo guard: library default, stop-word model: off",
     );
     expect(
       describeTryForm({
@@ -85,6 +87,86 @@ describe("demo: try it on and off", () => {
         sharedMicrophone: "off",
         echoGuard: "on",
       }),
-    ).toBe("listen ahead: always, shared microphone: off, echo guard: on");
+    ).toBe(
+      "listen ahead: always, shared microphone: off, echo guard: on, stop-word model: off",
+    );
+    expect(
+      describeTryForm({ ...defaultTryForm, stopWordModel: "listen" }),
+    ).toMatch(/stop-word model: listening only$/);
+    expect(describeTryForm({ ...defaultTryForm, stopWordModel: "on" })).toMatch(
+      /stop-word model: on$/,
+    );
+  });
+
+  it("leaves the stop-word model out unless it is turned on", () => {
+    for (const config of [
+      toSpeechToSpeechInitConfig(form()),
+      toSpeechToSpeechInitConfig(form(defaultTryForm)),
+      toSpeechToSpeechInitConfig(
+        form({ ...defaultTryForm, stopWordModel: "off", stopWordModelUrl: "/m.tar.gz" }),
+      ),
+    ]) {
+      expect("stopWordModel" in config).toBe(false);
+    }
+  });
+
+  it("turns the stop-word model on, with the demo's address unless another is typed", () => {
+    const on = toSpeechToSpeechInitConfig(
+      form({ ...defaultTryForm, stopWordModel: "on" }),
+    );
+    expect(on.stopWordModel).toEqual({ modelUrl: DEMO_STOP_WORD_MODEL_URL });
+
+    const own = toSpeechToSpeechInitConfig(
+      form({
+        ...defaultTryForm,
+        stopWordModel: "on",
+        stopWordModelUrl: "  /models/small.tar.gz ",
+      }),
+    );
+    expect(own.stopWordModel).toEqual({ modelUrl: "/models/small.tar.gz" });
+  });
+
+  it("listening only: the model is on and told not to act", () => {
+    const listen = toSpeechToSpeechInitConfig(
+      form({ ...defaultTryForm, stopWordModel: "listen" }),
+    );
+    expect(listen.stopWordModel).toEqual({
+      modelUrl: DEMO_STOP_WORD_MODEL_URL,
+      act: false,
+    });
+  });
+
+  it("says in one line what the stop-word model last reported", () => {
+    expect(describeStopWordModel({ type: "state", state: "loading" })).toMatch(
+      /downloading or starting/,
+    );
+    expect(
+      describeStopWordModel({ type: "state", state: "ready", ms: 700 }),
+    ).toBe("ready, loaded in 700 ms");
+    expect(
+      describeStopWordModel({ type: "state", state: "failed", message: "404" }),
+    ).toBe("not available: 404");
+    expect(
+      describeStopWordModel({
+        type: "heard",
+        words: ["stop"],
+        stopWord: "stop",
+        ms: 150,
+        soundMs: 400,
+        acted: true,
+        why: "the voice detector had paused the reply for this sound",
+      }),
+    ).toBe("ready. Last sound: “stop”, checked in 150 ms, the reply was stopped");
+    expect(
+      describeStopWordModel({
+        type: "heard",
+        words: [],
+        stopWord: null,
+        ms: 120,
+        soundMs: 300,
+        acted: false,
+        why: "no word in the sound",
+      }),
+    ).toBe("ready. Last sound: no word, checked in 120 ms, not acted on (no word in the sound)");
   });
 });

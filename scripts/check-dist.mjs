@@ -1,7 +1,7 @@
 // Checks the built package: every entry point in package.json exists, and the
 // React-free entry really is React-free (including the chunks it loads).
 // Run after `npm run build`.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -57,6 +57,23 @@ for (const entry of ["dist/core/index.mjs", "dist/core/index.cjs"]) {
     if (specifier === "react" || specifier.startsWith("react/")) {
       problems.push(`${entry} imports "${specifier}" — the core entry must work without React`);
     }
+  }
+}
+
+// The stop-word model's package is large and optional: it may only be
+// loaded when asked for, never when an entry point is loaded.
+for (const file of readdirSync(resolve(root, "dist"), { recursive: true })) {
+  if (!/\.(mjs|cjs)$/.test(String(file))) continue;
+  const source = readFileSync(resolve(root, "dist", String(file)), "utf8");
+  const uses = source.match(/["']vosk-browser["']/g)?.length ?? 0;
+  const lazy =
+    source.match(
+      /import\(\s*["']vosk-browser["']\s*\)|\(\)\s*=>\s*(?:__toESM\()?require\(\s*["']vosk-browser["']\s*\)/g,
+    )?.length ?? 0;
+  if (uses !== lazy) {
+    problems.push(
+      `dist/${file} loads "vosk-browser" when it is loaded itself — it must only be loaded with import() when the stop-word model is turned on`,
+    );
   }
 }
 

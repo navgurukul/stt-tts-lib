@@ -54,6 +54,8 @@ export type {
   SpeechToSpeechHandlers,
   SpeechToSpeechHeuristics,
   SpeechToSpeechAgentState,
+  StopWordModelConfig,
+  StopWordModelEvent,
   SpeechConversationTurn,
   CompleteFillerFn,
   FillerLlmRequest,
@@ -69,4 +71,5 @@ export type {
 } from "./consumer/types.js";
 
 export type { CompatibilityInfo } from "./stt/stt-logic.js";
+export type { StopWordModel } from "./stt/stop-word-model.js";
 export type { WasmPaths } from "./tts/wasm-cache.js";
