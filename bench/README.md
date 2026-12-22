@@ -192,6 +192,7 @@ Your voice is personal data and this repository is public. So:
 - The files stay on your machine. The tool sends nothing anywhere. `bench/results/` is ignored by git; never commit a file from it.
 - Other people in the room may be on the files. Listen to them before you send any to anybody.
 - If you are asked for them: they go to one private folder that the project's owner keeps for the maintainers. Never an issue, a pull request, the wiki or a chat channel. You can say no, and you can ask for them to be deleted later.
+- The folder holds one run. If you use a label again, the earlier run's sound is moved to `audio-<label>-earlier-<time>/` beside it; delete that when you no longer need it.
 - Use a label that is a code, not your name.
 - The result file (`voice-<label>.json`) holds the names of the files and none of their sound.
 
