@@ -278,4 +278,4 @@ What it cannot tell you:
 
 - It is one person, one machine, one room. Say which when you quote a number.
 - It has been run by one person so far (20 Dec 2026, MacBook, built-in mic and speakers, twice). Until more runs exist, treat a surprising line as a possible fault of the test: the result file has the timeline of every try, and your Y and N answers are there to check it against.
-- The scoring (`bench/voice-check.ts`) has unit tests (`tests/voice-check.test.ts`). The page has none; it has been run end to end with `--fakeMic` only.
+- The scoring (`bench/voice-check.ts`) has unit tests (`tests/voice-check.test.ts`). The page has none; it has been run end to end with `--fakeMic` only. Give that switch a 16-bit WAV with a second or more of silence around the word; Chrome plays it round and round. If the loudness line says -120 dB, the file was not heard: on one Mac that was so in the dry runs of 22 December 2026, before the switch for it was added.
