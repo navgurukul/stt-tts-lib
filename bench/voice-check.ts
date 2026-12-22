@@ -263,6 +263,46 @@ export function sayings(readings: number[][], threshold: number): number[] {
   return starts;
 }
 
+// ------------------------------------------------- Chrome's own recogniser
+
+type Results = ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+
+/**
+ * A recogniser class that notes what Chrome does, as "chrome-..." events.
+ *
+ * When Chrome does not end a session, the library replaces the recogniser, and
+ * the old one can still send its words seconds later, in the middle of another
+ * try. So once another recogniser has been started, what an older one sends is
+ * noted as "chrome-late-...": it stays in the timeline and is not taken for what
+ * Chrome wrote in that try. Errors keep their name, from whichever recogniser.
+ *
+ * Not told apart: late text from a session of the recogniser still in use.
+ */
+export function tapRecogniser(Original: new () => EventTarget, mark: (type: string, text?: string) => void): new () => EventTarget {
+  /** The recogniser started last. */
+  let latest: EventTarget | null = null;
+  class Tapped extends Original {
+    constructor() {
+      super();
+      const note = (type: string, text?: string) => mark(`chrome-${latest === null || latest === this ? "" : "late-"}${type}`, text);
+      for (const type of ["start", "audiostart", "speechstart", "speechend", "audioend", "end", "nomatch"]) {
+        this.addEventListener(type, () => note(type));
+      }
+      this.addEventListener("error", (event) => mark("chrome-error", (event as unknown as { error: string }).error));
+      this.addEventListener("result", (event) => {
+        const results = (event as unknown as { results: Results }).results;
+        note("result", Array.from(results).map((r) => (r.isFinal ? "[final] " : "") + r[0].transcript.trim()).join(" | "));
+      });
+    }
+    start(...args: unknown[]): void {
+      (Original.prototype as { start: (...args: unknown[]) => void }).start.apply(this, args);
+      // Only after a start that did not throw.
+      latest = this;
+    }
+  }
+  return Tapped;
+}
+
 // ------------------------------------------------------------------- a try
 
 /**
@@ -271,7 +311,9 @@ export function sayings(readings: number[][], threshold: number): number[] {
  * interruption), "final" (text delivered to the app), "error" (the library's
  * onError), "hidden" (the tab was not in front), and Chrome's own recogniser
  * events as "chrome-start", "chrome-speechstart", "chrome-result",
- * "chrome-error". Anything else is kept for the timeline and ignored.
+ * "chrome-error". Anything else is kept for the timeline and ignored, such as
+ * "chrome-late-result": text from a recogniser the library had already replaced
+ * (see `tapRecogniser`).
  */
 export interface TryEvent {
   /** ms, any clock, the same one as `cueAt`. */

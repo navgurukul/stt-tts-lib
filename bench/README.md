@@ -237,6 +237,7 @@ How a try is judged:
 - Your Y or N is compared with one thing only: whether the library confirmed an interruption, which ends the reply for good. A reply that paused and carried on was not interrupted, so N is the answer that agrees.
 - For the misses, the scorecard says in how many Chrome never wrote the word down. That separates "the recogniser did not hear it" from "the library had the word and did not act".
 - A small word counts only when it registered somewhere (Chrome wrote it, or the reply paused). Silence does not pass for "carried on".
+- Words that arrive late from a recogniser the library has already replaced do not count for the try that is running by then. They stay in its timeline as `chrome-late-result`. Result files made before this change have them under "Chrome wrote" of that try.
 - A try is left out, with the reason, when the library or Chrome reported an error, the tab was not in front, or the assistant was not audible at the cue. A try is never left out because the microphone looked quiet: the browser's echo canceller can take a real voice out of the stream, and that is a result, not a mistake of the tester's.
 - Words are compared without case or punctuation, digits as words, and a few spellings count as the same word ("know" for "no"). That list is reasoned, not measured: add to it when a run shows another spelling.
 
