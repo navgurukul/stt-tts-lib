@@ -67,7 +67,10 @@ if (args.fakeMic) {
     `--use-file-for-fake-audio-capture=${path.resolve(args.fakeMic)}`,
     "--mute-audio",
     "--disable-backgrounding-occluded-windows",
-    "--disable-features=CalculateNativeWinOcclusion",
+    // On a Mac, Chrome's separate audio process may not read the file, and the microphone is then silent without
+    // an error. With the audio in the browser's own process it is heard. Chrome takes only the last
+    // --disable-features, so both names are in one switch.
+    `--disable-features=CalculateNativeWinOcclusion${process.platform === "darwin" ? ",AudioServiceOutOfProcess" : ""}`,
   );
 }
 
