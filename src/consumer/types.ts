@@ -85,6 +85,46 @@ export interface SpeechToSpeechSttConfig {
   /** See {@link SpeechToTextInitConfig.cumulativeFinals}. Default `false`. */
   cumulativeFinals?: boolean;
   vad?: SpeechToSpeechVadConfig;
+  /**
+   * `vad` mode: keep the recogniser open while the conversation waits for
+   * the user, so that it has already heard the first words when the VAD
+   * reports speech. Without it the recogniser opens only after the VAD has
+   * heard `minSpeechMs` of speech, and the start of every turn is lost.
+   *
+   * The VAD still decides when a turn starts and ends. The recogniser is
+   * closed while the assistant speaks, and after two minutes with no turn.
+   *
+   * With the browser's online recogniser this sends microphone audio to
+   * its speech service whenever the conversation is waiting for the user,
+   * not only once speech is detected (as `manual` mode and
+   * `useSpeechToText` already do).
+   *
+   * `"always"` also keeps it open while the assistant speaks, so that a
+   * single word said over the assistant ("stop") is heard, and an answer
+   * given the moment the assistant finishes keeps its first word. Use it
+   * with headphones, or where you have checked that the recogniser does
+   * not pick up the loudspeaker: words of the assistant's that it hears
+   * can be taken for the user's.
+   *
+   * @default true on desktop browsers, false on Android and iOS
+   */
+  listenAhead?: boolean | "always";
+  /**
+   * `vad` mode: the recogniser listens to the same microphone stream as the
+   * VAD (echo cancellation, noise suppression and gain control on) in place
+   * of opening the microphone a second time. It then does not hear what the
+   * loudspeaker plays.
+   *
+   * Needs a browser whose recogniser takes an audio track (measured on
+   * Chrome 159). Other browsers ignore it and behave as before. If the
+   * recogniser fails on the track it opens the microphone itself, and only
+   * a failure there reaches `onError`. Measured on one
+   * Windows laptop so far: see the wiki's "Real-room test". Not tried on a
+   * phone, where it is off unless you set it.
+   *
+   * @default true on desktop browsers, false on Android and iOS
+   */
+  sharedMicrophone?: boolean;
   heuristics?: SpeechToSpeechHeuristics;
 }
 
@@ -251,6 +291,23 @@ export interface SpeechToSpeechInitConfig {
    * more words interrupt anyway.
    */
   interruptWords?: string[];
+  /**
+   * `vad` mode: do not let the assistant's own voice, heard back through
+   * the loudspeaker, count as the user speaking.
+   *
+   * The voice detector reports the assistant's voice as speech however
+   * faint it is. The guard compares how loud the microphone is with how
+   * loud the assistant is playing, learns how much of the loudspeaker
+   * reaches the microphone, and takes speech during a reply as the user's
+   * only when the microphone is louder than that echo by `marginDb`.
+   *
+   * A user who is no louder at the microphone than the loudspeaker is
+   * cannot interrupt while the guard is on; headphones or a lower volume
+   * fix that.
+   *
+   * @default true (margin 6 dB)
+   */
+  echoGuard?: boolean | { marginDb?: number };
 }
 
 /** Second argument to `useSpeechToSpeech`. */
@@ -385,6 +442,12 @@ export interface SharedAudioPlayer {
   discardFillers: (queuedBefore?: number) => void;
   /** Queued clips of the assistant's reply (fillers not counted). */
   getAgentQueueSize: () => number;
+  /**
+   * How loud the audio being played is right now (RMS, full scale 1).
+   * Optional: a player of your own may leave it out, and the echo guard
+   * is then off.
+   */
+  getOutputLevel?: () => number;
   waitUntilIdle: () => Promise<void>;
   setVolume: (volume: number) => void;
   setStatusCallback: (cb: (status: string) => void) => void;
