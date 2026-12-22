@@ -37,6 +37,12 @@ export type StsTryForm = {
   stopWordModel?: "off" | "listen" | "on";
   /** Where the model file is fetched from. Empty: the address below. */
   stopWordModelUrl?: string;
+  /**
+   * `stopWordModel.quietMoment`: a lone stop word the model hears while
+   * the assistant is silent becomes the user's turn when Chrome writes
+   * nothing for it. Left out: off.
+   */
+  stopWordQuietMoment?: boolean;
 };
 
 /**
@@ -54,6 +60,7 @@ export const defaultTryForm: StsTryForm = {
   echoGuard: "default",
   stopWordModel: "off",
   stopWordModelUrl: "",
+  stopWordQuietMoment: false,
 };
 
 function onOff(choice: TryChoice | undefined): boolean | undefined {
@@ -77,6 +84,10 @@ export function describeTryForm(tryOut: StsTryForm | undefined): string {
         : t.stopWordModel === "listen"
           ? "listening only"
           : "off"
+    }${
+      t.stopWordModel === "on" || t.stopWordModel === "listen"
+        ? `, also in a quiet moment: ${t.stopWordQuietMoment ? "on" : "off"}`
+        : ""
     }`
   );
 }
@@ -93,7 +104,11 @@ export function describeStopWordModel(event: StopWordModelEvent): string {
   const heard =
     event.words.length > 0 ? `“${event.words.join(" ")}”` : "no word";
   return `ready. Last sound: ${heard}, checked in ${event.ms} ms, ${
-    event.acted ? "the reply was stopped" : `not acted on (${event.why})`
+    event.acted
+      ? "the reply was stopped"
+      : event.asTurn
+        ? `taken (${event.why})`
+        : `not acted on (${event.why})`
   }`;
 }
 
@@ -125,6 +140,7 @@ export function toSpeechToSpeechInitConfig(
           modelUrl:
             tryOut.stopWordModelUrl?.trim() || DEMO_STOP_WORD_MODEL_URL,
           ...(tryOut.stopWordModel === "listen" ? { act: false } : {}),
+          ...(tryOut.stopWordQuietMoment ? { quietMoment: true } : {}),
         }
       : undefined;
   return {

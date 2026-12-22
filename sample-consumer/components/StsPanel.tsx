@@ -449,6 +449,31 @@ export function StsPanel({
                 setTryOut((t) => ({ ...t, stopWordModelUrl: e.target.value }))
               }
             />
+            <label htmlFor="try-stop-word-quiet">
+              <input
+                id="try-stop-word-quiet"
+                type="checkbox"
+                disabled={
+                  fieldDisabled ||
+                  manualSttMode ||
+                  (tryOut.stopWordModel ?? "off") === "off"
+                }
+                checked={tryOut.stopWordQuietMoment === true}
+                onChange={(e) =>
+                  setTryOut((t) => ({
+                    ...t,
+                    stopWordQuietMoment: e.target.checked,
+                  }))
+                }
+              />{" "}
+              Also in a quiet moment (<code>quietMoment</code>, off by default)
+            </label>
+            <p className="hint">
+              Ticked: say “stop”, “wait” or “no” while the assistant is
+              silent. If Chrome writes nothing for the word, the model’s word
+              is your turn. Unticked: such a word is lost when Chrome misses
+              it. With “Listening only” it is reported and not taken.
+            </p>
             <p className="hint" id="stop-word-model-status" aria-live="polite">
               {(tryOut.stopWordModel ?? "off") === "off"
                 ? "Model: off. Nothing is downloaded."

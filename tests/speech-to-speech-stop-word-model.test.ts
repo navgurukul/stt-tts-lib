@@ -546,6 +546,138 @@ describe.each([
     });
   });
 
+  describe("a stop word in a quiet moment (`quietMoment`)", () => {
+    /** The browser closes whatever recogniser session the library has stopped. */
+    const recogniserCloses = () => {
+      FakeSpeechRecognition.settle();
+      FakeSpeechRecognition.instances.forEach((r) => r.open && r.emitEnd());
+    };
+
+    it("is off unless asked for: the word is only reported", async () => {
+      const t = await setup();
+      t.mic.voiceStart();
+      t.mic.shortSound();
+      await t.model.hears("stop");
+      t.voiceStops();
+
+      expect(t.events).toEqual([]);
+      expect(t.heard()).toMatchObject([{ stopWord: "stop", acted: false, asTurn: false }]);
+      expect(t.heard()[0].why).toBe("no reply was in progress");
+    });
+
+    it("is the turn's text when the recogniser writes nothing for the turn", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true } });
+      t.mic.voiceStart();
+      t.mic.shortSound();
+      await t.model.hears("stop");
+      expect(t.events).toEqual([]);
+
+      t.voiceStops();
+
+      expect(t.events).toEqual(["final:stop"]);
+      expect(t.heard()).toMatchObject([{ stopWord: "stop", acted: false, asTurn: true }]);
+      expect(t.heard()[0].why).toMatch(/it is the user's turn, unless the recogniser has words/);
+    });
+
+    it("gives way to the recogniser's words, and the app gets one turn", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true } });
+      t.mic.voiceStart();
+      t.hears("no thank you");
+      t.mic.shortSound();
+      await t.model.hears("no");
+
+      t.voiceStops();
+
+      expect(t.events).toEqual(["final:no thank you"]);
+    });
+
+    it("opens a turn for a sound the detector called too short", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true } });
+      t.mic.misfire();
+      t.mic.shortSound();
+      await t.model.hears("no");
+      recogniserCloses();
+
+      expect(t.events).toEqual(["final:no"]);
+      expect(t.heard()).toMatchObject([{ stopWord: "no", asTurn: true }]);
+    });
+
+    it("opens a turn when the detector's own turn has already ended with nothing", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true } });
+      t.mic.voiceStart();
+      t.voiceStops();
+      expect(t.events).toEqual([]);
+
+      t.mic.shortSound();
+      await t.model.hears("wait");
+      recogniserCloses();
+
+      expect(t.events).toEqual(["final:wait"]);
+    });
+
+    it("does nothing when the app already has the turn's text", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true } });
+      t.mic.voiceStart();
+      t.hears("stop");
+      t.voiceStops();
+      expect(t.events).toEqual(["final:stop"]);
+
+      t.mic.shortSound();
+      await t.model.hears("stop");
+      recogniserCloses();
+
+      expect(t.events).toEqual(["final:stop"]);
+      expect(t.heard()[0]).toMatchObject({ asTurn: false });
+      expect(t.heard()[0].why).toMatch(/the app has had a turn's text since the sound began/);
+    });
+
+    it("does not take a word the assistant has just said itself", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true } });
+      t.player.said = ["You can always say no."];
+      t.mic.misfire();
+      t.mic.shortSound();
+      await t.model.hears("no");
+      recogniserCloses();
+
+      expect(t.events).toEqual([]);
+      expect(t.heard()[0]).toMatchObject({ asTurn: false });
+      expect(t.heard()[0].why).toMatch(/the assistant said it/);
+    });
+
+    it("listening only: says where it would have taken the turn, and takes none", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true, act: false } });
+      t.mic.misfire();
+      t.mic.shortSound();
+      await t.model.hears("stop");
+      recogniserCloses();
+
+      expect(t.events).toEqual([]);
+      expect(t.heard()[0]).toMatchObject({ asTurn: false });
+      expect(t.heard()[0].why).toMatch(/^listening only: .*taken as the user's turn/);
+    });
+
+    it("leaves any other word alone", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true } });
+      t.mic.misfire();
+      t.mic.shortSound();
+      await t.model.hears("yes");
+      recogniserCloses();
+
+      expect(t.events).toEqual([]);
+    });
+
+    it("still stops a reply the detector has paused, as without it", async () => {
+      const t = await setup({ stopWordModel: { quietMoment: true } });
+      t.assistantSpeaks(2);
+      t.mic.voiceStart();
+      t.mic.shortSound();
+      await t.model.hears("stop");
+
+      expect(t.events).toEqual(["bargeIn"]);
+      expect(t.heard()[0]).toMatchObject({ acted: true, asTurn: false });
+    });
+  });
+
   describe("loading", () => {
     it("starts loading with the conversation, and says when it is ready", async () => {
       const t = await setup({ ready: false });

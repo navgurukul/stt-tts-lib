@@ -566,6 +566,8 @@ export function createSpeechToSpeechControls(
    * recogniser has no words for the turn, this is the turn's text.
    */
   let modelStopWord: string | null = null;
+  /** When a turn's text last reached the app. */
+  let lastTurnTextAt = 0;
   /** When a voice was last known to be at the microphone during a reply. */
   let voiceEvidenceAt = 0;
   /**
@@ -869,6 +871,7 @@ export function createSpeechToSpeechControls(
       return;
     }
 
+    lastTurnTextAt = Date.now();
     handlers.onFinalTranscript?.(trimmed);
     appendSdkTurn({ role: "user", content: trimmed });
     stt.clearTranscript();
@@ -1746,6 +1749,12 @@ export function createSpeechToSpeechControls(
   // that sound, the reply is stopped now. The turn stays open, and ends
   // as any turn does. Every other hearing is only reported, so that what
   // the model would have done can be counted before it is allowed to.
+  //
+  // With `quietMoment` there is a second case. No reply is in progress,
+  // and the model hears nothing but a stop word. The recogniser often
+  // writes nothing for one short word, and sometimes does not answer at
+  // all; the word would be lost. So it is kept as the text of the user's
+  // turn, to be used only if the recogniser has no words for that turn.
   // -------------------------------------------------------------------
 
   const reportStopWordModel = (event: StopWordModelEvent) => {
@@ -1845,6 +1854,75 @@ export function createSpeechToSpeechControls(
     modelStopWord = word;
   };
 
+  /**
+   * `quietMoment`: the model heard nothing but a stop word, and no reply
+   * was in progress. `take`: what to do with it. "text": a turn is open,
+   * and the word is its text if the recogniser writes none. "turn": no
+   * turn is open (the voice detector called the sound too short, or the
+   * turn it opened has ended with nothing), so one is opened for it and
+   * ended as a short turn is.
+   */
+  const judgeQuietWord = (
+    sound: VadShortSound,
+    stopWord: string,
+  ): { take: "text" | "turn" | null; why: string } => {
+    const quiet = "no reply was in progress";
+    if (stopWordConfig?.quietMoment !== true) return { take: null, why: quiet };
+    if (lastTurnTextAt >= sound.startedAt) {
+      return {
+        take: null,
+        why: `${quiet}, and the app has had a turn's text since the sound began`,
+      };
+    }
+    if (withinEchoTail(sound.startedAt)) {
+      return {
+        take: null,
+        why: `${quiet}, and the sound began as the assistant's voice ended: as likely its echo`,
+      };
+    }
+    if (stopWord.split(" ").some((word) => assistantSaidLately(word))) {
+      return {
+        take: null,
+        why: `${quiet}, and the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms`,
+      };
+    }
+    if (!turnOpen && !shouldAcceptVadSpeechStart()) {
+      return { take: null, why: `${quiet}, and a turn cannot begin now` };
+    }
+    if (stopWordConfig.act === false) {
+      // Last, so that a listening-only run counts the turns it would have taken.
+      return {
+        take: null,
+        why: "listening only: with the model on, this would have been taken as the user's turn",
+      };
+    }
+    return {
+      take: turnOpen ? "text" : "turn",
+      why: `${quiet}: it is the user's turn, unless the recogniser has words for it`,
+    };
+  };
+
+  /** Carries out what {@link judgeQuietWord} decided. */
+  const takeQuietWord = (
+    sound: VadShortSound,
+    stopWord: string,
+    take: "text" | "turn",
+  ) => {
+    if (take === "turn") {
+      // As for a short sound the recogniser has words for: the turn begins
+      // with the sound, and ends once the recogniser has been quiet for a
+      // moment. Its words, if it has any by then, are the turn's text.
+      acceptVoiceStart(Date.now() - sound.startedAt);
+      soundBeganAt = null;
+      if (!turnOpen) return;
+      modelStopWord = stopWord;
+      shortTurnOpen = true;
+      holdShortTurn();
+      return;
+    }
+    modelStopWord = stopWord;
+  };
+
   const judgeModelHearing = (
     sound: VadShortSound,
     words: string[],
@@ -1852,15 +1930,18 @@ export function createSpeechToSpeechControls(
   ) => {
     const stopWord = loneStopWord(words, INTERRUPT_WORD_REPEATS);
     let acted = false;
+    let take: "text" | "turn" | null = null;
     let why: string;
     if (!stopWord) {
       why = words.length > 0 ? "not a stop word on its own" : "no word in the sound";
     } else if (!conversationActive || !vadListeningActive || micPaused) {
       why = "by then the conversation had stopped, or the microphone was paused";
     } else if (!bargeHold) {
-      why = replyInProgress()
-        ? "the voice detector had not paused the reply for this sound, or had already ruled on it"
-        : "no reply was in progress";
+      if (replyInProgress()) {
+        why = "the voice detector had not paused the reply for this sound, or had already ruled on it";
+      } else {
+        ({ take, why } = judgeQuietWord(sound, stopWord));
+      }
     } else if (bargeHoldAt > sound.endedAt) {
       why = "the reply is paused for a later sound";
     } else if (stopWord.split(" ").some((word) => assistantSaidLately(word))) {
@@ -1876,10 +1957,11 @@ export function createSpeechToSpeechControls(
     }
     const heard = words.length > 0 ? `"${words.join(" ")}"` : "No word";
     log(
-      `[Stop-word model] ${heard} in a ${Math.round(sound.soundMs)} ms sound, checked in ${ms} ms — ${acted ? `the reply is stopped: ${why}` : `not acted on: ${why}`}`,
+      `[Stop-word model] ${heard} in a ${Math.round(sound.soundMs)} ms sound, checked in ${ms} ms — ${acted ? `the reply is stopped: ${why}` : take ? `taken: ${why}` : `not acted on: ${why}`}`,
       "info",
     );
     if (acted && stopWord) stopForModelWord(stopWord);
+    if (take && stopWord) takeQuietWord(sound, stopWord, take);
     reportStopWordModel({
       type: "heard",
       words,
@@ -1887,6 +1969,7 @@ export function createSpeechToSpeechControls(
       ms,
       soundMs: sound.soundMs,
       acted,
+      asTurn: take !== null,
       why,
     });
   };
@@ -2064,6 +2147,9 @@ export function createSpeechToSpeechControls(
       // final will come. Do not wait for one.
       holdPlaybackUntilFinal = false;
       turnOpen = false;
+      // A word the stop-word model heard for this turn goes with it, and
+      // is not left over for a later sound.
+      modelStopWord = null;
       internalSpeechState.setSpeaking(false);
       listenAheadIfWaiting();
       return;
@@ -2158,6 +2244,7 @@ export function createSpeechToSpeechControls(
           if (modelWord) {
             // The stop-word model has stopped the reply for this sound:
             // the turn is not thrown away, its text is the word.
+            lastTurnTextAt = Date.now();
             handlers.onFinalTranscript?.(modelWord);
             appendSdkTurn({ role: "user", content: modelWord });
           }

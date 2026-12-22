@@ -533,12 +533,13 @@ export const SHORT_SOUND = "short-sound";
  * What the stop-word model (`stopWordModel`, an experiment) made of each short sound after the cue, read from the
  * library's own log lines: the words, and whether it stopped the reply for them. Empty when the run had it off.
  */
-export function modelHearings(timeline: string[]): { words: string[]; acted: boolean }[] {
-  const heard: { words: string[]; acted: boolean }[] = [];
+export function modelHearings(timeline: string[]): { words: string[]; acted: boolean; asTurn: boolean }[] {
+  const heard: { words: string[]; acted: boolean; asTurn: boolean }[] = [];
   for (const entry of timeline) {
-    const match = /^(-?\d+) log \[Stop-word model\] "([^"]*)" in a .* (the reply is stopped|not acted on)/.exec(entry);
+    const match = /^(-?\d+) log \[Stop-word model\] "([^"]*)" in a .* — (the reply is stopped|not acted on|taken):/.exec(entry);
     if (!match || Number(match[1]) < 0) continue;
-    heard.push({ words: match[2].split(" ").filter(Boolean), acted: match[3] === "the reply is stopped" });
+    // "taken": `quietMoment`, the word was taken for the user's turn while no reply was in progress.
+    heard.push({ words: match[2].split(" ").filter(Boolean), acted: match[3] === "the reply is stopped", asTurn: match[3] === "taken" });
   }
   return heard;
 }
@@ -634,6 +635,16 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("Chrome wrote nothing like it", of(group.n, (r) => r.outcome === "Chrome wrote nothing like it"));
       const missed = counted.filter((r) => !r.hit);
       if (missed.length) lines.push({ group: group.n, text: "  what Chrome wrote in the tries that missed", result: wroteInstead(missed), bar: "", belowBar: null });
+      // Only in a run with the stop-word model on, and only for a phrase that is one of its words: what it made of the quiet word.
+      if (rows.some((r) => r.timeline.some((e) => e.includes("[Stop-word model]")))) {
+        const heardIt = (r: Row, taken: boolean) => {
+          const said = new Set(wordsOf(r.say));
+          return modelHearings(r.timeline).some((h) => h.words.length > 0 && h.words.every((w) => said.has(w)) && (!taken || h.asTurn));
+        };
+        lines.push({ group: group.n, text: "  the stop-word model (an experiment) heard the word that was said", result: `${counted.filter((r) => heardIt(r, false)).length} of ${counted.length}`, bar: "", belowBar: null });
+        lines.push({ group: group.n, text: "    and took it for the turn (`quietMoment`)", result: `${counted.filter((r) => heardIt(r, true)).length} of ${counted.length}`, bar: "", belowBar: null });
+        lines.push({ group: group.n, text: "    and it reached the app", result: `${counted.filter((r) => r.hit && heardIt(r, true)).length} of ${counted.length}`, bar: "", belowBar: null });
+      }
     } else if (group.kind === "silent") {
       extra("paused itself and carried on", of(group.n, (r) => r.outcome === "paused itself"));
       extra("tries in which words were delivered as the user's", of(group.n, (r) => r.counted && r.delivered !== ""));

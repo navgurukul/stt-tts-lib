@@ -265,6 +265,8 @@ That address is the copy the vosk-browser project serves (about 40 MB, downloade
 
 Checked so far only as a dry run (`--fakeMic` with a computer voice's "stop", headless Chrome 159, 22 December 2026): with the model the reply stopped in 3 of 3 tries, about 0.6 s after the detector paused it; without it, the same file paused the reply and it carried on in 3 of 3. A file for a microphone has no echo and no room, so this shows that the path works, not how well.
 
+With `"quietMoment":true` inside `stopWordModel`, part 7 (`--only=7`) is the part to run: the scorecard then says in how many tries the model heard the word said in a quiet moment, took it for the turn, and it reached the app.
+
 Other switches: `--lang=hi-IN` asks for Hindi words (रुको, बस, नहीं; the assistant still speaks English; not yet run by anyone); `--voice=` another Piper voice; `--meters=0` opens no extra microphone stream for the loudness readings; `--timeout=40` (minutes). `--fakeMic=<wav>` starts Chrome with that file in place of the microphone, no sound out and nobody at the keys: it shows that the page runs and writes its files, and its numbers mean nothing.
 
 `--mic='{"echoCancellation":false}'` asks the browser for other microphone processing than the library does (it also takes `noiseSuppression` and `autoGainControl`), for every microphone the page opens. It is a test of the browser, not a library setting: the library always asks for all three. The scorecard says what was asked for and what the browser gave. It showed, on one Windows laptop with a computer voice, that echo cancellation is what takes a word said over the assistant down by about 20 dB, and that without it the assistant pauses itself in most tries.

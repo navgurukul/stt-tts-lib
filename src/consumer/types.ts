@@ -301,7 +301,9 @@ export interface SpeechToSpeechInitConfig {
    * When the voice detector has paused the reply for a sound, and the
    * model hears nothing but a stop word in it, the reply is stopped at
    * once (`onBargeIn`), without waiting for the recogniser. A sound the
-   * detector did not pause the reply for is only reported.
+   * detector did not pause the reply for is only reported. With
+   * `quietMoment`, a lone stop word heard while no reply is in progress
+   * is the user's turn when the recogniser writes nothing for it.
    *
    * Turning it on downloads the model (about 40 MB, once; the browser
    * keeps it) and the `vosk-browser` package. Nothing is fetched while it
@@ -342,6 +344,16 @@ export interface StopWordModelConfig {
    */
   act?: boolean;
   /**
+   * An experiment inside the experiment, off unless set. true: a lone stop
+   * word the model hears while no reply is in progress becomes the user's
+   * turn when the recogniser writes no words for it. Chrome's recogniser
+   * often writes nothing for one short word, also in a quiet moment, and
+   * the word is then lost. The recogniser's own words, when it has any,
+   * are still what the app gets. With `act: false` it is only reported.
+   * @default false
+   */
+  quietMoment?: boolean;
+  /**
    * A model of the app's own, or a stand-in for tests, in place of the
    * built-in one; `modelUrl` is then not used. `load()` is called when a
    * conversation starts (again after a failure), `destroy()` when the
@@ -374,6 +386,12 @@ export type StopWordModelEvent =
       soundMs: number;
       /** The reply was stopped because of this. */
       acted: boolean;
+      /**
+       * `quietMoment`: no reply was in progress, and the word was taken for
+       * the user's turn. It is that turn's text unless the recogniser writes
+       * words for it.
+       */
+      asTurn: boolean;
       /** Why it was, or was not, acted on: a sentence for a log. */
       why: string;
     };

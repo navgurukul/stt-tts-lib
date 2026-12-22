@@ -92,9 +92,9 @@ describe("demo: try it on and off", () => {
     );
     expect(
       describeTryForm({ ...defaultTryForm, stopWordModel: "listen" }),
-    ).toMatch(/stop-word model: listening only$/);
+    ).toMatch(/stop-word model: listening only, also in a quiet moment: off$/);
     expect(describeTryForm({ ...defaultTryForm, stopWordModel: "on" })).toMatch(
-      /stop-word model: on$/,
+      /stop-word model: on, also in a quiet moment: off$/,
     );
   });
 
@@ -154,6 +154,7 @@ describe("demo: try it on and off", () => {
         ms: 150,
         soundMs: 400,
         acted: true,
+        asTurn: false,
         why: "the voice detector had paused the reply for this sound",
       }),
     ).toBe("ready. Last sound: “stop”, checked in 150 ms, the reply was stopped");
@@ -165,8 +166,38 @@ describe("demo: try it on and off", () => {
         ms: 120,
         soundMs: 300,
         acted: false,
+        asTurn: false,
         why: "no word in the sound",
       }),
     ).toBe("ready. Last sound: no word, checked in 120 ms, not acted on (no word in the sound)");
+    expect(
+      describeStopWordModel({
+        type: "heard",
+        words: ["no"],
+        stopWord: "no",
+        ms: 130,
+        soundMs: 300,
+        acted: false,
+        asTurn: true,
+        why: "no reply was in progress: it is the user's turn, unless the recogniser has words for it",
+      }),
+    ).toMatch(/^ready\. Last sound: “no”, checked in 130 ms, taken \(no reply was in progress/);
+  });
+
+  it("the quiet-moment switch goes into the model's settings only when ticked", () => {
+    const on = toSpeechToSpeechInitConfig(
+      form({ ...defaultTryForm, stopWordModel: "on", stopWordQuietMoment: true }),
+    );
+    expect(on.stopWordModel).toEqual({
+      modelUrl: DEMO_STOP_WORD_MODEL_URL,
+      quietMoment: true,
+    });
+    const off = toSpeechToSpeechInitConfig(
+      form({ ...defaultTryForm, stopWordModel: "off", stopWordQuietMoment: true }),
+    );
+    expect("stopWordModel" in off).toBe(false);
+    expect(
+      describeTryForm({ ...defaultTryForm, stopWordModel: "on", stopWordQuietMoment: true }),
+    ).toMatch(/stop-word model: on, also in a quiet moment: on/);
   });
 });

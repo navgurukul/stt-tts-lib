@@ -575,9 +575,24 @@ describe("voice check: the scorecard", () => {
     expect(lines.find((l) => l.text.includes("heard the word that was said"))!.result).toBe("2 of 4");
     expect(lines.find((l) => l.text.includes("and stopped the reply for it"))!.result).toBe("1 of 4");
 
-    expect(modelHearings(rows[2].timeline)).toEqual([{ words: ["stop"], acted: true }]);
+    expect(modelHearings(rows[2].timeline)).toEqual([{ words: ["stop"], acted: true, asTurn: false }]);
     const off = [row(3, "stop", 1, "no reaction", { say: "Stop", timeline: ["0 cue", "900 log [Barge-in] Paused audio"] })];
     expect(scorecard(groups, off).some((l) => l.text.includes("stop-word model"))).toBe(false);
+  });
+
+  it("says what the stop-word model made of a word in a quiet moment", () => {
+    const model = (at: number, words: string, what: string) => `${at} log [Stop-word model] "${words}" in a 300 ms sound, checked in 150 ms — ${what}`;
+    const taken = "taken: no reply was in progress: it is the user's turn, unless the recogniser has words for it";
+    const rows = [
+      row(7, "quiet", 1, "delivered with its first word", { say: "Stop", timeline: ["0 cue", model(1500, "stop", taken)] }),
+      row(7, "quiet", 2, "Chrome wrote nothing like it", { say: "Wait", timeline: ["0 cue", model(1400, "wait", "not acted on: no reply was in progress")] }),
+      row(7, "quiet", 3, "Chrome wrote nothing like it", { say: "No", timeline: ["0 cue", model(1300, "not", "not acted on: not a stop word on its own")] }),
+    ];
+    const lines = scorecard(scriptFor("en-US"), rows).filter((l) => l.group === 7);
+    expect(lines.find((l) => l.text.includes("heard the word that was said"))!.result).toBe("2 of 3");
+    expect(lines.find((l) => l.text.includes("took it for the turn"))!.result).toBe("1 of 3");
+    expect(lines.find((l) => l.text.includes("and it reached the app"))!.result).toBe("1 of 3");
+    expect(modelHearings(rows[0].timeline)).toEqual([{ words: ["stop"], acted: false, asTurn: true }]);
   });
 
   it("names the code a run was made on, when it is known", () => {
