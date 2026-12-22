@@ -788,6 +788,17 @@ const levelsLine = (info: RunInfo) =>
     ? "Loudness at the microphone: not measured"
     : `Loudness at the microphone, as the library gets it: the assistant alone ${info.echoDb} dB, the tester alone ${info.voiceDb} dB`;
 
+/**
+ * Under this, in dB, the assistant's voice did not reach the microphone. Measured so far: over loudspeakers
+ * -67 dB at the lowest (the browser's echo canceller takes most of it out), with headphones -74 dB, in one run.
+ */
+const ASSISTANT_NOT_HEARD_DB = -70;
+/** A headphones run that is saved as "loudspeakers" is read as the wrong result. "" when nothing looks wrong. */
+export const outputNote = (info: Pick<RunInfo, "output" | "echoDb">): string =>
+  info.output === "loudspeakers" && info.echoDb !== null && info.echoDb < ASSISTANT_NOT_HEARD_DB
+    ? `Saved as "loudspeakers", but the assistant's voice did not reach the microphone (${info.echoDb} dB). Was this run made with headphones?`
+    : "";
+
 /** For a terminal. */
 export function toText(info: RunInfo, lines: Line[]): string {
   const width = Math.max(...lines.map((l) => l.text.length), 10);
@@ -797,6 +808,7 @@ export function toText(info: RunInfo, lines: Line[]): string {
     `${info.browser}; sound from ${info.output}; microphone ${info.microphone}`,
     `settings: ${settingsLine(info)}`,
     levelsLine(info),
+    ...(outputNote(info) ? [outputNote(info)] : []),
     ...(info.saidBy ? [saidByLine(info)] : []),
     ...(info.audioKeptIn ? [audioLine(info)] : []),
     "",
@@ -818,6 +830,7 @@ export function toMarkdown(info: RunInfo, lines: Line[]): string {
     `${info.when}. ${info.browser}. Sound from ${info.output}; microphone: ${info.microphone}.`,
     `Settings: ${settingsLine(info)}.`,
     `${levelsLine(info)}.`,
+    ...(outputNote(info) ? [`**${outputNote(info)}**`] : []),
     ...(info.saidBy ? [`**${saidByLine(info)}.**`] : []),
     "",
     "| | Result | Proposed bar | |",

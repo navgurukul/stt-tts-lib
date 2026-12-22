@@ -745,6 +745,18 @@ describe("voice check: the report", () => {
     expect(toMarkdown(info, lines)).not.toContain("computer voice");
   });
 
+  it("asks about headphones when the loudspeakers were chosen and the assistant was not at the microphone", () => {
+    const ask = 'Saved as "loudspeakers", but the assistant\'s voice did not reach the microphone (-74.3 dB). Was this run made with headphones?';
+    const quiet = { ...info, echoDb: -74.3 };
+    expect(toText(quiet, lines).split("\n")[4]).toBe(ask);
+    expect(toMarkdown(quiet, lines)).toContain(`**${ask}**`);
+    // The quietest run over loudspeakers so far, a run with a headset, and one without a measurement.
+    for (const fine of [{ ...info, echoDb: -67.4 }, { ...quiet, output: "headset" }, { ...info, echoDb: null }]) {
+      expect(toText(fine, lines)).not.toContain("headphones");
+      expect(toMarkdown(fine, lines)).not.toContain("headphones");
+    }
+  });
+
   it("says that a line has no bar yet, and marks nothing", () => {
     const twice = [...lines, { group: 6, text: "Stop words said twice that stopped the assistant", result: "0 of 6", bar: "none yet", belowBar: null }];
     expect(toText(info, twice)).toContain("Stop words said twice that stopped the assistant   0 of 6   proposed bar: none yet\n");

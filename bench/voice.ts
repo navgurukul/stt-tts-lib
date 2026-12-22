@@ -609,4 +609,14 @@ function begin(): void {
   });
 }
 if (auto || robot) begin();
-else $("start").addEventListener("click", begin, { once: true });
+else {
+  const output = $("output") as HTMLSelectElement;
+  const start = (): void => {
+    // Nothing is chosen at first: with "loudspeakers" already there, a headphones run was saved as one over loudspeakers.
+    $("output-missing").hidden = output.value !== "";
+    if (output.value === "") return output.focus();
+    $("start").removeEventListener("click", start);
+    begin();
+  };
+  $("start").addEventListener("click", start);
+}
