@@ -519,9 +519,20 @@ describe.each([
       await t.model.hears("stop");
 
       expect(t.events).toEqual([]);
-      expect(t.heard()).toMatchObject([{ stopWord: "stop", acted: false, why: "listening only" }]);
+      expect(t.heard()).toMatchObject([{ stopWord: "stop", acted: false }]);
+      expect(t.heard()[0].why).toMatch(/^listening only: .*would have been stopped/);
       t.voiceStops();
       expect(t.player.ids()).toEqual(["a1", "a2"]);
+    });
+
+    it("listening only: says so only where it would have stopped the reply", async () => {
+      const t = await setup({ stopWordModel: { act: false } });
+
+      // No reply in progress: the same reason as with the model on.
+      t.mic.shortSound();
+      await t.model.hears("stop");
+
+      expect(t.heard()[0].why).toBe("no reply was in progress");
     });
 
     it("does nothing while the microphone is paused", async () => {

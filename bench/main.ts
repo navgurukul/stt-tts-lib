@@ -479,6 +479,18 @@ async function openConversation(vad?: Record<string, unknown>): Promise<Session>
     onLog: (message) => {
       if (params.get("log")) note(message);
     },
+    onStopWordModel: (event) => {
+      if (event.type === "state") {
+        if (event.state !== "loading") modelSettled?.();
+        return;
+      }
+      hearings.push({
+        words: event.words.join(" "),
+        stop: event.stopWord !== null,
+        stops: event.acted || event.why.startsWith("listening only"),
+      });
+      note(`stop-word model: "${event.words.join(" ")}" ${event.acted ? "stopped the reply" : `(${event.why})`}`);
+    },
   }, { player });
   const tts = createTextToSpeechControls({ player });
   session.speak = (ids) =>
@@ -491,7 +503,10 @@ async function openConversation(vad?: Record<string, unknown>): Promise<Session>
       note(`close failed: ${error}`);
     }
   };
+  // With the stop-word model on (--sts), a try waits until the model is ready or has failed.
+  const settled = new Promise<void>((resolve) => (modelSettled = resolve));
   await controls.startConversation();
+  if (modelOn) await Promise.race([settled, sleep(120_000)]);
   await controls.startTranscription();
   await sleep(700); // let the detector settle on the noise floor
   return session;
@@ -514,6 +529,24 @@ async function waitForAgent(timeoutMs = 4000): Promise<number | null> {
 
 type Row = Record<string, string | number | boolean | null>;
 const rows: Row[] = [];
+
+// The stop-word model, when --sts turns it on: what it made of each short sound. A row takes what was heard
+// since the row before it, which is its own try.
+const modelOn = Boolean((stsOverrides as { stopWordModel?: unknown }).stopWordModel);
+const hearings: Array<{ words: string; stop: boolean; stops: boolean }> = [];
+let modelSettled: (() => void) | null = null;
+if (modelOn) {
+  const push = rows.push.bind(rows);
+  rows.push = (...added: Row[]) => {
+    for (const row of added) {
+      row.modelHeard = hearings.map((h) => h.words || "-").join(" | ");
+      row.modelLoneStops = hearings.filter((h) => h.stop).length;
+      row.modelStops = hearings.filter((h) => h.stops).length;
+    }
+    hearings.length = 0;
+    return push(...added);
+  };
+}
 const wanted = (name: string) => only.length === 0 || only.includes(name);
 const clipIds = (kind: string) =>
   [...clips.values()].filter((c) => c.kind === kind && voices.includes(c.voice)).map((c) => c.id);
@@ -884,6 +917,16 @@ function summarise() {
       of("own-word"),
       (r) => (r.selfPauses as number) > 0,
     );
+  }
+  if (modelOn) {
+    // Outside stop-word, and interrupt where a sentence begins with a stop word, nobody says a stop word over the
+    // assistant: a reply stopped there is a false stop.
+    for (const scenario of [...new Set(rows.map((r) => String(r.scenario)))]) {
+      const list = of(scenario).filter((r) => !r.error);
+      if (list.length === 0) continue;
+      summary[`stop-word model, ${scenario}: tries in which it heard a lone stop word`] = share(list, (r) => Number(r.modelLoneStops) > 0);
+      summary[`stop-word model, ${scenario}: tries in which it stopped the reply`] = share(list, (r) => Number(r.modelStops) > 0);
+    }
   }
   summary["recogniser sessions opened"] = recogniserSessions;
   return summary;

@@ -836,7 +836,7 @@ const sts = useSpeechToSpeech({
 
 **What it does.** It acts in one case only: the voice detector has paused the reply for a sound, and the model hears nothing but a stop word in that sound ("stop", "no no"). Then the reply is stopped at once: `onBargeIn`, the queued reply is removed, and the turn goes on until the detector ends it. `onFinalTranscript` carries what Web Speech wrote for the turn, or the model's word when Web Speech wrote nothing. Every other hearing is only reported through `onStopWordModel` and the log (lines begin `[Stop-word model]`): a stop word in a sound the detector did not pause the reply for, a stop word the assistant itself said in the last 3 seconds, a sound that is another word.
 
-**`act: false`** is listening only: everything is reported and no reply is ever stopped. Use it to count what the model would have done.
+**`act: false`** is listening only: everything is reported and no reply is ever stopped. Use it to count what the model would have done: where it would have stopped a reply, the reason begins `listening only:`.
 
 **What it costs.** Nothing while the option is not set: neither the model nor its code is fetched. When it is set, the conversation starts without waiting for it, and:
 

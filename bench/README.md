@@ -61,6 +61,8 @@ If you measure any of these on a real browser, change the default and say how yo
 
 The echo scenario is harsher than a laptop, where the browser cancels most of the echo, and it is not the same as one.
 
+With the stop-word model on (`--sts='{"stopWordModel":{"modelUrl":"..."}}'`), every try waits for the model, each row records what the model heard (`modelHeard`), and the summary gains two lines per scenario: the tries in which it heard a lone stop word, and those in which it stopped the reply. In every scenario but `stop-word`, and `interrupt` where a sentence begins with a stop word, a stopped reply is a false stop. With `"act":false` the second line counts the replies it would have stopped.
+
 A `turn` is scored on every final transcript of its session joined together, so a turn delivered in two parts has lost no words; `finals` says how many parts it came in.
 
 Computer voices are easy for the voice detector: they are clear, evenly loud and slow. A maintainer's real-microphone run found the detector missing or confirming late on quick human speech in cases where this bench showed no loss. Read a clean `turn` score as "the logic is right when the detector hears the speech", not as "a person will be heard". The `short` scenario covers one of those cases; the others need a person's voice (see `npm run bench:room` from pull request 10, and the checks each pull request lists).

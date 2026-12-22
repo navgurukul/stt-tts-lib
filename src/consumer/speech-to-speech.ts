@@ -1857,8 +1857,6 @@ export function createSpeechToSpeechControls(
       why = words.length > 0 ? "not a stop word on its own" : "no word in the sound";
     } else if (!conversationActive || !vadListeningActive || micPaused) {
       why = "by then the conversation had stopped, or the microphone was paused";
-    } else if (stopWordConfig?.act === false) {
-      why = "listening only";
     } else if (!bargeHold) {
       why = replyInProgress()
         ? "the voice detector had not paused the reply for this sound, or had already ruled on it"
@@ -1869,6 +1867,9 @@ export function createSpeechToSpeechControls(
       // Always, whatever the echo guard says: the model cannot tell whose
       // voice it was any better than the recogniser can.
       why = `the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms`;
+    } else if (stopWordConfig?.act === false) {
+      // Last, so that a listening-only run counts the stops it would have made.
+      why = "listening only: with the model on, the reply would have been stopped here";
     } else {
       acted = true;
       why = "the voice detector had paused the reply for this sound";
