@@ -854,6 +854,8 @@ tar -czf vosk-model-small-en-us-0.15.tar.gz model
 
 The library has no address of its own for it: serve the file from your app, or name a public copy whose server allows your page to fetch it. The file is not checked against a known size or hash yet.
 
+One public copy is the one the vosk-browser project serves, which the demo and the voice-check example use: `https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz`. Checked on 22 December 2026: 41,184,862 bytes, SHA-256 `f0b24bb92a48ca575b6a96500d6b543f0f079c573dfe85bbe16001fc0404e1d8`, and its 14 model files are the same, byte for byte, as those in the Vosk project's own download. (That copy keeps the model's own folder name instead of `model`, and loads all the same.) It is another project's page: it can change or go away, and the library would not notice.
+
 **Measured so far** (December 2026; none of it by a person in a live conversation, which is what the demo's switch is for):
 
 | What | Result |
