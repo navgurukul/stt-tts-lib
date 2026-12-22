@@ -479,6 +479,31 @@ describe("managed microphone", () => {
   });
 });
 
+describe("on-device recognition when a hung recogniser is replaced", () => {
+  it("keeps the new recogniser on the device", async () => {
+    enableFakeOnDeviceRecognition("available");
+    const { stt, recognition, errors } = createStt({ onDeviceRecognition: "require" });
+    stt.start();
+    await settle();
+    recognition.emitStart();
+    expect(recognition.starts).toEqual([{ track: null, processLocally: true }]);
+
+    // The browser never ends this session: not after stop(), not after abort().
+    stt.stop({ lastResultWaitMs: 600 });
+    await settle(600);
+    stt.start();
+    await settle(1);
+    expect(recognition.abortCalls).toBe(1);
+    await settle(1100);
+
+    const fresh = FakeSpeechRecognition.last;
+    expect(fresh).not.toBe(recognition);
+    expect(fresh.starts).toEqual([{ track: null, processLocally: true }]);
+    expect(stt.getRecognitionSetup().onDevice).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
+
 describe("managed microphone when a shared microphone stream is given", () => {
   it("opens no second microphone: the session listens on a copy of the shared stream", async () => {
     const mic = installFakeMicrophone();

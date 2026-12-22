@@ -1764,6 +1764,9 @@ export class ResetSTTLogic {
     this.expectAbortError = false;
     this.recognition = new SpeechRecognitionAPI();
     this.setupRecognition();
+    // The new object starts with the browser's default. A session that was
+    // on the device stays there: with "require" its audio must not leave it.
+    this.setProcessLocally(this.usingOnDevice);
     // What `end` would have done: free the track, and open the session a
     // start is waiting for.
     this.endHandler?.(new Event("end"));
