@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ECHO_BLIND_LOG,
   ECHO_IGNORED_LOG,
   heardThePrompt,
   lastAttempts,
@@ -544,6 +545,18 @@ describe("voice check: the scorecard", () => {
     ];
     expect(scorecard(groups, rows).find((l) => l.text.includes("the echo guard ignored"))!.result).toBe("1");
     expect(scorecard(groups, [rows[1]]).some((l) => l.text.includes("the echo guard ignored"))).toBe(false);
+  });
+
+  it("says in how many tries the echo guard could not tell after a gap in microphone frames", () => {
+    const blind = `1250 log ${ECHO_BLIND_LOG} — taking it as speech (cannot tell: the microphone's frames had stopped coming)`;
+    const rows = [
+      row(3, "stop", 1, "stopped", { timeline: ["0 cue", blind] }),
+      row(3, "stop", 2, "no reaction", { timeline: ["0 cue", blind] }),
+      // Before the cue it was not the tester's word.
+      row(3, "stop", 3, "stopped", { timeline: [blind.replace("1250", "-400"), "0 cue"] }),
+    ];
+    expect(scorecard(groups, rows).find((l) => l.text.includes("could not tell after a gap"))!.result).toBe("2");
+    expect(scorecard(groups, [rows[2]]).some((l) => l.text.includes("could not tell after a gap"))).toBe(false);
   });
 
   it("says in how many tries other sound was at the microphone, and how many of those went wrong", () => {

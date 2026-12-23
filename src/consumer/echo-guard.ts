@@ -183,6 +183,16 @@ export class EchoGuard {
   }
 
   /**
+   * Are there too few levels in this stretch to set the microphone against
+   * what the assistant was playing one delay ago? True for the first
+   * samples after {@link clearLevels}: until there are more, nothing can
+   * be compared.
+   */
+  tooFewLevels(): boolean {
+    return this.mic.length <= this.lag;
+  }
+
+  /**
    * The numbers behind the guard's opinion at this moment, for a log line:
    * what it was given and what it made of it. Decides nothing.
    * `micDb`: the microphone's level, smoothed as the guard uses it.

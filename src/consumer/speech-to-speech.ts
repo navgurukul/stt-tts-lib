@@ -607,6 +607,14 @@ export function createSpeechToSpeechControls(
   let micFramesMissingSince: number | null = null;
   /** The last stretch without microphone frames during the echo watch: how long, and when it ended. */
   let lastMicFrameGap: { ms: number; endedAt: number } | null = null;
+  /**
+   * The echo guard's levels were thrown away because the microphone's
+   * frames stopped coming, and too few have come since to compare with.
+   * Until there are enough, the guard cannot tell whose voice a sound is.
+   */
+  let levelsLostToFrameGap = false;
+  /** The echo guard's last answer was "cannot tell", for that reason. */
+  let echoGuardBlind = false;
   const sdkHistory: SpeechConversationTurn[] = [];
 
   let micVad: VADController | null = speechRuntime.vad;
@@ -1372,6 +1380,7 @@ export function createSpeechToSpeechControls(
     echoSuspected = false;
     micFramesMissingSince = null;
     lastMicFrameGap = null;
+    levelsLostToFrameGap = false;
     echoGuard?.clearLevels();
   };
 
@@ -1381,6 +1390,7 @@ export function createSpeechToSpeechControls(
    * (it has learnt nothing yet, or has nothing to compare).
    */
   const userIsSpeaking = (): boolean | null => {
+    echoGuardBlind = false;
     if (!echoGuard || !echoTimer || echoGuard.coupling() === null) return null;
     const over = echoGuard.userOverEcho();
     if (over !== null) {
@@ -1397,6 +1407,17 @@ export function createSpeechToSpeechControls(
     const quietFrom = outputHeardAt + echoGuard.lagMs() + ECHO_TAIL_MS;
     const now = Date.now();
     if (now < quietFrom) {
+      if (levelsLostToFrameGap) {
+        // The levels went with the microphone's frames (a Bluetooth
+        // microphone delivers its sound in bursts). That says nothing
+        // about whose voice this is. "Not the user" here dropped a
+        // tester's loud word on a headset, where there is no echo at all
+        // (issue 30): the guard has no opinion until it can compare again.
+        echoGuardWhy =
+          "cannot tell: the microphone's frames had stopped coming, and too few have come since to compare with the assistant's level";
+        echoGuardBlind = true;
+        return null;
+      }
       echoGuardWhy = `nothing to compare with: the assistant's level could not be set against the microphone's, and it sounded ${now - outputHeardAt} ms ago`;
       return false;
     }
@@ -1442,6 +1463,7 @@ export function createSpeechToSpeechControls(
       // not silence: nothing can be learnt from it, and the two series are
       // no longer lined up.
       echoGuard!.clearLevels();
+      levelsLostToFrameGap = vadListeningActive;
       if (vadListeningActive && micFramesMissingSince === null) micFramesMissingSince = now;
     } else {
       if (micFramesMissingSince !== null) {
@@ -1450,6 +1472,7 @@ export function createSpeechToSpeechControls(
       }
       // Sampled through pauses too, so that the levels stay lined up in time.
       echoGuard!.sample(levels.mic, levels.out);
+      if (!echoGuard!.tooFewLevels()) levelsLostToFrameGap = false;
       if (echoGuard!.userOverEcho() === true) voiceEvidenceAt = now;
     }
 
@@ -2083,13 +2106,8 @@ export function createSpeechToSpeechControls(
     // final goes out first, with what the recogniser had reported.
     settlePendingFinal();
     echoSuspected = false;
-    if (
-      conversationActive &&
-      vadListeningActive &&
-      !turnOpen &&
-      !micPaused &&
-      userIsSpeaking() === false
-    ) {
+    const guardAsked = conversationActive && vadListeningActive && !turnOpen && !micPaused;
+    if (guardAsked && userIsSpeaking() === false) {
       // No louder than the assistant's own voice coming back: not the
       // user, as far as can be told. The VAD reports no second start while
       // this stretch of speech lasts, so the watch keeps looking.
@@ -2099,6 +2117,12 @@ export function createSpeechToSpeechControls(
         "info",
       );
       return;
+    }
+    if (guardAsked && echoGuardBlind) {
+      log(
+        `[Echo guard] Cannot tell after a gap in microphone frames — taking it as speech (${echoGuardNumbers()})`,
+        "info",
+      );
     }
     // Speech over a reply that the echo guard did not put down to the echo.
     if (player.isPlaying()) voiceEvidenceAt = Date.now();

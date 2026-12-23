@@ -229,6 +229,8 @@ export function voiceThreshold(echoDb: number | null, voiceDb: number | null): n
 export const TOO_SHORT_LOG = "too short for the voice detector";
 /** The start of the library's log line for speech its echo guard took for the assistant's own voice coming back. */
 export const ECHO_IGNORED_LOG = "[Echo guard] Speech no louder than the assistant's echo";
+/** The start of the library's log line for speech its echo guard could not judge, its levels gone with a gap in the microphone's frames. */
+export const ECHO_BLIND_LOG = "[Echo guard] Cannot tell after a gap in microphone frames";
 const SAYING_GAP_MS = 300;
 const SAYING_MIN_READINGS = 2;
 
@@ -717,6 +719,9 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("  of those: the echo guard ignored speech after the cue", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => Number(e.split(" ")[0]) >= 0 && e.includes(ECHO_IGNORED_LOG))));
       // Speech frames at the microphone after the cue: the detector's model heard something, whatever was done about it.
       extra("  of those: a short sound was at the microphone", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => Number(e.split(" ")[0]) >= 0 && e.split(" ")[1] === SHORT_SOUND)));
+      // The guard had no levels to compare (the microphone's frames had stopped coming) and let the detector's word
+      // stand. Before, it called such a sound the assistant's own voice (issue 30). Counted whatever the try came to.
+      extra("tries in which the echo guard could not tell after a gap in microphone frames (taken as speech)", of(group.n, (r) => r.timeline.some((e) => Number(e.split(" ")[0]) >= 0 && e.includes(ECHO_BLIND_LOG))));
       extra("stopped, but on words other than the ones said", of(group.n, (r) => r.outcome === "stopped on other words"));
       extra("of the tries that did not stop it: Chrome never wrote the word", of(group.n, (r) => r.counted && !r.hit && r.outcome !== "stopped after carrying on" && !r.promptHeard));
       const failed = counted.filter((r) => !r.hit);
