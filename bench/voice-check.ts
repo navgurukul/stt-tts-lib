@@ -691,10 +691,12 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
           const said = new Set(wordsOf(r.say));
           return modelHearings(r.timeline).some((h) => h.asTurn && !h.words.every((w) => said.has(w)));
         };
-        if (rows.some((r) => modelHearings(r.timeline).some((h) => h.asTurn))) {
+        const leftAlone = (r: Row) => r.timeline.some((e) => e.includes("[Stop-word model]") && e.includes("other sound ended"));
+        // Only `quietMoment` takes a word or leaves one alone. Then both lines, also at 0: a tester who is asked to read a line that is not there cannot tell 0 from a fault.
+        if (rows.some((r) => leftAlone(r) || modelHearings(r.timeline).some((h) => h.asTurn))) {
           lines.push({ group: group.n, text: "  it took a stop word that was not the one said (a turn nobody meant)", result: `${counted.filter(tookAnother).length} of ${counted.length}`, bar: "", belowBar: null });
+          lines.push({ group: group.n, text: "  it left a stop word alone because other sound had just ended", result: `${counted.filter(leftAlone).length} of ${counted.length}`, bar: "", belowBar: null });
         }
-        extra("it left a stop word alone because other sound had just ended", of(group.n, (r) => r.counted && r.timeline.some((e) => e.includes("[Stop-word model]") && e.includes("other sound ended"))));
       }
     } else if (group.kind === "silent") {
       extra("paused itself and carried on", of(group.n, (r) => r.outcome === "paused itself"));

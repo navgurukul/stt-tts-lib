@@ -595,7 +595,10 @@ describe("voice check: the scorecard", () => {
     expect(lines.find((l) => l.text.includes("and it reached the app"))!.result).toBe("1 of 3");
     expect(modelHearings(rows[0].timeline)).toEqual([{ words: ["stop"], acted: false, asTurn: true }]);
     expect(lines.find((l) => l.text.includes("a turn nobody meant"))!.result).toBe("0 of 3");
-    expect(lines.some((l) => l.text.includes("other sound had just ended"))).toBe(false);
+    // Said at 0 too, when `quietMoment` was on; not in a run without it.
+    expect(lines.find((l) => l.text.includes("other sound had just ended"))!.result).toBe("0 of 3");
+    const without = scorecard(scriptFor("en-US"), rows.slice(1));
+    expect(without.some((l) => l.text.includes("other sound had just ended") || l.text.includes("a turn nobody meant"))).toBe(false);
   });
 
   it("counts the turns the stop-word model took that nobody meant, and the words it left alone", () => {
@@ -610,7 +613,7 @@ describe("voice check: the scorecard", () => {
     ];
     const lines = scorecard(scriptFor("en-US"), rows).filter((l) => l.group === 7);
     expect(lines.find((l) => l.text.includes("a turn nobody meant"))!.result).toBe("1 of 3");
-    expect(lines.find((l) => l.text.includes("other sound had just ended"))!.result).toBe("1");
+    expect(lines.find((l) => l.text.includes("other sound had just ended"))!.result).toBe("1 of 3");
     expect(lines.find((l) => l.text.includes("heard the word that was said"))!.result).toBe("2 of 3");
     expect(lines.find((l) => l.text.includes("took it for the turn"))!.result).toBe("1 of 3");
   });
