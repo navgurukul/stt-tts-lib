@@ -64,6 +64,8 @@ export async function openPage({ page, query, profile, chromeArgs }) {
     ],
   });
   await server.listen();
+  // Vite ends the script itself on SIGTERM, without waiting for Chrome. stopOnSignal below does both.
+  process.removeAllListeners("SIGTERM");
 
   const origin = "http://localhost:5391";
   const cdpPort = 9339;
@@ -105,6 +107,21 @@ export async function openPage({ page, query, profile, chromeArgs }) {
       await wait(30000);
     }
   };
+  // Stopped from outside (Ctrl-C, a time limit, a closed terminal) the script never reaches close().
+  // Without this its Chrome stays open, for bench:room with the microphone on, and holds the debugging port.
+  // A second signal does not wait: the script ends and the "exit" listener kills Chrome.
+  let stopping = false;
+  const stopOnSignal = async (signal) => {
+    const code = 128 + os.constants.signals[signal];
+    if (stopping) process.exit(code);
+    stopping = true;
+    await stopChrome();
+    process.exit(code);
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, stopOnSignal);
+  process.on("exit", () => {
+    if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill("SIGKILL");
+  });
   const close = async () => {
     await stopChrome();
     try { ws?.close(); } catch {}
