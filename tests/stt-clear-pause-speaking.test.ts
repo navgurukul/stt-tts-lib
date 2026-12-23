@@ -183,3 +183,30 @@ describe("STTLogic speaking callbacks", () => {
     expect(internalSpeechState.isSpeaking()).toBe(true);
   });
 });
+
+describe("STTLogic destroyed in the middle of an utterance", () => {
+  it("frees the page's speaking state, and reports nothing", () => {
+    const { stt, speaking, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello", final: false }]);
+    expect(internalSpeechState.isSpeaking()).toBe(true);
+
+    stt.destroy();
+    expect(internalSpeechState.isSpeaking()).toBe(false);
+    expect(speaking).toEqual([true]);
+  });
+
+  it("sends no transcript for a stop that comes after it, paused or not", () => {
+    const { stt, finals, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello world", final: true }]);
+    stt.pauseMicrophone();
+    recognition.emitEnd();
+
+    stt.destroy();
+    stt.stop();
+    expect(finals).toEqual([]);
+  });
+});

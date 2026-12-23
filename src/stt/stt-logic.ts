@@ -460,6 +460,10 @@ export class ResetSTTLogic {
   private sessionId: number = 0;
   private awaitingRestartFirstResultId: number | null = null;
   private lastWasFinal: boolean = false;
+  /** `start()` was called and no result has come since. */
+  private firstResultOwed: boolean = false;
+  /** The speech-start callback went out and its end has not yet. */
+  private speechOpen: boolean = false;
   private restartMetrics: Record<
     number,
     {
@@ -718,12 +722,33 @@ export class ResetSTTLogic {
     this.finishStop("asked");
   }
 
+  /**
+   * Forget what was heard so far. While a session is open the browser's
+   * list still holds every earlier result, so `processedFinalCount` stays
+   * where it is: going back to 0 would take them all in again with the
+   * next result. A phrase still being spoken (not final yet) is not "heard
+   * so far" and comes in whole when the browser settles it.
+   */
   public clearTranscript(): void {
     this.committedTranscript = "";
     this.currentSessionFinals = [];
     this.currentInterim = "";
-    this.processedFinalCount = 0;
     this.heardWords = [];
+  }
+
+  /**
+   * Listening ends, or fails, while an utterance is open: no final result
+   * will close it, so its end is reported now.
+   */
+  private endOpenSpeech(): void {
+    if (!this.speechOpen) return;
+    this.speechOpen = false;
+    if (this.manageInternalSpeechState) {
+      internalSpeechState.setSpeaking(false);
+    }
+    try {
+      this.onUserSpeechEnd?.();
+    } catch {}
   }
 
   /**
@@ -907,7 +932,12 @@ export class ResetSTTLogic {
         results.length > 0 && results[results.length - 1].isFinal;
 
       // --- 3. VAD heuristic (rough, webspeech has no true VAD events) -----
-      if (!lastIsFinal && this.lastWasFinal) {
+      // The first result after `start()` has no result before it: when it
+      // is not final, it is the start of speech too.
+      const firstAfterStart = this.firstResultOwed && results.length > 0;
+      if (firstAfterStart) this.firstResultOwed = false;
+      if (!lastIsFinal && (this.lastWasFinal || firstAfterStart)) {
+        this.speechOpen = true;
         if (this.manageInternalSpeechState) {
           internalSpeechState.setSpeaking(true);
         }
@@ -916,6 +946,7 @@ export class ResetSTTLogic {
         } catch {}
       }
       if (lastIsFinal && !this.lastWasFinal) {
+        this.speechOpen = false;
         if (this.manageInternalSpeechState) {
           internalSpeechState.setSpeaking(false);
         }
@@ -1802,6 +1833,7 @@ export class ResetSTTLogic {
     this.stopMicTimer();
     this.commitCurrentSession();
     this.fillerManager?.cancelForFinalTranscript();
+    this.endOpenSpeech();
     if (this.manageInternalSpeechState) {
       internalSpeechState.setSpeaking(false);
     }
@@ -1977,12 +2009,15 @@ export class ResetSTTLogic {
       } else {
         this.currentSessionFinals = [];
         this.currentInterim = "";
-        this.processedFinalCount = 0;
       }
+      // A new session has a new result list.
+      this.processedFinalCount = 0;
 
       this.micOnTime = 0;
       this.restartCount = 0;
       this.lastWasFinal = false;
+      this.firstResultOwed = true;
+      this.speechOpen = false;
       this.lastResultTime = 0;
       this.silenceAutoStopScheduled = false;
       this.consecutiveErrors = 0;
@@ -2054,7 +2089,14 @@ export class ResetSTTLogic {
    *   event, and `isListeningActive()` is false meanwhile.
    */
   public stop(options?: { lastResultWaitMs?: number }): void {
-    if (!this.isListening) return;
+    if (!this.isListening) {
+      // Paused: no session is open, but the transcript kept by the pause
+      // has not been sent yet, and the pause is over.
+      if (!this.micPaused) return;
+      this.micPaused = false;
+      this.emitStopped();
+      return;
+    }
 
     try {
       this.clearFreezeCheckTimer();
@@ -2088,6 +2130,7 @@ export class ResetSTTLogic {
       // transcript before emitting.
       this.commitCurrentSession();
       this.stopBrowserSession();
+      this.endOpenSpeech();
       this.emitStopped();
     } catch (error) {
       this.onLog(`Failed to stop: ${error}`, "error");
@@ -2130,6 +2173,7 @@ export class ResetSTTLogic {
           : `[STT] Not waiting for the recogniser to close any longer (${waited} ms) — ${what}`,
       "info",
     );
+    this.endOpenSpeech();
     try {
       this.emitStopped();
     } catch (error) {
@@ -2188,6 +2232,7 @@ export class ResetSTTLogic {
     this.silenceAutoStopScheduled = true;
     this.stopMicTimer();
     this.stopBrowserSession();
+    this.endOpenSpeech();
 
     const preserved = this.committedTranscript.trim();
     try {
@@ -2225,6 +2270,16 @@ export class ResetSTTLogic {
     this.isListening = false;
     this.stopMicTimer();
     this.releaseManagedMicrophone();
+    // A pause ends here too: a later `stop()` has no transcript to send.
+    this.micPaused = false;
+    // No callback from a destroyed object, but the page's speaking state
+    // must not stay set for an utterance that will never end.
+    if (this.speechOpen) {
+      this.speechOpen = false;
+      if (this.manageInternalSpeechState) {
+        internalSpeechState.setSpeaking(false);
+      }
+    }
 
     // Cleanup filler manager
     if (this.fillerManager) {
