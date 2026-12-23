@@ -7,6 +7,7 @@ import {
   scorecard,
   wroteInstead,
   scoreTry,
+  sayingsOfTry,
   scriptFor,
   stepsOf,
   STOP_QUESTION,
@@ -289,6 +290,34 @@ describe("voice check: how often the tester spoke", () => {
     expect(sayings(readings([[1000, 1200], [1400, 1600]]), 0.05)).toEqual([1000]);
     expect(sayings(readings([[1000, 1200], [1520, 1700]]), 0.05)).toEqual([1000, 1520]);
     expect(sayings(readings([[1000, 1020], [3000, 3200]]), 0.05)).toEqual([3000]);
+  });
+
+  // [from, to, level] at the microphone, from 2 s before the cue.
+  const room = (sounds: [number, number, number][]): number[][] => {
+    const out: number[][] = [];
+    for (let t = -2000; t < 6000; t += 20) out.push([t, 0, sounds.find(([from, to]) => t >= from && t < to)?.[2] ?? 0.0001]);
+    return out;
+  };
+
+  it("leaves room sounds far under the word out of a quiet answer", () => {
+    // The threshold of 23 December 2026: -58 dB. The word at -14 dB, the room at -40 and -31 dB.
+    const readings = room([[600, 900, 0.2], [2000, 2100, 0.01], [3000, 4100, 0.028]]);
+    expect(sayings(readings, 0.00126)).toEqual([600, 2000, 3000]);
+    expect(sayingsOfTry("quiet", readings, 0.00126)).toEqual([600]);
+    // Within 12 dB it is still a second saying.
+    expect(sayingsOfTry("quiet", room([[600, 900, 0.2], [2000, 2200, 0.06]]), 0.00126)).toEqual([600, 2000]);
+    expect(sayingsOfTry("quiet", room([]), 0.00126)).toEqual([]);
+  });
+
+  it("keeps a sound from before the cue, and does not measure the word against it", () => {
+    expect(sayingsOfTry("quiet", room([[-1500, -1000, 0.01], [600, 900, 0.2]]), 0.00126)).toEqual([-1500, 600]);
+    expect(sayingsOfTry("quiet", room([[-1500, -1000, 0.5], [600, 900, 0.05]]), 0.00126)).toEqual([-1500, 600]);
+  });
+
+  it("counts a soft first saying over the assistant, so that a louder second one earns no hit", () => {
+    const readings = room([[600, 900, 0.02], [2000, 2300, 0.2]]);
+    expect(sayingsOfTry("stop", readings, 0.00126)).toEqual([600, 2000]);
+    expect(sayingsOfTry("silent", readings, 0.00126)).toEqual([600, 2000]);
   });
 
   const stop = step("stop", "Stop");
