@@ -583,6 +583,12 @@ export class ResetSTTLogic {
   private freezeCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private sessionStartTime: number = 0;
   private static readonly FREEZE_RESTART_STALL_MS = 2000;
+  /**
+   * A session that ends this soon after its last result ended in the
+   * middle of speech. Shorter than the freeze guard's wait, which closes a
+   * session only after two seconds without a result.
+   */
+  private static readonly MID_SPEECH_WINDOW_MS = 1500;
 
   constructor(
     onLog: LogCallback,
@@ -1268,6 +1274,9 @@ export class ResetSTTLogic {
     this.browserSessionLive = false;
     this.browserSessionClosing = false;
     this.browserSessionStartedAt = Date.now();
+    // The freeze guard goes by the age of the session that is open: one
+    // opened by a silent restart is as new as one opened by `start()`.
+    this.sessionStartTime = this.browserSessionStartedAt;
     if (!this.readyPending) {
       // Nobody asked for this session: it is one of the silent restarts.
       this.readyPending = true;
@@ -1848,6 +1857,11 @@ export class ResetSTTLogic {
     if (this.isRecognitionRunning) return;
 
     const requestedAt = Date.now();
+    // Read before the session is folded away below.
+    const endedMidSpeech =
+      this.currentInterim.trim().length > 0 ||
+      (this.lastResultTime > 0 &&
+        requestedAt - this.lastResultTime < ResetSTTLogic.MID_SPEECH_WINDOW_MS);
     this.restartCount++;
     this.isRestarting = true;
     this.isAutoRestarting = true;
@@ -1882,7 +1896,10 @@ export class ResetSTTLogic {
     // and reset the per-session high-water mark so the next session starts
     // with fresh result indices.
     this.commitCurrentSession();
-    this.sessionFollowsSilentRestart = true;
+    // Text can only arrive twice across the join when the old session ended
+    // while the speaker was talking. After a quiet stretch, a line that
+    // comes again is the speaker saying it again.
+    this.sessionFollowsSilentRestart = endedMidSpeech;
 
     // Small delay avoids tight restart loops if the browser is flaky.
     setTimeout(() => {
