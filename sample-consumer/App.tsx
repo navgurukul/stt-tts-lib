@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  getOnDeviceRecognitionStatus,
   useSpeechToSpeech,
   useSpeechToText,
   useTextToSpeech,
@@ -54,8 +55,47 @@ function DemoApp() {
   const [activeSttMode, setActiveSttMode] = useState<"vad" | "manual">("vad");
   const [manualAwaitingResume, setManualAwaitingResume] = useState(false);
 
+  const [sttOnDevice, setSttOnDevice] = useState<"off" | "prefer" | "require">("off");
+  const [sttMicrophone, setSttMicrophone] = useState<"browser" | "managed">("browser");
+  const [sttSetup, setSttSetup] = useState("");
+  const [sttLanguage, setSttLanguage] = useState("en-US");
+  const [sttPackStatus, setSttPackStatus] = useState("");
+
+  // Language packs differ by browser and operating system, so ask this one.
+  useEffect(() => {
+    let cancelled = false;
+    setSttPackStatus("");
+    void getOnDeviceRecognitionStatus(sttLanguage).then((status) => {
+      if (!cancelled) setSttPackStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sttLanguage]);
+
   const stt = useSpeechToText({
     onLog: (msg, level) => log(`[STT] ${msg}`, level || "info"),
+    onError: (error) => {
+      setSttSetup(`Stopped: ${error.message}`);
+      log(`[STT] ${error.code}: ${error.message}`, "error");
+    },
+    onRecognitionSetup: (setup) => {
+      const where = setup.onDevice
+        ? "on this device"
+        : `browser default (language pack: ${setup.onDeviceStatus})`;
+      setSttSetup(`Processing: ${where} · Microphone: ${setup.microphone}`);
+    },
+    onListeningReady: (info) => {
+      log(
+        `[STT] Browser is listening: ${info.delayMs} ms after ${
+          info.restart ? "a silent restart" : "start"
+        }${info.onDevice ? " (on-device)" : ""}`,
+        "success",
+      );
+    },
+    onListeningInterrupted: () => {
+      log("[STT] Browser stopped listening; reopening", "info");
+    },
   });
 
   const tts = useTextToSpeech();
@@ -285,13 +325,17 @@ function DemoApp() {
 
   const startStt = useCallback(() => {
     log("Starting Speech-to-Text...", "info");
+    setSttSetup("");
     stt.startTranscription({
       continueOnSilence: true,
       silenceThresholdMs: 5000,
       preserveTranscriptOnStart: false,
+      language: sttLanguage,
+      onDeviceRecognition: sttOnDevice,
+      microphone: sttMicrophone,
     });
-    log("✓ Listening started", "success");
-  }, [log, stt.startTranscription]);
+    log(`Start asked for (${sttLanguage}); waiting for the browser`, "info");
+  }, [log, stt.startTranscription, sttLanguage, sttOnDevice, sttMicrophone]);
 
   const stopStt = useCallback(() => {
     stt.stopTranscription();
@@ -443,8 +487,17 @@ function DemoApp() {
       {tab === "stt" && (
         <SttPanel
           listening={stt.listening}
+          ready={stt.listeningReady}
+          language={sttLanguage}
+          packStatus={sttPackStatus}
+          onLanguageChange={setSttLanguage}
           transcript={stt.transcript}
           heardWords={stt.words}
+          onDevice={sttOnDevice}
+          microphone={sttMicrophone}
+          setup={sttSetup}
+          onOnDeviceChange={setSttOnDevice}
+          onMicrophoneChange={setSttMicrophone}
           onStart={startStt}
           onStop={stopStt}
         />

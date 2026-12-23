@@ -766,6 +766,14 @@ export function createSpeechToSpeechControls(
       preserveTranscriptOnStart: stsConfig.stt.preserveTranscriptOnStart,
       transcriptDedupe: stsConfig.stt.transcriptDedupe,
       cumulativeFinals: stsConfig.stt.cumulativeFinals,
+      onDeviceRecognition: stsConfig.stt.onDeviceRecognition,
+      onDeviceQuality: stsConfig.stt.onDeviceQuality,
+      onDevicePackWaitMs: stsConfig.stt.onDevicePackWaitMs,
+      microphone: stsConfig.stt.microphone,
+      microphoneConstraints: stsConfig.stt.microphoneConstraints,
+      onRecognitionSetup: (setup) => handlers.onRecognitionSetup?.(setup),
+      onListeningReady: (info) => handlers.onListeningReady?.(info),
+      onListeningInterrupted: () => handlers.onListeningInterrupted?.(),
       audioTrack: sharedMicrophone
         ? () => micVad?.getAudioTrack?.() ?? null
         : undefined,

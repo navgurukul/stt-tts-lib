@@ -11,10 +11,26 @@ import type {
   TurnCheckEvent,
   VADControllerOptions,
 } from "../stt/vad-controller.js";
-import type { SpeechRecognitionFailure } from "../stt/stt-logic.js";
+import type {
+  ListeningReadyInfo,
+  RecognitionMicrophone,
+  RecognitionSetup,
+  SpeechRecognitionFailure,
+} from "../stt/stt-logic.js";
+import type {
+  OnDeviceRecognitionMode,
+  OnDeviceRecognitionQuality,
+  OnDeviceRecognitionStatus,
+} from "../stt/recognition-capabilities.js";
 import type { TranscriptDedupeMode } from "../stt/transcript-merge.js";
 
 export type {
+  ListeningReadyInfo,
+  OnDeviceRecognitionMode,
+  OnDeviceRecognitionQuality,
+  OnDeviceRecognitionStatus,
+  RecognitionMicrophone,
+  RecognitionSetup,
   SmartTurnOptions,
   SpeechRecognitionFailure,
   TranscriptDedupeMode,
@@ -56,6 +72,32 @@ export interface SpeechToTextInitConfig {
   /** BCP-47 language tag for Web Speech (default: `en-US`). */
   language?: string;
   /**
+   * Where the browser turns speech into text. Default `"off"`: the browser
+   * decides (a web service in Chrome). `"prefer"`: on the device when the
+   * browser and language allow it. `"require"`: on the device only, and
+   * listening fails with `on-device-unavailable` otherwise.
+   */
+  onDeviceRecognition?: OnDeviceRecognitionMode;
+  /** Passed to the browser when checking for and installing the language pack. */
+  onDeviceQuality?: OnDeviceRecognitionQuality;
+  /**
+   * With `"prefer"`: how long `start` waits for the language pack before
+   * this session uses the browser's default recogniser. Default 1500.
+   * `0` never waits, so the session is on-device only if the browser
+   * already reports the pack as available. Ignored by `"require"`.
+   */
+  onDevicePackWaitMs?: number;
+  /**
+   * Experimental. `"managed"`: the library opens the microphone with echo
+   * cancellation and gives that feed to recognition. Only takes effect
+   * when the session is on-device (see `onDeviceRecognition`) on desktop
+   * Chrome / Edge 135+; otherwise the browser's own feed is used.
+   * Default `"browser"`: the browser's own feed.
+   */
+  microphone?: "browser" | "managed";
+  /** Overrides the audio constraints used by `microphone: "managed"`. */
+  microphoneConstraints?: MediaTrackConstraints;
+  /**
    * When `true`, a new {@link SpeechToTextControls.startTranscription} keeps
    * text from prior stops on the same STT instance; only the in-flight session
    * buffers reset. When `false` (default), each start clears all transcript state.
@@ -90,6 +132,32 @@ export interface SpeechToSpeechSttConfig {
   transcriptDedupe?: TranscriptDedupeMode;
   /** See {@link SpeechToTextInitConfig.cumulativeFinals}. Default `false`. */
   cumulativeFinals?: boolean;
+  /**
+   * Where the browser turns speech into text. Default `"off"`: the browser
+   * decides (a web service in Chrome). `"prefer"`: on the device when the
+   * browser and language allow it. `"require"`: on the device only, and
+   * listening fails with `on-device-unavailable` otherwise.
+   */
+  onDeviceRecognition?: OnDeviceRecognitionMode;
+  /** Passed to the browser when checking for and installing the language pack. */
+  onDeviceQuality?: OnDeviceRecognitionQuality;
+  /**
+   * With `"prefer"`: how long `start` waits for the language pack before
+   * this session uses the browser's default recogniser. Default 1500.
+   * `0` never waits, so the session is on-device only if the browser
+   * already reports the pack as available. Ignored by `"require"`.
+   */
+  onDevicePackWaitMs?: number;
+  /**
+   * Experimental. `"managed"`: the library opens the microphone with echo
+   * cancellation and gives that feed to recognition. Only takes effect
+   * when the session is on-device (see `onDeviceRecognition`) on desktop
+   * Chrome / Edge 135+; otherwise the browser's own feed is used.
+   * Default `"browser"`: the browser's own feed.
+   */
+  microphone?: "browser" | "managed";
+  /** Overrides the audio constraints used by `microphone: "managed"`. */
+  microphoneConstraints?: MediaTrackConstraints;
   vad?: SpeechToSpeechVadConfig;
   /**
    * `vad` mode: keep the recogniser open while the conversation waits for
@@ -147,6 +215,24 @@ export interface SpeechToTextHandlers {
    * already stopped; `onFinalTranscript` is not called.
    */
   onError?: (error: SpeechRecognitionFailure) => void;
+  /**
+   * What listening is actually using: on-device or not, and which
+   * microphone feed. Fires once when first known, then only on a change.
+   */
+  onRecognitionSetup?: (setup: RecognitionSetup) => void;
+  /**
+   * The browser has actually started listening: after a start, a resume,
+   * and each silent restart. Starting returns before this, and the browser
+   * can take seconds to get there (on-device recognition especially), so
+   * show "listening" from here. `delayMs` is how long it took.
+   */
+  onListeningReady?: (info: ListeningReadyInfo) => void;
+  /**
+   * The browser stopped listening while listening carries on (its session
+   * ended and the next is being opened). Nothing is heard until the next
+   * `onListeningReady`.
+   */
+  onListeningInterrupted?: () => void;
 }
 
 export interface SpeechToTextControls {
@@ -359,6 +445,16 @@ export interface SpeechToSpeechHandlers {
    * microphone: `not-allowed`, `audio-capture` or `vad-failed`.
    */
   onError?: (error: SpeechRecognitionFailure) => void;
+  /** See {@link SpeechToTextHandlers.onRecognitionSetup}. */
+  onRecognitionSetup?: (setup: RecognitionSetup) => void;
+  /**
+   * See {@link SpeechToTextHandlers.onListeningReady}. In `vad` mode
+   * recognition opens when the voice detector hears speech, so this fires
+   * once per utterance and `delayMs` is how much of its start was missed.
+   */
+  onListeningReady?: (info: ListeningReadyInfo) => void;
+  /** See {@link SpeechToTextHandlers.onListeningInterrupted}. */
+  onListeningInterrupted?: () => void;
   /**
    * Prefer consumer-owned chat history for filler LLM context.
    * When omitted, the SDK keeps the last `maxHistoryTurns` turns internally.
