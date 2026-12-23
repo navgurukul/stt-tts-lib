@@ -17,6 +17,9 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
   const controlsRef = useRef<SpeechToTextControls | null>(null);
 
   const [listening, setListening] = useState(false);
+  // True once the browser reports that it is really listening. `listening`
+  // turns true as soon as a start is asked for, which can be seconds earlier.
+  const [listeningReady, setListeningReady] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [words, setWords] = useState<string[]>([]);
 
@@ -40,6 +43,11 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
         },
         onFinalTranscript: (text) => {
           setTranscript(text);
+          // A final transcript means listening has stopped, including when
+          // the library stopped it itself after a silence. Without this the
+          // hook kept saying `listening: true` after a silence-triggered stop.
+          setListening(false);
+          setListeningReady(false);
           handlersRef.current.onFinalTranscript?.(text);
         },
         onSpeakingChange: (speaking) => {
@@ -53,7 +61,19 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
           // Recognition has stopped for good, so the hook must not keep
           // reporting `listening: true`.
           setListening(false);
+          setListeningReady(false);
           handlersRef.current.onError?.(error);
+        },
+        onRecognitionSetup: (setup) => {
+          handlersRef.current.onRecognitionSetup?.(setup);
+        },
+        onListeningReady: (info) => {
+          setListeningReady(true);
+          handlersRef.current.onListeningReady?.(info);
+        },
+        onListeningInterrupted: () => {
+          setListeningReady(false);
+          handlersRef.current.onListeningInterrupted?.();
         },
       };
 
@@ -67,7 +87,11 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
 
   const startTranscription = useCallback(
     (init?: SpeechToTextInitConfig) => {
-      wireControls(init).startTranscription();
+      const controls = wireControls(init);
+      // A second start while already listening does nothing in the library,
+      // so it must not clear the flag either.
+      if (!controls.isListening()) setListeningReady(false);
+      controls.startTranscription();
       setListening(true);
     },
     [wireControls],
@@ -76,6 +100,7 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
   const stopTranscription = useCallback(() => {
     const text = (controlsRef.current ?? wireControls()).stopTranscription();
     setListening(false);
+    setListeningReady(false);
     setTranscript(text);
     return text;
   }, [wireControls]);
@@ -88,6 +113,7 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
 
   const pauseMicrophone = useCallback(() => {
     (controlsRef.current ?? wireControls()).pauseMicrophone();
+    setListeningReady(false);
   }, [wireControls]);
 
   const resumeMicrophone = useCallback(() => {
@@ -98,6 +124,7 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
     controlsRef.current?.destroyTranscription();
     controlsRef.current = null;
     setListening(false);
+    setListeningReady(false);
     setTranscript("");
     setWords([]);
   }, []);
@@ -112,6 +139,7 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
 
   return {
     listening,
+    listeningReady,
     transcript,
     words,
     startTranscription,

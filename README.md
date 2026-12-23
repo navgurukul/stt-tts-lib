@@ -97,7 +97,7 @@ No VAD, no TTS. Best for note-taking or forms where the user explicitly starts/s
 | `language`                  | `en-US` | Web Speech BCP-47 tag.                                                                                       |
 | `preserveTranscriptOnStart` | `false` | On a **new** `startTranscription()` on the same hook instance, keep text from prior `stopTranscription()` and append. Set via `initializeSpeechToText()` once; avoid passing a new `init` on every start (that recreates the STT instance). |
 
-**Returns:** `listening`, `transcript`, `words`, `startTranscription(init?)`, `stopTranscription()`, `pauseMicrophone()`, `resumeMicrophone()`, `clearTranscription()`, `destroyTranscription()`.
+**Returns:** `listening`, `listeningReady`, `transcript`, `words`, `startTranscription(init?)`, `stopTranscription()`, `pauseMicrophone()`, `resumeMicrophone()`, `clearTranscription()`, `destroyTranscription()`.
 
 `pauseMicrophone` / `resumeMicrophone` stop and restart Web Speech without a final transcript (transcript kept). Used for STT-only flows; STS exposes the same on `useSpeechToSpeech`.
 
@@ -814,6 +814,76 @@ await tts.initialize({
 });
 ```
 
+### On-device recognition — `onDeviceRecognition`
+
+By default Chrome sends the audio to a web service to turn it into text, so recognition needs the internet and speech leaves the device. Chrome and Edge 139+ can also do it on the device, once a language pack is installed.
+
+```ts
+stt.startTranscription({ language: "en-US", onDeviceRecognition: "prefer" });
+```
+
+| Value             | Behaviour                                                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `"off"` (default) | The browser decides. Same as every earlier version.                                                                                   |
+| `"prefer"`        | On the device when the browser and language allow it. Otherwise, and if on-device recognition fails mid-session, the browser default. |
+| `"require"`       | On the device only. If that is not possible, listening stops with `onError` code `on-device-unavailable`. Audio is never sent out.    |
+
+Things to know:
+
+- **First use downloads a language pack.** Browsers only start that download from a click or key press, so call `startTranscription()` from one. With `"prefer"` the library waits up to 1.5 seconds and then carries on with the browser default; the download continues and the next start uses it. Change that wait with `onDevicePackWaitMs`. A larger value keeps more first sessions on the device but makes the first start slower. `0` never waits, so a session is on-device only when the browser already reports the pack as available; a browser may report an installed pack as "downloadable" until it has been asked for, so `0` can cost you the first session of a page load. With `"require"` it waits for the download.
+- **Languages are limited, and the list depends on the platform.** Chrome 159 offered packs for `en-US` and `en-IN` on both Windows and macOS. For `hi-IN` the same Chrome version reported `"unavailable"` on Windows and `"downloadable"` on macOS. So do not hard-code a list; ask the user's own browser before showing the option: `await getOnDeviceRecognitionStatus("hi-IN")` returns `"available"`, `"downloadable"`, `"downloading"`, `"unavailable"` or `"unsupported"`.
+- **`onRecognitionSetup`** tells you what a session ended up using: `{ onDevice, onDeviceStatus, microphone }`. Use it to show "works offline" or "language pack downloading".
+- **It starts more slowly.** With a real microphone on Chrome 159 (macOS) the on-device recogniser took about 3 seconds to begin listening, and words spoken before that were lost. `startTranscription()` returns at once either way, so show "listening" from `onListeningReady` (below), not from the call.
+- Accuracy can differ from the web service. Compare on your own users' speech before making it the default. One small real-microphone check (8 sentences, `en-IN`, Chrome 159 on macOS) gave 18.5% word errors on the device against 22% for the web service, and neither kept a Hinglish sentence.
+
+Set it on `startTranscription({ ... })` / `initializeSpeechToText`, or on `stt` in the speech-to-speech config.
+
+### When the browser is really listening — `onListeningReady`
+
+`startTranscription()` returns before the browser has started listening. Usually the gap is short, but it can be seconds: on-device recognition warming up, a microphone permission prompt the user has not answered, or a slow device. Anything said in the gap is not heard.
+
+```tsx
+const stt = useSpeechToText({
+  onListeningReady: ({ delayMs, restart, onDevice }) => {
+    // The browser reported that it is listening, delayMs after the start.
+  },
+});
+
+// stt.listening      — a start was asked for
+// stt.listeningReady — the browser is listening; show "speak now" from this
+```
+
+It fires once for each start and resume, and after each of the library's silent restarts (`restart: true`). `delayMs` is the time nothing was heard: from the start or resume, or for a restart from the moment the previous browser session ended. It is not called if listening is stopped, or fails, before the browser gets there, and a second `startTranscription()` while already listening does nothing.
+
+Browsers end a recognition session by themselves every so often (after a silence, or about once a minute), and the library opens the next one. **`onListeningInterrupted`** fires when that happens and `onListeningReady` follows when the browser is listening again; `listeningReady` is `false` in between. With the web service the gap is short. If you see long gaps (`restart: true` with a large `delayMs`), words are being lost mid-session. `useSpeechToSpeech` takes the same handler; in `vad` mode recognition opens when the voice detector hears speech, so it fires once per utterance and `delayMs` shows how much of the start of each utterance the recogniser missed.
+
+### Managed microphone — `microphone: "managed"` (experimental)
+
+Normally the browser opens its own microphone feed for recognition, and the page cannot configure it. With `microphone: "managed"` the library opens the microphone itself with echo cancellation, noise suppression and gain control, and hands that feed to recognition. Override the settings with `microphoneConstraints`.
+
+```ts
+stt.startTranscription({
+  language: "en-US",
+  onDeviceRecognition: "prefer",
+  microphone: "managed",
+});
+```
+
+**It only takes effect together with on-device recognition**, on desktop Chrome or Edge 135+. Tested on Chrome 159 (Windows) with a recorded clip:
+
+| Session                         | A supplied feed gives                                      |
+| ------------------------------- | ---------------------------------------------------------- |
+| On-device (`en-US` pack)        | The right text.                                            |
+| Chrome's web service (default)  | Empty text. Mozilla's own audio-track demo does the same.  |
+
+The same real-microphone check, with a video playing on the speakers, gave 25% word errors with the managed feed, no better than without it. Treat this option as unproven for echo until someone measures a benefit.
+
+So the library uses the managed feed only when the session is actually on-device. In every other case (on-device off, no language pack, Android, an older browser, or `"prefer"` falling back mid-session) it uses the browser's own microphone and does not open a second feed. `onRecognitionSetup` reports which one a session got. As a safety net, a managed feed that returns two empty results and no text at all is also dropped.
+
+**With the shared microphone.** Speech-to-speech in `vad` mode already starts each Web Speech session on a copy of the VAD's microphone track (`sharedMicrophone`, on by default on desktop). There the managed microphone is not opened: the VAD's stream has echo cancellation on, and a second microphone would undo the sharing. `onRecognitionSetup` then reports `"browser"`. On that path Chrome's web service does return text for a live microphone track (Chrome 159, Windows and macOS); the empty text in the table above was measured with a recorded clip as the feed. Whether a managed feed would also work with the web service has not been measured.
+
+It is marked experimental because it has only been tested with a recorded clip on one browser, not with a real microphone and a speaker playing at the same time, which is the case it is meant for.
+
 ### Console logging — `setSpeechLogLevel`
 
 The library prints only warnings and errors to the console by default, and never the transcript. To see the detailed trace while debugging:
@@ -846,6 +916,7 @@ Detailed walkthrough: [Quick Start](#quick-start). Types: import from `speech-to
 | Return field             | Description                                  |
 | ------------------------ | -------------------------------------------- |
 | `listening`              | React state while Web Speech is active       |
+| `listeningReady`         | The browser has reported that it is listening, and has not stopped since (see `onListeningReady`) |
 | `transcript`             | Latest interim/final text (mirrors handlers) |
 | `words`                  | Heard words from `onWordsUpdate`             |
 | `startTranscription(init?)` | Start; optional `SpeechToTextInitConfig`     |
@@ -1110,6 +1181,7 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 | Transcript stops (STT hook)        | With `continueOnSilence: true`, Web Speech may rotate silently — use `onInterimTranscript` for live UI; final needs `stopTranscription()`.                    |
 | `onFinalTranscript` never fires    | **STT:** `continueOnSilence: true` → call `stopTranscription()`; `false` → speak first, then wait `silenceThresholdMs` after last result. **STS `vad`:** VAD end of utterance. **STS `manual`:** call `pauseTranscription()` or `stopTranscription()`. |
 | Duplicated words in final          | Fixed in v0.1.5. If you still see duplicates on a device, set `transcriptDedupe: "aggressive"` (see [Repeated words](#repeated-words--transcriptdedupe)) and report the browser. |
+| Works only with internet           | Chrome's default recognition is a web service. Try `onDeviceRecognition: "prefer"` (see [On-device recognition](#on-device-recognition--ondevicerecognition)); it needs Chrome / Edge 139+ and a language pack for the language. |
 | Repeated words are missing         | Versions up to 1.0.10 collapsed every repeat ("no no no" → "no"). Later versions keep them by default (`transcriptDedupe: "boundary"`).                    |
 | Listening stops with no transcript | Handle `onError` — the microphone was denied or missing, or the browser kept failing (see [Recognition errors](#recognition-errors--onerror)).             |
 
@@ -1206,6 +1278,11 @@ Working on this repo with Claude Code: `.claude/settings.json` sets the model to
   - A false alarm cancels fillers not yet made and removes those already queued for it. (One being synthesised at that moment can still play.)
   - A lone short word ("no", "stop", "wait") can now be noticed by the voice detector: in a conversation `vad.minSpeechMs` defaults to 250 instead of 400; set it to 400 for the old behaviour. Over loudspeakers the recogniser still misses the word itself, so on its own it pauses the assistant and does not stop it (see **How fast it reacts** above).
   - New: `interruptWords` (extra single words that interrupt), Hindi stop words built in, `player.discardAgentAudio()`, `player.discardFillers()` and `player.getAgentQueueSize()`. Chinese, Japanese and Thai, written without spaces, are split into words where the browser has `Intl.Segmenter`.
+- **`onDeviceRecognition`** (`"off"` default, `"prefer"`, `"require"`): process speech on the device in Chrome / Edge 139+ instead of a web service. `getOnDeviceRecognitionStatus()` and `installOnDeviceRecognition()` check and install the language pack. New `onRecognitionSetup` handler reports what a session is using. New `onError` code `on-device-unavailable`.
+- **`onListeningReady`** and **`onListeningInterrupted`** on `useSpeechToText` / `useSpeechToSpeech`, and **`listeningReady`** on the STT hook: the browser has actually started listening (with how long it took), or has stopped while a restart is under way. Starting returns earlier than that, by seconds for on-device recognition.
+- The STT hook's `listening` goes back to `false` when the library stops by itself after a silence (`continueOnSilence: false`); it used to stay `true`.
+- **`onDevicePackWaitMs`**: how long `"prefer"` waits for a language pack (default 1500, as before).
+- **`microphone: "managed"`** (experimental): recognise from an echo-cancelled feed the library opens. Used only for on-device sessions on desktop Chrome / Edge 135+, because Chrome's web service returns no text for a supplied feed; otherwise the browser's own microphone is used.
 - **`speech-to-speech/core`**: the same API without the hooks, for apps that do not use React. The main entry is unchanged.
 - All entry points (`speech-to-speech`, `/core`, `/react`, `/stt`, `/tts`, ESM and CJS) now share one audio queue, runtime and speech state. Previously each had its own copy.
 - **`setSpeechLogLevel`**: the console now shows only warnings and errors by default, and never the transcript. Use `"debug"` for the previous output.
