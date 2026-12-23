@@ -601,6 +601,12 @@ export function createSpeechToSpeechControls(
   let outputHeardAt = 0;
   /** How long ago the speech the echo guard has just judged began. */
   let speechBeganAgoMs = 0;
+  /** What the echo guard's last opinion went by: words for a log line. */
+  let echoGuardWhy = "";
+  /** Since when no frames have come from the microphone during the echo watch. null: they are coming. */
+  let micFramesMissingSince: number | null = null;
+  /** The last stretch without microphone frames during the echo watch: how long, and when it ended. */
+  let lastMicFrameGap: { ms: number; endedAt: number } | null = null;
   const sdkHistory: SpeechConversationTurn[] = [];
 
   let micVad: VADController | null = speechRuntime.vad;
@@ -1364,6 +1370,8 @@ export function createSpeechToSpeechControls(
     if (echoTimer) clearInterval(echoTimer);
     echoTimer = null;
     echoSuspected = false;
+    micFramesMissingSince = null;
+    lastMicFrameGap = null;
     echoGuard?.clearLevels();
   };
 
@@ -1378,6 +1386,9 @@ export function createSpeechToSpeechControls(
     if (over !== null) {
       // Louder for 150 ms, measured over a window of 400.
       speechBeganAgoMs = 400;
+      echoGuardWhy = over
+        ? "the microphone was louder than the echo for 150 ms"
+        : "the microphone was not louder than the echo for 150 ms";
       return over;
     }
     // The assistant is silent at the moment. The room, and the VAD, are
@@ -1385,10 +1396,37 @@ export function createSpeechToSpeechControls(
     // after that is the user's.
     const quietFrom = outputHeardAt + echoGuard.lagMs() + ECHO_TAIL_MS;
     const now = Date.now();
-    if (now < quietFrom) return false;
+    if (now < quietFrom) {
+      echoGuardWhy = `nothing to compare with: the assistant's level could not be set against the microphone's, and it sounded ${now - outputHeardAt} ms ago`;
+      return false;
+    }
     speechBeganAgoMs = now - quietFrom;
     // The VAD itself reports speech a frame or two short of minSpeechMs.
-    return (micVad?.getSpeechMsSince?.(quietFrom) ?? 0) >= minSpeechMs * 0.8;
+    const spoken = (micVad?.getSpeechMsSince?.(quietFrom) ?? 0) >= minSpeechMs * 0.8;
+    echoGuardWhy = spoken
+      ? "enough speech since the assistant's last words died away"
+      : "too little speech since the assistant's last words died away";
+    return spoken;
+  };
+
+  /**
+   * What the echo guard had to go on, for the line that says it ignored a
+   * sound. A result file must explain itself: on a Bluetooth headset the
+   * guard ignored a tester's loud word in 13 of 24 tries, and the line
+   * that said so gave no number (issue 30).
+   */
+  const echoGuardNumbers = (): string => {
+    if (!echoGuard) return "";
+    const n = echoGuard.numbers();
+    const dB = (value: number | null) => (value === null ? "not known" : `${value} dB`);
+    const now = Date.now();
+    const frames =
+      micFramesMissingSince !== null
+        ? `no microphone frames for ${now - micFramesMissingSince} ms`
+        : lastMicFrameGap
+          ? `microphone frames last missing for ${lastMicFrameGap.ms} ms, ${now - lastMicFrameGap.endedAt} ms ago`
+          : "microphone frames never missing";
+    return `${echoGuardWhy}; microphone ${dB(n.micDb)}, echo expected ${dB(n.echoDb)}, louder for ${n.louderForMs} ms, delay ${n.lagMs} ms, learnt from ${n.learntFrom} samples, ${n.samples} in this stretch; ${frames}`;
   };
 
   const echoTick = () => {
@@ -1404,7 +1442,12 @@ export function createSpeechToSpeechControls(
       // not silence: nothing can be learnt from it, and the two series are
       // no longer lined up.
       echoGuard!.clearLevels();
+      if (vadListeningActive && micFramesMissingSince === null) micFramesMissingSince = now;
     } else {
+      if (micFramesMissingSince !== null) {
+        lastMicFrameGap = { ms: now - micFramesMissingSince, endedAt: now };
+        micFramesMissingSince = null;
+      }
       // Sampled through pauses too, so that the levels stay lined up in time.
       echoGuard!.sample(levels.mic, levels.out);
       if (echoGuard!.userOverEcho() === true) voiceEvidenceAt = now;
@@ -1412,7 +1455,10 @@ export function createSpeechToSpeechControls(
 
     if (echoSuspected && !turnOpen && !micPaused && userIsSpeaking() === true) {
       echoSuspected = false;
-      log("[Echo guard] The user is speaking — taking it as speech", "info");
+      log(
+        `[Echo guard] The user is speaking — taking it as speech (${echoGuardNumbers()})`,
+        "info",
+      );
       // They began before now: the words heard since then are theirs.
       acceptVoiceStart(speechBeganAgoMs);
     }
@@ -2048,7 +2094,10 @@ export function createSpeechToSpeechControls(
       // user, as far as can be told. The VAD reports no second start while
       // this stretch of speech lasts, so the watch keeps looking.
       echoSuspected = true;
-      log("[Echo guard] Speech no louder than the assistant's echo — ignored", "info");
+      log(
+        `[Echo guard] Speech no louder than the assistant's echo — ignored (${echoGuardNumbers()})`,
+        "info",
+      );
       return;
     }
     // Speech over a reply that the echo guard did not put down to the echo.

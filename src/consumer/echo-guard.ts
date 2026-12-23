@@ -182,6 +182,37 @@ export class EchoGuard {
     return this.louderFor >= SUSTAINED;
   }
 
+  /**
+   * The numbers behind the guard's opinion at this moment, for a log line:
+   * what it was given and what it made of it. Decides nothing.
+   * `micDb`: the microphone's level, smoothed as the guard uses it.
+   * `echoDb`: the level the echo alone would have, from what the assistant
+   * played and how much of it has reached the microphone so far.
+   * Either is null when the guard has nothing to work it out from.
+   */
+  numbers(): {
+    micDb: number | null;
+    echoDb: number | null;
+    louderForMs: number;
+    lagMs: number;
+    learntFrom: number;
+    samples: number;
+  } {
+    const toDb = (level: number) => Math.round(20 * Math.log10(Math.max(level, 1e-6)));
+    const now = this.mic.length - 1;
+    const then = now - this.lag;
+    const coupling = this.coupling();
+    const out = then >= 0 ? power(this.out, then) : null;
+    return {
+      micDb: now >= 0 ? toDb(power(this.mic, now)) : null,
+      echoDb: coupling !== null && out !== null && out >= OUTPUT_SILENT ? toDb(coupling * out) : null,
+      louderForMs: this.louderFor * 50,
+      lagMs: this.lag * 50,
+      learntFrom: this.ratios.length,
+      samples: this.mic.length,
+    };
+  }
+
   /** How late the microphone hears the loudspeaker, in milliseconds (at 50 ms a sample). */
   lagMs(): number {
     return this.lag * 50;

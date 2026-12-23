@@ -227,6 +227,8 @@ export function voiceThreshold(echoDb: number | null, voiceDb: number | null): n
 /** Readings a breath apart are one saying; a single reading is a click. */
 /** Part of the library's log line for a sound the voice detector gave up on while a reply played. */
 export const TOO_SHORT_LOG = "too short for the voice detector";
+/** The start of the library's log line for speech its echo guard took for the assistant's own voice coming back. */
+export const ECHO_IGNORED_LOG = "[Echo guard] Speech no louder than the assistant's echo";
 const SAYING_GAP_MS = 300;
 const SAYING_MIN_READINGS = 2;
 
@@ -710,6 +712,9 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("no reaction", of(group.n, (r) => r.outcome === "no reaction"));
       // The library says when the voice detector called a sound too short. With no such line the detector noticed nothing.
       extra("  of those: a sound too short for the voice detector", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => e.includes(TOO_SHORT_LOG))));
+      // The detector called it speech and the echo guard took it for the assistant's own voice. On a headset there is
+      // no echo, so every one of these is a word the library dropped; the line in the timeline says what it went by.
+      extra("  of those: the echo guard ignored speech after the cue", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => Number(e.split(" ")[0]) >= 0 && e.includes(ECHO_IGNORED_LOG))));
       // Speech frames at the microphone after the cue: the detector's model heard something, whatever was done about it.
       extra("  of those: a short sound was at the microphone", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => Number(e.split(" ")[0]) >= 0 && e.split(" ")[1] === SHORT_SOUND)));
       extra("stopped, but on words other than the ones said", of(group.n, (r) => r.outcome === "stopped on other words"));

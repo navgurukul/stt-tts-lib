@@ -810,6 +810,8 @@ initialize({ stt, tts, echoGuard: false });           // off
 - The first time the assistant speaks, the guard needs about a tenth of a second of its voice before it has an opinion; until then speech is taken as the user's, as before.
 - Where there is an echo, a loud noise during a reply can pause the assistant for a moment (it carries on, as after any sound with no words). Without the guard the echo itself would do that all the time.
 - The guard finds a delay between loudspeaker and microphone of up to 0.8 s. With a slower loudspeaker (some wireless ones) it is of little use; turn it off there.
+- **Measured on 23 December 2026, not yet explained ([issue 30](https://github.com/navgurukul/stt-tts-lib/issues/30)):** on a Bluetooth headset with its own microphone the guard ignored a tester's loud single word in 13 of 24 tries, where there was no echo at all. In about 250 tries over loudspeakers it never did. Whether `echoGuard: false` cures it there has not been tried.
+- The log line for speech the guard ignores (`[Echo guard] Speech no louder than the assistant's echo`) says what it went by: its reason, the microphone's level, the echo it expected, for how long the microphone had been louder, the delay in use, how much it had learnt, and whether frames from the microphone had been missing. The line for speech it takes back as the user's says the same.
 - It compares loudness, nothing else. It has been measured only on a simulated echo with no echo cancellation; how it behaves with a real room and the browser's echo cancellation is not yet known.
 - A player of your own needs `getOutputLevel()` for the guard to work, and `addPlayingChangeListener()` if your app also sets `setPlayingChangeCallback`; without them the guard is off.
 

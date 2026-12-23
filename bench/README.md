@@ -200,7 +200,7 @@ Your voice is personal data and this repository is public. So:
 
 Part 7 is a control for part 3 and runs only when you name it (`--only=7`): the same three words, with the assistant silent. If Chrome writes them there and not over the assistant, it is speaking over the assistant that loses them, not their being short.
 
-Every try's timeline notes each short sound at the microphone (`short-sound 288 ms`), saved or not. Under "no reaction" the scorecard says in how many tries one came after the cue: the detector's model heard something, and the library did nothing with it.
+Every try's timeline notes each short sound at the microphone (`short-sound 288 ms`), saved or not. Under "no reaction" the scorecard says in how many tries one came after the cue: the detector's model heard something, and the library did nothing with it. It also says in how many the echo guard ignored speech after the cue (`the echo guard ignored speech after the cue`): the detector called the word speech and the guard took it for the assistant's own voice. The guard's line in the timeline gives the numbers it went by.
 
 Before you run it:
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ECHO_IGNORED_LOG,
   heardThePrompt,
   lastAttempts,
   modelHearings,
@@ -531,6 +532,18 @@ describe("voice check: the scorecard", () => {
     const lines = scorecard(groups, rows);
     expect(lines.find((l) => l.text.includes("too short"))!.result).toBe("1");
     expect(scorecard(groups, [rows[1]]).some((l) => l.text.includes("too short"))).toBe(false);
+  });
+
+  it("says in how many tries with no reaction the echo guard ignored speech after the cue", () => {
+    const ignored = `1250 log ${ECHO_IGNORED_LOG} — ignored (the microphone was not louder than the echo for 150 ms; microphone -12 dB)`;
+    const rows = [
+      row(3, "stop", 1, "no reaction", { timeline: ["0 cue", ignored] }),
+      // Before the cue it was the assistant's own voice, as it should be.
+      row(3, "stop", 2, "no reaction", { timeline: [ignored.replace("1250", "-400"), "0 cue"] }),
+      row(3, "stop", 3, "stopped", { timeline: ["0 cue", ignored] }),
+    ];
+    expect(scorecard(groups, rows).find((l) => l.text.includes("the echo guard ignored"))!.result).toBe("1");
+    expect(scorecard(groups, [rows[1]]).some((l) => l.text.includes("the echo guard ignored"))).toBe(false);
   });
 
   it("says in how many tries other sound was at the microphone, and how many of those went wrong", () => {
