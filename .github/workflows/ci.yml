@@ -26,6 +26,12 @@ jobs:
 
       - run: npm ci
 
+      # What the published package runs with, not the build tools. Fails on
+      # a known critical advisory, so that one cannot arrive unnoticed with
+      # a dependency. To see the list: npm audit --omit=dev
+      - name: Dependency advisories
+        run: npm audit --omit=dev --audit-level=critical
+
       - name: Type-check
         run: npm run lint
 
