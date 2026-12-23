@@ -44,6 +44,26 @@ function power(levels: number[], end: number): number {
   return Math.sqrt(sum / WINDOW);
 }
 
+/** What the guard compares at this moment, for a log line. */
+export interface EchoGuardReading {
+  /** The microphone's last sample (RMS); `null` when none is held. */
+  micNow: number | null;
+  /** The microphone over the 400 ms the guard judges by. */
+  mic: number;
+  /** The echo expected over that time; `null` when there is nothing to compare with. */
+  echo: number | null;
+  /** The microphone counts as the user's above this many times the echo. */
+  margin: number;
+  /** For how long it has been louder than that, and how long it has to be. */
+  louderForMs: number;
+  neededMs: number;
+  /** For how long levels have been held without a break (at most 10 s). */
+  heldMs: number;
+  lagMs: number;
+  /** How often the delay was measured anew, which forgets the ratios learnt. */
+  lagChanges: number;
+}
+
 export class EchoGuard {
   /** Levels of the stretch in progress, one pair per sample. */
   private mic: number[] = [];
@@ -51,6 +71,7 @@ export class EchoGuard {
   private ratios: number[] = [];
   private lag = DEFAULT_LAG;
   private louderFor = 0;
+  private lagChanges = 0;
   private readonly margin: number;
 
   /** @param marginDb how much louder than the echo the microphone must be. */
@@ -138,6 +159,7 @@ export class EchoGuard {
     }
     if (best >= 0.6 && bestAt !== this.lag) {
       this.lag = bestAt;
+      this.lagChanges += 1;
       // Ratios taken with the wrong delay compare the microphone with the
       // wrong moment: at the start of a sentence they say "no echo".
       this.ratios = [];
@@ -187,6 +209,25 @@ export class EchoGuard {
     return this.lag * 50;
   }
 
+  /** The numbers behind the guard's answer. Reading them changes nothing. */
+  reading(): EchoGuardReading {
+    const now = this.mic.length - 1;
+    const then = now - this.lag;
+    const out = then < 0 ? 0 : power(this.out, then);
+    const coupling = this.coupling();
+    return {
+      micNow: now < 0 ? null : this.mic[now],
+      mic: now < 0 ? 0 : power(this.mic, now),
+      echo: coupling === null || out < OUTPUT_SILENT ? null : out * coupling,
+      margin: this.margin,
+      louderForMs: this.louderFor * 50,
+      neededMs: SUSTAINED * 50,
+      heldMs: this.mic.length * 50,
+      lagMs: this.lagMs(),
+      lagChanges: this.lagChanges,
+    };
+  }
+
   /** The assistant stopped: forget this stretch, keep what was learnt. */
   clearLevels(): void {
     this.mic = [];
@@ -199,5 +240,6 @@ export class EchoGuard {
     this.clearLevels();
     this.ratios = [];
     this.lag = DEFAULT_LAG;
+    this.lagChanges = 0;
   }
 }

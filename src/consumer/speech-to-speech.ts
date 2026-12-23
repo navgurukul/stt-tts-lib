@@ -441,6 +441,11 @@ export function createSpeechToSpeechControls(
   let echoTimer: ReturnType<typeof setInterval> | null = null;
   /** When the assistant's output was last audible. */
   let outputHeardAt = 0;
+  /** For the guard's log line: its looks at the microphone since it began to watch. */
+  let echoLooks = 0;
+  /** ... those that found no frames, and when the last of them was. */
+  let echoLooksEmpty = 0;
+  let echoEmptyAt = 0;
   /** How long ago the speech the echo guard has just judged began. */
   let speechBeganAgoMs = 0;
   const sdkHistory: SpeechConversationTurn[] = [];
@@ -1145,6 +1150,27 @@ export function createSpeechToSpeechControls(
     return (micVad?.getSpeechMsSince?.(quietFrom) ?? 0) >= minSpeechMs * 0.8;
   };
 
+  /** Why the guard put a sound down to the echo, in its own numbers. */
+  const echoReading = (): string => {
+    const r = echoGuard!.reading();
+    const now = Date.now();
+    const db = (level: number) =>
+      level > 0 ? `${Math.round(20 * Math.log10(level))} dB` : "silent";
+    const mic =
+      r.micNow === null
+        ? "no microphone level held"
+        : `microphone ${db(r.micNow)} now, ${db(r.mic)} over 400 ms`;
+    const verdict =
+      r.echo === null
+        ? `nothing to compare it with: levels held for ${r.heldMs} ms, assistant last heard ${now - outputHeardAt} ms ago`
+        : `echo expected ${db(r.echo)}, user's above ${db(r.echo * r.margin)}, louder for ${r.louderForMs} of ${r.neededMs} ms`;
+    const frames =
+      echoLooksEmpty === 0
+        ? `microphone frames in all ${echoLooks} looks`
+        : `no microphone frames in ${echoLooksEmpty} of ${echoLooks} looks, the last ${now - echoEmptyAt} ms ago`;
+    return `${mic}; ${verdict}; delay ${r.lagMs} ms, changed ${r.lagChanges} times; ${frames}`;
+  };
+
   const echoTick = () => {
     const levels = echoLevels();
     if (!levels || !conversationActive) {
@@ -1153,10 +1179,13 @@ export function createSpeechToSpeechControls(
     }
     const now = Date.now();
     if (levels.out >= OUTPUT_SILENT) outputHeardAt = now;
+    echoLooks += 1;
     if (levels.mic === null || !vadListeningActive) {
       // No microphone frames (it is not open yet, or has stalled). That is
       // not silence: nothing can be learnt from it, and the two series are
       // no longer lined up.
+      echoLooksEmpty += 1;
+      echoEmptyAt = now;
       echoGuard!.clearLevels();
     } else {
       // Sampled through pauses too, so that the levels stay lined up in time.
@@ -1183,6 +1212,8 @@ export function createSpeechToSpeechControls(
   const startEchoWatch = () => {
     if (echoTimer || !echoLevels()) return;
     outputHeardAt = Date.now();
+    echoLooks = 0;
+    echoLooksEmpty = 0;
     echoTimer = setInterval(echoTick, ECHO_SAMPLE_MS);
   };
 
@@ -1353,7 +1384,10 @@ export function createSpeechToSpeechControls(
       // user, as far as can be told. The VAD reports no second start while
       // this stretch of speech lasts, so the watch keeps looking.
       echoSuspected = true;
-      log("[Echo guard] Speech no louder than the assistant's echo — ignored", "info");
+      log(
+        `[Echo guard] Speech no louder than the assistant's echo — ignored (${echoReading()})`,
+        "info",
+      );
       return;
     }
     // Words from before the sound are looked for only when the VAD itself
