@@ -165,6 +165,59 @@ describe("EchoGuard", () => {
     expect(guard.userOverEcho()).toBe(false);
   });
 
+  it("says when it has too few levels to reach back by its delay", () => {
+    const guard = new EchoGuard();
+    expect(guard.tooFewLevels()).toBe(true);
+    // The delay is 150 ms (three samples) until measured: the fourth sample is the first with one to compare.
+    for (let i = 0; i < 3; i++) guard.sample(0.03, 0.1);
+    expect(guard.tooFewLevels()).toBe(true);
+    expect(guard.louderThanEcho()).toBeNull();
+    guard.sample(0.03, 0.1);
+    expect(guard.tooFewLevels()).toBe(false);
+    guard.sample(0.03, 0.1);
+    expect(guard.louderThanEcho()).toBe(false);
+    guard.clearLevels();
+    expect(guard.tooFewLevels()).toBe(true);
+    expect(guard.coupling()).not.toBeNull();
+  });
+
+  it("gives the numbers behind its opinion", () => {
+    const guard = new EchoGuard();
+    expect(guard.numbers()).toEqual({
+      micDb: null,
+      echoDb: null,
+      louderForMs: 0,
+      lagMs: 150,
+      learntFrom: 0,
+      samples: 0,
+    });
+    // The assistant at -18 dB, an eighth of it (18 dB less) at the microphone.
+    for (let i = 0; i < 30; i++) guard.sample(1 / 64, 1 / 8);
+    const echo = guard.numbers();
+    expect(echo.micDb).toBe(-36);
+    expect(echo.echoDb).toBe(-36);
+    expect(echo.louderForMs).toBe(0);
+    expect(echo.samples).toBe(30);
+    expect(echo.learntFrom).toBeGreaterThan(20);
+    // The user speaks over it for 200 ms.
+    for (let i = 0; i < 4; i++) guard.sample(1 / 4, 1 / 8);
+    const user = guard.numbers();
+    expect(user.micDb).toBeGreaterThan(-20);
+    expect(user.echoDb).toBe(-36);
+    expect(user.louderForMs).toBe(200);
+    // Asking changes nothing.
+    expect(guard.numbers()).toEqual(user);
+    expect(guard.userOverEcho()).toBe(true);
+  });
+
+  it("has no echo to name while the assistant is silent", () => {
+    const guard = new EchoGuard();
+    for (let i = 0; i < 30; i++) guard.sample(0.01, 0.1);
+    for (let i = 0; i < 12; i++) guard.sample(0.2, 0);
+    expect(guard.numbers().echoDb).toBeNull();
+    expect(guard.numbers().micDb).not.toBeNull();
+  });
+
   it("falls back to 6 dB for a margin that is not a number", () => {
     for (const bad of [Number.NaN, -3, "6" as unknown as number]) {
       const guard = new EchoGuard(bad);
@@ -273,10 +326,7 @@ async function conversation(
   const finals: string[] = [];
   const logs: string[] = [];
   const controls = createSpeechToSpeechControls(
-    {
-      onFinalTranscript: (text) => finals.push(text),
-      onLog: (message) => logs.push(message),
-    },
+    { onFinalTranscript: (text) => finals.push(text), onLog: (message) => logs.push(message) },
     { player: player as any },
   );
   await controls.startConversation();
@@ -285,8 +335,7 @@ async function conversation(
     state,
     paused,
     finals,
-    /** What the guard said when it ignored a sound. */
-    ignored: () => logs.filter((l) => l.startsWith(IGNORED)),
+    logs,
     controls,
     /** The assistant speaks for `ms`. */
     assistantSpeaks: (ms = 1000) => {
@@ -316,25 +365,6 @@ async function conversation(
     },
   };
 }
-
-const IGNORED = "[Echo guard] Speech no louder than the assistant's echo — ignored";
-
-describe("the guard's reading, for its log line", () => {
-  it("changes nothing, and counts the delays measured anew", () => {
-    const guard = new EchoGuard();
-    const r = room(guard, 0.3, 8);
-    r.speaks(60);
-    const first = guard.reading();
-    expect(guard.reading()).toEqual(first);
-    expect(first.lagMs).toBe(400);
-    expect(first.lagChanges).toBeGreaterThan(0);
-    expect(first.echo).not.toBeNull();
-    guard.clearLevels();
-    expect(guard.reading()).toMatchObject({ micNow: null, echo: null, heldMs: 0 });
-    guard.reset();
-    expect(guard.reading().lagChanges).toBe(0);
-  });
-});
 
 describe("the echo guard in a conversation", () => {
   beforeEach(() => {
@@ -366,44 +396,89 @@ describe("the echo guard in a conversation", () => {
     expect(internalSpeechState.isSpeaking()).toBe(false);
   });
 
-  it("says in numbers why it ignored a sound", async () => {
-    const t = await conversation();
-    t.assistantSpeaks(); // plays at 0.1, and 0.03 of it comes back
-    t.voiceStart();
-    expect(t.ignored()).toEqual([
-      `${IGNORED} (microphone -30 dB now, -30 dB over 400 ms; ` +
-        "echo expected -30 dB, user's above -24 dB, louder for 0 of 150 ms; " +
-        "delay 150 ms, changed 0 times; microphone frames in all 20 looks)",
-    ]);
-  });
-
-  it("says so when microphone frames were missing just before a loud voice", async () => {
-    const t = await conversation();
-    t.assistantSpeaks();
-    t.state.micOpen = false;
-    vi.advanceTimersByTime(100);
-    t.state.micOpen = true;
-    t.state.user = 0.3; // plainly louder than the echo of 0.03
-    vi.advanceTimersByTime(100);
-    t.voiceStart();
-    // As the guard behaves today: the levels it held are gone, so it has
-    // nothing to compare the voice with, and the assistant is still speaking.
-    expect(t.paused).toEqual([]);
-    expect(t.ignored()).toHaveLength(1);
-    expect(t.ignored()[0]).toContain(
-      "nothing to compare it with: levels held for 100 ms, assistant last heard 0 ms ago",
-    );
-    expect(t.ignored()[0]).toContain(
-      "no microphone frames in 2 of 24 looks, the last 100 ms ago",
-    );
-  });
-
   it("pauses the assistant when the user speaks over it", async () => {
     const t = await conversation();
     t.assistantSpeaks();
     t.state.user = 0.2;
     vi.advanceTimersByTime(300);
     t.voiceStart();
+    expect(t.paused.length).toBe(1);
+  });
+
+  it("says what it went by when it ignores a sound", async () => {
+    const t = await conversation();
+    t.assistantSpeaks();
+    t.voiceStart(); // echo: ignored
+    const line = t.logs.find((l) => l.includes("no louder than the assistant's echo"));
+    // The assistant at 0.1 (-20 dB), 0.3 of it at the microphone (-30 dB).
+    expect(line).toContain("the microphone was not louder than the echo for 150 ms");
+    expect(line).toContain("microphone -30 dB, echo expected -30 dB, louder for 0 ms, delay 150 ms");
+    expect(line).toContain("20 in this stretch");
+    expect(line).toContain("microphone frames never missing");
+  });
+
+  // Issue 30: on a Bluetooth headset, where there is no echo at all, the
+  // guard ignored a tester's loud word in 13 of 24 tries. A microphone that
+  // delivers its sound in bursts leaves the guard without levels, and it
+  // then said "the assistant's own voice" where it could not tell.
+  it("cannot tell whose voice it is when the microphone's frames had just been missing, and lets it through", async () => {
+    const t = await conversation();
+    t.assistantSpeaks();
+    t.state.micOpen = false; // frames stop coming for 200 ms
+    vi.advanceTimersByTime(200);
+    t.state.micOpen = true;
+    vi.advanceTimersByTime(100);
+    t.voiceStart();
+    expect(t.logs.some((l) => l.includes("no louder than the assistant's echo"))).toBe(false);
+    const line = t.logs.find((l) => l.includes("Cannot tell after a gap in microphone frames"));
+    // Frames came back one sample (50 ms) before the VAD spoke up, and the
+    // guard, with two samples to go by, has no echo to compare with.
+    expect(line).toContain("taking it as speech (cannot tell: the microphone's frames had stopped coming");
+    expect(line).toContain("echo expected not known");
+    expect(line).toContain("microphone frames last missing for 200 ms, 50 ms ago");
+    expect(line).toContain("2 in this stretch");
+    expect(t.paused.length).toBe(1);
+  });
+
+  it("cannot tell either while the frames are still missing", async () => {
+    const t = await conversation();
+    t.assistantSpeaks();
+    t.state.micOpen = false;
+    vi.advanceTimersByTime(200);
+    // A burst of frames reaches the VAD before the guard has looked again.
+    t.voiceStart();
+    const line = t.logs.find((l) => l.includes("Cannot tell after a gap in microphone frames"));
+    // The guard looks every 50 ms: it missed them first 50 ms in.
+    expect(line).toContain("no microphone frames for 150 ms");
+    expect(line).toContain("0 in this stretch");
+    expect(t.paused.length).toBe(1);
+  });
+
+  it("tells again once enough frames have come since the gap", async () => {
+    const t = await conversation();
+    t.assistantSpeaks();
+    t.state.micOpen = false;
+    vi.advanceTimersByTime(200);
+    t.state.micOpen = true;
+    vi.advanceTimersByTime(300);
+    t.voiceStart(); // the VAD hears the loudspeaker
+    const line = t.logs.find((l) => l.includes("no louder than the assistant's echo"));
+    expect(line).toContain("(the microphone was not louder than the echo for 150 ms;");
+    expect(line).toContain("microphone frames last missing for 200 ms, 250 ms ago");
+    expect(t.logs.some((l) => l.includes("Cannot tell"))).toBe(false);
+    expect(t.paused).toEqual([]);
+  });
+
+  it("says what it went by when it takes a sound back as the user's", async () => {
+    const t = await conversation();
+    t.assistantSpeaks();
+    t.voiceStart(); // echo: ignored
+    t.state.user = 0.2;
+    vi.advanceTimersByTime(500);
+    const line = t.logs.find((l) => l.includes("The user is speaking"));
+    expect(line).toContain("(the microphone was louder than the echo for 150 ms;");
+    expect(line).toContain("echo expected -30 dB");
+    expect(line).toMatch(/louder for [1-9]\d* ms/);
     expect(t.paused.length).toBe(1);
   });
 
