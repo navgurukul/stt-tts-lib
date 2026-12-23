@@ -230,6 +230,32 @@ export const TOO_SHORT_LOG = "too short for the voice detector";
 const SAYING_GAP_MS = 300;
 const SAYING_MIN_READINGS = 2;
 
+/** A sound this much quieter than the loudest one after the cue is the room, not the phrase. */
+const ROOM_UNDER_VOICE_DB = 12;
+
+/**
+ * `sayings` for one try, its readings' clock starting at the cue.
+ *
+ * In a quiet answer a stretch after the cue counts only when its loudest reading is within 12 dB of the loudest
+ * reading of any stretch after the cue. The sound check can measure the voice far under the words said later
+ * (-46 dB against -40 to -10 dB, 23 December 2026); the threshold then lets small room sounds through, and one
+ * word was counted as 2 to 5. The 12 dB are fitted to 14 runs of two people.
+ *
+ * Not so over the assistant: there the count decides whether a stop was earned by one saying, and a tester who
+ * says the word again says it louder. Dropping a soft first saying would turn that miss into a hit.
+ */
+export function sayingsOfTry(kind: Kind, readings: number[][], threshold: number): number[] {
+  const starts = sayings(readings, threshold);
+  if (kind !== "quiet") return starts;
+  const peaks = starts.map((from, i) => {
+    const until = starts[i + 1] ?? Infinity;
+    return readings.reduce((peak, r) => (r[0] >= from && r[0] < until ? Math.max(peak, r[r.length - 1]) : peak), 0);
+  });
+  const loudest = Math.max(0, ...peaks.filter((_, i) => starts[i] >= 0));
+  const least = loudest * 10 ** (-ROOM_UNDER_VOICE_DB / 20);
+  return starts.filter((from, i) => from < 0 || peaks[i] >= least);
+}
+
 /**
  * When the tester spoke: the start, in the readings' own clock, of every
  * stretch of at least two readings of `[time, ..., microphone]` louder than
