@@ -21,7 +21,7 @@ import type { SpeechToSpeechInitConfig } from "../src/consumer/types.js";
 import {
   LONG_REPLY,
   scorecard,
-  sayings,
+  sayingsOfTry,
   scoreTry,
   scriptFor,
   stepsOf,
@@ -436,7 +436,7 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
     missed = answer === "m";
     if (!missed) testerSaysStopped = answer === "y";
   }
-  const saidAt = testerLevel === null ? null : sayings(levelsOfTry, testerLevel).map((t) => t + cueAt);
+  const saidAt = testerLevel === null ? null : sayingsOfTry(step.kind, levelsOfTry, testerLevel).map((t) => t + cueAt);
   const row = scoreTry(step, { cueAt, events: taken, audibleAtCue, testerSaysStopped, attempt, missed, saidAt });
   return { row: { ...row, levels: levelsOfTry }, missed };
 }
