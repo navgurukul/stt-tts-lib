@@ -9,6 +9,7 @@ export const STT_LANGUAGES: { tag: string; label: string }[] = [
 export function SttPanel({
   listening,
   ready,
+  paused,
   language,
   packStatus,
   transcript,
@@ -21,10 +22,15 @@ export function SttPanel({
   onMicrophoneChange,
   onStart,
   onStop,
+  onPause,
+  onResume,
+  onClear,
 }: {
   listening: boolean;
   /** The browser has reported that it is really listening. */
   ready: boolean;
+  /** The microphone is paused; the text heard so far is kept. */
+  paused: boolean;
   language: string;
   /** On-device language pack state for `language` in this browser. */
   packStatus: string;
@@ -38,6 +44,9 @@ export function SttPanel({
   onMicrophoneChange: (value: "browser" | "managed") => void;
   onStart: () => void;
   onStop: () => void;
+  onPause: () => void;
+  onResume: () => void;
+  onClear: () => void;
 }) {
   return (
     <div className="card">
@@ -90,9 +99,11 @@ export function SttPanel({
       {setup && <p id="stt-setup">{setup}</p>}
       {listening && (
         <p id="stt-ready">
-          {ready
-            ? "🎤 Listening — speak now"
-            : "⏳ Starting… the browser is not listening yet, wait before speaking"}
+          {paused
+            ? "⏸️ Microphone paused — Resume to add more, or Stop to finish"
+            : ready
+              ? "🎤 Listening — speak now"
+              : "⏳ Starting… the browser is not listening yet, wait before speaking"}
         </p>
       )}
       <div className="button-group">
@@ -111,6 +122,17 @@ export function SttPanel({
           onClick={onStop}
         >
           Stop Listening
+        </button>
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={!listening}
+          onClick={paused ? onResume : onPause}
+        >
+          {paused ? "Resume mic" : "Pause mic"}
+        </button>
+        <button type="button" className="btn-secondary" onClick={onClear}>
+          Clear
         </button>
       </div>
       <label>Transcript:</label>

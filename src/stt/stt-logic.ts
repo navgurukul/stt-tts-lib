@@ -21,6 +21,7 @@ import {
   appendFinalSegment,
   composeTranscriptText,
   extendsText,
+  stripModelMarkers,
   type TranscriptDedupeMode,
 } from "./transcript-merge.js";
 import {
@@ -446,6 +447,8 @@ export class ResetSTTLogic {
   private currentSessionFinals: string[] = [];
   private currentInterim: string = "";
   private processedFinalCount: number = 0;
+  /** A sentence marker was logged since listening started or the transcript was cleared. */
+  private modelMarkerLogged = false;
 
   private heardWords: string[] = []; // kept for backward-compat (onWordsUpdate)
 
@@ -460,6 +463,10 @@ export class ResetSTTLogic {
   private sessionId: number = 0;
   private awaitingRestartFirstResultId: number | null = null;
   private lastWasFinal: boolean = false;
+  /** `start()` was called and no result has come since. */
+  private firstResultOwed: boolean = false;
+  /** The speech-start callback went out and its end has not yet. */
+  private speechOpen: boolean = false;
   private restartMetrics: Record<
     number,
     {
@@ -581,6 +588,12 @@ export class ResetSTTLogic {
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
   private freezeCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The short wait before a session the browser ended is opened again. */
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Ends each wait for a recogniser event that is still on. */
+  private pendingEventWaits = new Set<() => void>();
+  /** `destroy()` was called: nothing is opened or reported any more. */
+  private destroyed = false;
   private sessionStartTime: number = 0;
   private static readonly FREEZE_RESTART_STALL_MS = 2000;
 
@@ -718,12 +731,34 @@ export class ResetSTTLogic {
     this.finishStop("asked");
   }
 
+  /**
+   * Forget what was heard so far. While a session is open the browser's
+   * list still holds every earlier result, so `processedFinalCount` stays
+   * where it is: going back to 0 would take them all in again with the
+   * next result. A phrase still being spoken (not final yet) is not "heard
+   * so far" and comes in whole when the browser settles it.
+   */
   public clearTranscript(): void {
     this.committedTranscript = "";
     this.currentSessionFinals = [];
     this.currentInterim = "";
-    this.processedFinalCount = 0;
+    this.modelMarkerLogged = false;
     this.heardWords = [];
+  }
+
+  /**
+   * Listening ends, or fails, while an utterance is open: no final result
+   * will close it, so its end is reported now.
+   */
+  private endOpenSpeech(): void {
+    if (!this.speechOpen) return;
+    this.speechOpen = false;
+    if (this.manageInternalSpeechState) {
+      internalSpeechState.setSpeaking(false);
+    }
+    try {
+      this.onUserSpeechEnd?.();
+    } catch {}
   }
 
   /**
@@ -761,6 +796,25 @@ export class ResetSTTLogic {
         "warning",
       );
     }
+  }
+
+  /**
+   * The text of one recogniser result, without the speech model's sentence
+   * markers ("</S>"), which nobody said. The log says so once, and again
+   * after listening starts or the transcript is cleared (in a conversation
+   * that is once for each turn), so that how often it happens can be counted.
+   */
+  private readResultText(result: SpeechRecognitionResult): string {
+    const raw = (result[0]?.transcript || "").trim();
+    const text = stripModelMarkers(raw);
+    if (text !== raw && !this.modelMarkerLogged) {
+      this.modelMarkerLogged = true;
+      this.onLog(
+        "The recogniser's text had a sentence marker in it (such as </S>); it is left out of the transcript",
+        "warning",
+      );
+    }
+    return text;
   }
 
   /**
@@ -861,7 +915,7 @@ export class ResetSTTLogic {
       //   words/lines observed in the prior implementation.
       for (let i = this.processedFinalCount; i < results.length; i++) {
         if (results[i].isFinal) {
-          const text = (results[i][0]?.transcript || "").trim();
+          const text = this.readResultText(results[i]);
           this.noteFinalForCumulativeHint(text);
           appendFinalSegment(this.currentSessionFinals, text, {
             cumulative: this.cumulativeFinals,
@@ -896,7 +950,7 @@ export class ResetSTTLogic {
       let interim = "";
       for (let i = this.processedFinalCount; i < results.length; i++) {
         if (!results[i].isFinal) {
-          const t = (results[i][0]?.transcript || "").trim();
+          const t = this.readResultText(results[i]);
           if (t.length) interim += (interim ? " " : "") + t;
         }
       }
@@ -907,7 +961,12 @@ export class ResetSTTLogic {
         results.length > 0 && results[results.length - 1].isFinal;
 
       // --- 3. VAD heuristic (rough, webspeech has no true VAD events) -----
-      if (!lastIsFinal && this.lastWasFinal) {
+      // The first result after `start()` has no result before it: when it
+      // is not final, it is the start of speech too.
+      const firstAfterStart = this.firstResultOwed && results.length > 0;
+      if (firstAfterStart) this.firstResultOwed = false;
+      if (!lastIsFinal && (this.lastWasFinal || firstAfterStart)) {
+        this.speechOpen = true;
         if (this.manageInternalSpeechState) {
           internalSpeechState.setSpeaking(true);
         }
@@ -916,6 +975,7 @@ export class ResetSTTLogic {
         } catch {}
       }
       if (lastIsFinal && !this.lastWasFinal) {
+        this.speechOpen = false;
         if (this.manageInternalSpeechState) {
           internalSpeechState.setSpeaking(false);
         }
@@ -1160,16 +1220,17 @@ export class ResetSTTLogic {
   ): Promise<Event | null> {
     return new Promise((resolve) => {
       let timer: number | null = null;
-      const handler = (ev: Event) => {
+      const finish = (ev: Event | null) => {
         if (timer !== null) clearTimeout(timer);
         this.recognition.removeEventListener(eventName, handler);
+        this.pendingEventWaits.delete(giveUp);
         resolve(ev);
       };
+      const handler = (ev: Event) => finish(ev);
+      const giveUp = () => finish(null);
       this.recognition.addEventListener(eventName, handler);
-      timer = window.setTimeout(() => {
-        this.recognition.removeEventListener(eventName, handler);
-        resolve(null);
-      }, timeoutMs);
+      this.pendingEventWaits.add(giveUp);
+      timer = window.setTimeout(giveUp, timeoutMs);
     });
   }
 
@@ -1802,6 +1863,7 @@ export class ResetSTTLogic {
     this.stopMicTimer();
     this.commitCurrentSession();
     this.fillerManager?.cancelForFinalTranscript();
+    this.endOpenSpeech();
     if (this.manageInternalSpeechState) {
       internalSpeechState.setSpeaking(false);
     }
@@ -1885,7 +1947,8 @@ export class ResetSTTLogic {
     this.sessionFollowsSilentRestart = true;
 
     // Small delay avoids tight restart loops if the browser is flaky.
-    setTimeout(() => {
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
       if (!this.isListening) {
         this.isRestarting = false;
         this.isAutoRestarting = false;
@@ -1912,6 +1975,8 @@ export class ResetSTTLogic {
       // Telemetry: wait for `start` to record actual startedAt.
       void (async () => {
         const startEv = await this.waitForEventOnce("start", 1000);
+        // Destroyed during the wait: no restart happened, so none is reported.
+        if (this.destroyed) return;
         if (startEv) this.restartMetrics[rid].startedAt = Date.now();
 
         const startedAt =
@@ -1977,12 +2042,16 @@ export class ResetSTTLogic {
       } else {
         this.currentSessionFinals = [];
         this.currentInterim = "";
-        this.processedFinalCount = 0;
+        this.modelMarkerLogged = false;
       }
+      // A new session has a new result list.
+      this.processedFinalCount = 0;
 
       this.micOnTime = 0;
       this.restartCount = 0;
       this.lastWasFinal = false;
+      this.firstResultOwed = true;
+      this.speechOpen = false;
       this.lastResultTime = 0;
       this.silenceAutoStopScheduled = false;
       this.consecutiveErrors = 0;
@@ -2054,7 +2123,14 @@ export class ResetSTTLogic {
    *   event, and `isListeningActive()` is false meanwhile.
    */
   public stop(options?: { lastResultWaitMs?: number }): void {
-    if (!this.isListening) return;
+    if (!this.isListening) {
+      // Paused: no session is open, but the transcript kept by the pause
+      // has not been sent yet, and the pause is over.
+      if (!this.micPaused) return;
+      this.micPaused = false;
+      this.emitStopped();
+      return;
+    }
 
     try {
       this.clearFreezeCheckTimer();
@@ -2088,6 +2164,7 @@ export class ResetSTTLogic {
       // transcript before emitting.
       this.commitCurrentSession();
       this.stopBrowserSession();
+      this.endOpenSpeech();
       this.emitStopped();
     } catch (error) {
       this.onLog(`Failed to stop: ${error}`, "error");
@@ -2130,6 +2207,7 @@ export class ResetSTTLogic {
           : `[STT] Not waiting for the recogniser to close any longer (${waited} ms) — ${what}`,
       "info",
     );
+    this.endOpenSpeech();
     try {
       this.emitStopped();
     } catch (error) {
@@ -2188,6 +2266,7 @@ export class ResetSTTLogic {
     this.silenceAutoStopScheduled = true;
     this.stopMicTimer();
     this.stopBrowserSession();
+    this.endOpenSpeech();
 
     const preserved = this.committedTranscript.trim();
     try {
@@ -2216,6 +2295,12 @@ export class ResetSTTLogic {
   }
 
   public destroy(): void {
+    this.destroyed = true;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    for (const giveUp of [...this.pendingEventWaits]) giveUp();
     this.clearFreezeCheckTimer();
     this.clearStaleSessionWatch();
     if (this.lastResultWait) {
@@ -2225,6 +2310,16 @@ export class ResetSTTLogic {
     this.isListening = false;
     this.stopMicTimer();
     this.releaseManagedMicrophone();
+    // A pause ends here too: a later `stop()` has no transcript to send.
+    this.micPaused = false;
+    // No callback from a destroyed object, but the page's speaking state
+    // must not stay set for an utterance that will never end.
+    if (this.speechOpen) {
+      this.speechOpen = false;
+      if (this.manageInternalSpeechState) {
+        internalSpeechState.setSpeaking(false);
+      }
+    }
 
     // Cleanup filler manager
     if (this.fillerManager) {
