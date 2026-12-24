@@ -21,6 +21,7 @@ import {
   appendFinalSegment,
   composeTranscriptText,
   extendsText,
+  stripModelMarkers,
   type TranscriptDedupeMode,
 } from "./transcript-merge.js";
 import {
@@ -446,6 +447,8 @@ export class ResetSTTLogic {
   private currentSessionFinals: string[] = [];
   private currentInterim: string = "";
   private processedFinalCount: number = 0;
+  /** A sentence marker was logged since listening started or the transcript was cleared. */
+  private modelMarkerLogged = false;
 
   private heardWords: string[] = []; // kept for backward-compat (onWordsUpdate)
 
@@ -585,6 +588,12 @@ export class ResetSTTLogic {
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
   private freezeCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The short wait before a session the browser ended is opened again. */
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Ends each wait for a recogniser event that is still on. */
+  private pendingEventWaits = new Set<() => void>();
+  /** `destroy()` was called: nothing is opened or reported any more. */
+  private destroyed = false;
   private sessionStartTime: number = 0;
   private static readonly FREEZE_RESTART_STALL_MS = 2000;
 
@@ -733,6 +742,7 @@ export class ResetSTTLogic {
     this.committedTranscript = "";
     this.currentSessionFinals = [];
     this.currentInterim = "";
+    this.modelMarkerLogged = false;
     this.heardWords = [];
   }
 
@@ -786,6 +796,25 @@ export class ResetSTTLogic {
         "warning",
       );
     }
+  }
+
+  /**
+   * The text of one recogniser result, without the speech model's sentence
+   * markers ("</S>"), which nobody said. The log says so once, and again
+   * after listening starts or the transcript is cleared (in a conversation
+   * that is once for each turn), so that how often it happens can be counted.
+   */
+  private readResultText(result: SpeechRecognitionResult): string {
+    const raw = (result[0]?.transcript || "").trim();
+    const text = stripModelMarkers(raw);
+    if (text !== raw && !this.modelMarkerLogged) {
+      this.modelMarkerLogged = true;
+      this.onLog(
+        "The recogniser's text had a sentence marker in it (such as </S>); it is left out of the transcript",
+        "warning",
+      );
+    }
+    return text;
   }
 
   /**
@@ -886,7 +915,7 @@ export class ResetSTTLogic {
       //   words/lines observed in the prior implementation.
       for (let i = this.processedFinalCount; i < results.length; i++) {
         if (results[i].isFinal) {
-          const text = (results[i][0]?.transcript || "").trim();
+          const text = this.readResultText(results[i]);
           this.noteFinalForCumulativeHint(text);
           appendFinalSegment(this.currentSessionFinals, text, {
             cumulative: this.cumulativeFinals,
@@ -921,7 +950,7 @@ export class ResetSTTLogic {
       let interim = "";
       for (let i = this.processedFinalCount; i < results.length; i++) {
         if (!results[i].isFinal) {
-          const t = (results[i][0]?.transcript || "").trim();
+          const t = this.readResultText(results[i]);
           if (t.length) interim += (interim ? " " : "") + t;
         }
       }
@@ -1191,16 +1220,17 @@ export class ResetSTTLogic {
   ): Promise<Event | null> {
     return new Promise((resolve) => {
       let timer: number | null = null;
-      const handler = (ev: Event) => {
+      const finish = (ev: Event | null) => {
         if (timer !== null) clearTimeout(timer);
         this.recognition.removeEventListener(eventName, handler);
+        this.pendingEventWaits.delete(giveUp);
         resolve(ev);
       };
+      const handler = (ev: Event) => finish(ev);
+      const giveUp = () => finish(null);
       this.recognition.addEventListener(eventName, handler);
-      timer = window.setTimeout(() => {
-        this.recognition.removeEventListener(eventName, handler);
-        resolve(null);
-      }, timeoutMs);
+      this.pendingEventWaits.add(giveUp);
+      timer = window.setTimeout(giveUp, timeoutMs);
     });
   }
 
@@ -1917,7 +1947,8 @@ export class ResetSTTLogic {
     this.sessionFollowsSilentRestart = true;
 
     // Small delay avoids tight restart loops if the browser is flaky.
-    setTimeout(() => {
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
       if (!this.isListening) {
         this.isRestarting = false;
         this.isAutoRestarting = false;
@@ -1944,6 +1975,8 @@ export class ResetSTTLogic {
       // Telemetry: wait for `start` to record actual startedAt.
       void (async () => {
         const startEv = await this.waitForEventOnce("start", 1000);
+        // Destroyed during the wait: no restart happened, so none is reported.
+        if (this.destroyed) return;
         if (startEv) this.restartMetrics[rid].startedAt = Date.now();
 
         const startedAt =
@@ -2009,6 +2042,7 @@ export class ResetSTTLogic {
       } else {
         this.currentSessionFinals = [];
         this.currentInterim = "";
+        this.modelMarkerLogged = false;
       }
       // A new session has a new result list.
       this.processedFinalCount = 0;
@@ -2261,6 +2295,12 @@ export class ResetSTTLogic {
   }
 
   public destroy(): void {
+    this.destroyed = true;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    for (const giveUp of [...this.pendingEventWaits]) giveUp();
     this.clearFreezeCheckTimer();
     this.clearStaleSessionWatch();
     if (this.lastResultWait) {
