@@ -249,6 +249,11 @@ export interface TextToSpeechInitConfig {
    * Not called once the voice is stored in the browser.
    */
   onDownloadProgress?: (progress: VoiceDownloadProgress) => void;
+  /**
+   * Play queued audio at once. With `false` it waits until
+   * `player.playAudiosFromQueue()`. Left out, the shared player keeps what
+   * it has (`true` unless the app changed it).
+   */
   autoPlay?: boolean;
   sampleRate?: number;
   volume?: number;
