@@ -842,6 +842,8 @@ Set it on `startTranscription({ transcriptDedupe })` / `initializeSpeechToText`,
 
 **`cumulativeFinals`** (default `false`). Some browsers have been reported to repeat everything said so far in each new final result ("hello", "hello how", "hello how are"). With `cumulativeFinals: true`, a final that begins with the whole of the previous one replaces it. Leave it off unless you have seen this on a device: with it on, a speaker who pauses and starts again with the same words ("hello", then "hello how are you") loses the earlier ones. Chrome 158 on Android does not need it (checked on an emulator). When three finals in a row each repeat the one before, the log says "Final results look cumulative" once; that is the sign to turn it on. It is set in the same places as `transcriptDedupe`.
 
+**Sentence markers.** Chrome's recogniser has been seen to put a marker of its speech model, `</S>`, into a result as if it were a word (once, on a Mac with Chrome 159). `<s>` and `</s>`, in capitals or not, are taken out of every result before the transcript is built, in every `transcriptDedupe` mode including `"off"`. The log says "The recogniser's text had a sentence marker in it" once for each turn it happens in (the count starts again when listening starts and when the transcript is cleared), so you can count how often it happens.
+
 ### Voice download progress — `onDownloadProgress`
 
 The first use of a voice downloads its model (tens of megabytes). Pass `onDownloadProgress` in the TTS config to show progress; it receives `{ loaded, total, percent }` and is not called once the voice is stored in the browser.

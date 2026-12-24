@@ -21,6 +21,7 @@ import {
   appendFinalSegment,
   composeTranscriptText,
   extendsText,
+  stripModelMarkers,
   type TranscriptDedupeMode,
 } from "./transcript-merge.js";
 import {
@@ -446,6 +447,8 @@ export class ResetSTTLogic {
   private currentSessionFinals: string[] = [];
   private currentInterim: string = "";
   private processedFinalCount: number = 0;
+  /** A sentence marker was logged since listening started or the transcript was cleared. */
+  private modelMarkerLogged = false;
 
   private heardWords: string[] = []; // kept for backward-compat (onWordsUpdate)
 
@@ -729,6 +732,7 @@ export class ResetSTTLogic {
     this.currentSessionFinals = [];
     this.currentInterim = "";
     this.processedFinalCount = 0;
+    this.modelMarkerLogged = false;
     this.heardWords = [];
   }
 
@@ -767,6 +771,25 @@ export class ResetSTTLogic {
         "warning",
       );
     }
+  }
+
+  /**
+   * The text of one recogniser result, without the speech model's sentence
+   * markers ("</S>"), which nobody said. The log says so once, and again
+   * after listening starts or the transcript is cleared (in a conversation
+   * that is once for each turn), so that how often it happens can be counted.
+   */
+  private readResultText(result: SpeechRecognitionResult): string {
+    const raw = (result[0]?.transcript || "").trim();
+    const text = stripModelMarkers(raw);
+    if (text !== raw && !this.modelMarkerLogged) {
+      this.modelMarkerLogged = true;
+      this.onLog(
+        "The recogniser's text had a sentence marker in it (such as </S>); it is left out of the transcript",
+        "warning",
+      );
+    }
+    return text;
   }
 
   /**
@@ -867,7 +890,7 @@ export class ResetSTTLogic {
       //   words/lines observed in the prior implementation.
       for (let i = this.processedFinalCount; i < results.length; i++) {
         if (results[i].isFinal) {
-          const text = (results[i][0]?.transcript || "").trim();
+          const text = this.readResultText(results[i]);
           this.noteFinalForCumulativeHint(text);
           appendFinalSegment(this.currentSessionFinals, text, {
             cumulative: this.cumulativeFinals,
@@ -902,7 +925,7 @@ export class ResetSTTLogic {
       let interim = "";
       for (let i = this.processedFinalCount; i < results.length; i++) {
         if (!results[i].isFinal) {
-          const t = (results[i][0]?.transcript || "").trim();
+          const t = this.readResultText(results[i]);
           if (t.length) interim += (interim ? " " : "") + t;
         }
       }
@@ -1988,6 +2011,7 @@ export class ResetSTTLogic {
         this.currentSessionFinals = [];
         this.currentInterim = "";
         this.processedFinalCount = 0;
+        this.modelMarkerLogged = false;
       }
 
       this.micOnTime = 0;
