@@ -996,3 +996,65 @@ describe("STTLogic.msSinceLastResult", () => {
     expect(stt.msSinceLastResult()).toBeNull();
   });
 });
+
+describe("STTLogic destroyed while it reopens a session the browser ended", () => {
+  function createLogged() {
+    const logs: string[] = [];
+    const restarts: number[] = [];
+    const stt = new STTLogic(
+      (message) => logs.push(message),
+      () => {},
+      {},
+    );
+    stt.setRestartMetricsCallback((count) => restarts.push(count));
+    return { stt, logs, restarts, recognition: FakeSpeechRecognition.last };
+  }
+
+  it("leaves no timer behind when destroyed before the session reopens", async () => {
+    const { stt, logs, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitEnd(); // the browser ended the session by itself
+    expect(recognition.startCalls).toBe(1); // the reopen is 150 ms away
+
+    stt.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const logged = logs.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(recognition.startCalls).toBe(1);
+    expect(logs).toHaveLength(logged);
+  });
+
+  it("reports no restart when destroyed while the new session is starting", async () => {
+    const { stt, logs, restarts, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitEnd();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(recognition.startCalls).toBe(2); // reopened, `start` not yet reported
+
+    stt.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const logged = logs.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(restarts).toEqual([]);
+    expect(logs).toHaveLength(logged);
+  });
+
+  it("still reports a restart that finishes while listening", async () => {
+    const { stt, logs, restarts, recognition } = createLogged();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitEnd();
+    await vi.advanceTimersByTimeAsync(150);
+    recognition.emitStart();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(restarts).toEqual([1]);
+    expect(logs.some((line) => line.includes("restarted silently"))).toBe(true);
+    stt.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
