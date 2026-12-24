@@ -289,6 +289,46 @@ export function sayings(readings: number[][], threshold: number): number[] {
   return starts;
 }
 
+// ------------------------------------------------- Chrome's own recogniser
+
+type Results = ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+
+/**
+ * A recogniser class that notes what Chrome does, as "chrome-..." events.
+ *
+ * When Chrome does not end a session, the library replaces the recogniser, and
+ * the old one can still send its words seconds later, in the middle of another
+ * try. So once another recogniser has been started, what an older one sends is
+ * noted as "chrome-late-...": it stays in the timeline and is not taken for what
+ * Chrome wrote in that try. Errors keep their name, from whichever recogniser.
+ *
+ * Not told apart: late text from a session of the recogniser still in use.
+ */
+export function tapRecogniser(Original: new () => EventTarget, mark: (type: string, text?: string) => void): new () => EventTarget {
+  /** The recogniser started last. */
+  let latest: EventTarget | null = null;
+  class Tapped extends Original {
+    constructor() {
+      super();
+      const note = (type: string, text?: string) => mark(`chrome-${latest === null || latest === this ? "" : "late-"}${type}`, text);
+      for (const type of ["start", "audiostart", "speechstart", "speechend", "audioend", "end", "nomatch"]) {
+        this.addEventListener(type, () => note(type));
+      }
+      this.addEventListener("error", (event) => mark("chrome-error", (event as unknown as { error: string }).error));
+      this.addEventListener("result", (event) => {
+        const results = (event as unknown as { results: Results }).results;
+        note("result", Array.from(results).map((r) => (r.isFinal ? "[final] " : "") + r[0].transcript.trim()).join(" | "));
+      });
+    }
+    start(...args: unknown[]): void {
+      (Original.prototype as { start: (...args: unknown[]) => void }).start.apply(this, args);
+      // Only after a start that did not throw.
+      latest = this;
+    }
+  }
+  return Tapped;
+}
+
 // ------------------------------------------------------------------- a try
 
 /**
@@ -297,7 +337,9 @@ export function sayings(readings: number[][], threshold: number): number[] {
  * interruption), "final" (text delivered to the app), "error" (the library's
  * onError), "hidden" (the tab was not in front), and Chrome's own recogniser
  * events as "chrome-start", "chrome-speechstart", "chrome-result",
- * "chrome-error". Anything else is kept for the timeline and ignored.
+ * "chrome-error". Anything else is kept for the timeline and ignored, such as
+ * "chrome-late-result": text from a recogniser the library had already replaced
+ * (see `tapRecogniser`).
  */
 export interface TryEvent {
   /** ms, any clock, the same one as `cueAt`. */
@@ -737,6 +779,17 @@ const levelsLine = (info: RunInfo) =>
     ? "Loudness at the microphone: not measured"
     : `Loudness at the microphone, as the library gets it: the assistant alone ${info.echoDb} dB, the tester alone ${info.voiceDb} dB`;
 
+/**
+ * Under this, in dB, the assistant's voice did not reach the microphone. Measured so far: over loudspeakers
+ * -67 dB at the lowest (the browser's echo canceller takes most of it out), with headphones -74 dB, in one run.
+ */
+const ASSISTANT_NOT_HEARD_DB = -70;
+/** A headphones run that is saved as "loudspeakers" is read as the wrong result. "" when nothing looks wrong. */
+export const outputNote = (info: Pick<RunInfo, "output" | "echoDb">): string =>
+  info.output === "loudspeakers" && info.echoDb !== null && info.echoDb < ASSISTANT_NOT_HEARD_DB
+    ? `Saved as "loudspeakers", but the assistant's voice did not reach the microphone (${info.echoDb} dB). Was this run made with headphones?`
+    : "";
+
 /** For a terminal. */
 export function toText(info: RunInfo, lines: Line[]): string {
   const width = Math.max(...lines.map((l) => l.text.length), 10);
@@ -746,6 +799,7 @@ export function toText(info: RunInfo, lines: Line[]): string {
     `${info.browser}; sound from ${info.output}; microphone ${info.microphone}`,
     `settings: ${settingsLine(info)}`,
     levelsLine(info),
+    ...(outputNote(info) ? [outputNote(info)] : []),
     ...(info.saidBy ? [saidByLine(info)] : []),
     ...(info.audioKeptIn ? [audioLine(info)] : []),
     "",
@@ -767,6 +821,7 @@ export function toMarkdown(info: RunInfo, lines: Line[]): string {
     `${info.when}. ${info.browser}. Sound from ${info.output}; microphone: ${info.microphone}.`,
     `Settings: ${settingsLine(info)}.`,
     `${levelsLine(info)}.`,
+    ...(outputNote(info) ? [`**${outputNote(info)}**`] : []),
     ...(info.saidBy ? [`**${saidByLine(info)}.**`] : []),
     "",
     "| | Result | Proposed bar | |",

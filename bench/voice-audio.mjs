@@ -13,6 +13,20 @@ export const cleanName = (name) => String(name).replace(/[^A-Za-z0-9._-]+/g, "-"
 /** The one folder a run's sound may go to. */
 export const audioFolder = (results, label) => path.join(results, `audio-${cleanName(label)}`);
 
+/**
+ * Moves the sound of an earlier run with the same label out of the way, so the
+ * folder a tester sends holds one run only. It is kept beside it, not deleted:
+ * it is the tester's own. Returns the name it now has, or null if there was none.
+ */
+export function setAsideEarlierRun(folder) {
+  if (!folder || !fs.existsSync(folder) || !fs.readdirSync(folder).length) return null;
+  const stamp = fs.statSync(folder).mtime.toISOString().replace(/\.\d+Z$/, "").replace(/[^0-9T]/g, "");
+  let to = `${folder}-earlier-${stamp}`;
+  for (let n = 2; fs.existsSync(to); n++) to = `${folder}-earlier-${stamp}-${n}`;
+  fs.renameSync(folder, to);
+  return path.basename(to);
+}
+
 /** 16-bit mono PCM as the bytes of a WAV file. */
 export function wavBytes(pcm, sampleRate) {
   const data = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);

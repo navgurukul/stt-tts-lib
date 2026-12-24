@@ -11,6 +11,7 @@ import {
   scriptFor,
   stepsOf,
   STOP_QUESTION,
+  tapRecogniser,
   toMarkdown,
   TOO_SHORT_LOG,
   toText,
@@ -738,9 +739,92 @@ describe("voice check: the report", () => {
     expect(toMarkdown(info, lines)).not.toContain("computer voice");
   });
 
+  it("asks about headphones when the loudspeakers were chosen and the assistant was not at the microphone", () => {
+    const ask = 'Saved as "loudspeakers", but the assistant\'s voice did not reach the microphone (-74.3 dB). Was this run made with headphones?';
+    const quiet = { ...info, echoDb: -74.3 };
+    expect(toText(quiet, lines).split("\n")[4]).toBe(ask);
+    expect(toMarkdown(quiet, lines)).toContain(`**${ask}**`);
+    // The quietest run over loudspeakers so far, a run with a headset, and one without a measurement.
+    for (const fine of [{ ...info, echoDb: -67.4 }, { ...quiet, output: "headset" }, { ...info, echoDb: null }]) {
+      expect(toText(fine, lines)).not.toContain("headphones");
+      expect(toMarkdown(fine, lines)).not.toContain("headphones");
+    }
+  });
+
   it("says that a line has no bar yet, and marks nothing", () => {
     const twice = [...lines, { group: 6, text: "Stop words said twice that stopped the assistant", result: "0 of 6", bar: "none yet", belowBar: null }];
     expect(toText(info, twice)).toContain("Stop words said twice that stopped the assistant   0 of 6   proposed bar: none yet\n");
     expect(toMarkdown(info, twice)).toContain("| **Stop words said twice that stopped the assistant** | 0 of 6 | none yet |  |");
+  });
+});
+
+describe("voice check: what a replaced recogniser still sends", () => {
+  class FakeRecogniser extends EventTarget {
+    startedWith: unknown[] | null = null;
+    refuses = false;
+    start(...args: unknown[]) {
+      if (this.refuses) throw new Error("InvalidStateError");
+      this.startedWith = args;
+    }
+    says(text: string) {
+      this.dispatchEvent(Object.assign(new Event("result"), { results: [{ isFinal: true, 0: { transcript: text } }] }));
+    }
+    fails(error: string) {
+      this.dispatchEvent(Object.assign(new Event("error"), { error }));
+    }
+  }
+  const tap = () => {
+    const events: TryEvent[] = [];
+    let clock = 0;
+    const Tapped = tapRecogniser(FakeRecogniser, (type, text) => events.push(at((clock += 100), type, text))) as unknown as new () => FakeRecogniser;
+    return { events, Tapped };
+  };
+
+  it("keeps its late words out of the try that is running by then", () => {
+    const { events, Tapped } = tap();
+    const old = new Tapped();
+    old.start();
+    const current = new Tapped();
+    current.start();
+    current.dispatchEvent(new Event("start"));
+    old.dispatchEvent(new Event("speechstart"));
+    old.says("wait");
+    expect(events.map((e) => e.type)).toEqual(["chrome-start", "chrome-late-speechstart", "chrome-late-result"]);
+    const row = judge(step("quiet", "Wait", 7), events);
+    expect(row.chromeWrote).toBe("");
+    expect(row.outcome).toBe("Chrome wrote nothing like it");
+    // Still there for whoever reads the try.
+    expect(row.timeline.at(-1)).toBe("300 chrome-late-result [final] wait");
+  });
+
+  it("still counts the words of the recogniser in use, and hands its microphone track on", () => {
+    const { events, Tapped } = tap();
+    new Tapped().start();
+    const current = new Tapped();
+    const track = {};
+    current.start(track);
+    expect(current.startedWith).toEqual([track]);
+    current.says("wait");
+    expect(judge(step("quiet", "Wait", 7), events).chromeWrote).toBe("wait");
+  });
+
+  it("does not take a recogniser for replaced by one that is only made, or could not start", () => {
+    const { events, Tapped } = tap();
+    const inUse = new Tapped();
+    inUse.start();
+    const other = new Tapped();
+    other.refuses = true;
+    expect(() => other.start()).toThrow();
+    inUse.says("stop");
+    expect(events.map((e) => e.type)).toEqual(["chrome-result"]);
+  });
+
+  it("leaves out a try with an error, whichever recogniser reports it", () => {
+    const { events, Tapped } = tap();
+    const old = new Tapped();
+    old.start();
+    new Tapped().start();
+    old.fails("network");
+    expect(judge(step("quiet", "Wait", 7), events).outcome).toBe("invalid");
   });
 });

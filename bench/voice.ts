@@ -28,6 +28,7 @@ import {
   scriptFor,
   stepsOf,
   STOP_QUESTION,
+  tapRecogniser,
   voiceThreshold,
   toMarkdown,
   toText,
@@ -122,19 +123,7 @@ type Results = ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
   const w = window as unknown as Record<string, (new () => EventTarget) | undefined>;
   const Original = w.SpeechRecognition ?? w.webkitSpeechRecognition;
   if (Original) {
-    class Tapped extends Original {
-      constructor() {
-        super();
-        for (const type of ["start", "audiostart", "speechstart", "speechend", "audioend", "end", "nomatch"]) {
-          this.addEventListener(type, () => mark(`chrome-${type}`));
-        }
-        this.addEventListener("error", (event) => mark("chrome-error", (event as unknown as { error: string }).error));
-        this.addEventListener("result", (event) => {
-          const results = (event as unknown as { results: Results }).results;
-          mark("chrome-result", Array.from(results).map((r) => (r.isFinal ? "[final] " : "") + r[0].transcript.trim()).join(" | "));
-        });
-      }
-    }
+    const Tapped = tapRecogniser(Original, mark);
     w.SpeechRecognition = Tapped;
     w.webkitSpeechRecognition = Tapped;
   }
@@ -591,4 +580,14 @@ function begin(): void {
   });
 }
 if (auto || robot) begin();
-else $("start").addEventListener("click", begin, { once: true });
+else {
+  const output = $("output") as HTMLSelectElement;
+  const start = (): void => {
+    // Nothing is chosen at first: with "loudspeakers" already there, a headphones run was saved as one over loudspeakers.
+    $("output-missing").hidden = output.value !== "";
+    if (output.value === "") return output.focus();
+    $("start").removeEventListener("click", start);
+    begin();
+  };
+  $("start").addEventListener("click", start);
+}
