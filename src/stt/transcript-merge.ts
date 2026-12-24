@@ -32,6 +32,25 @@ function normalizeWord(word: string): string {
 }
 
 /**
+ * Sentence markers of a speech model's own vocabulary: `<s>` and `</s>`,
+ * in either case. Chrome's recogniser has been seen to pass one through as
+ * text ("</S>" at the end of a result). Nobody said it.
+ */
+const MODEL_MARKER = /<\/?s>/i;
+const MODEL_MARKERS = /<\/?s>/gi;
+
+/**
+ * Trim recogniser text and take sentence markers out of it. Text without a
+ * marker is only trimmed. Where a marker stood between two words one space
+ * is left.
+ */
+export function stripModelMarkers(text: string): string {
+  const trimmed = text.trim();
+  if (!MODEL_MARKER.test(trimmed)) return trimmed;
+  return trimmed.replace(MODEL_MARKERS, " ").replace(/\s+/g, " ").trim();
+}
+
+/**
  * Join `addition` onto `base`. If the start of `addition` repeats the end of
  * `base` by at least `minOverlapWords` words, the repeated words are dropped.
  */

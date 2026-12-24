@@ -5,7 +5,7 @@
 
 import { TTSLogic } from "../tts/piper-synthesizer.js";
 import { ensureWasmCached } from "../tts/wasm-cache.js";
-import { speechRuntime } from "./runtime.js";
+import { cancelPendingSpeech, speechRuntime } from "./runtime.js";
 import { trackSynthesis } from "./synthesis-state.js";
 import { useSharedAudioPlayer } from "./shared-audio-player.js";
 import type {
@@ -115,7 +115,8 @@ export function createTextToSpeechControls(options?: {
       const tts = requireTts();
       const epoch = speechRuntime.bargeEpoch;
       const result = await trackSynthesis(() => tts.synthesize(text));
-      // The user interrupted while this was being synthesised.
+      // The user interrupted, or speech was stopped, while this was being
+      // synthesised.
       if (speechRuntime.bargeEpoch !== epoch) return;
       player.enqueue(result.audio, result.sampleRate, text);
     },
@@ -123,8 +124,8 @@ export function createTextToSpeechControls(options?: {
       const tts = requireTts();
       const sentences = splitIntoSentences(text);
       const chunks = sentences.length > 0 ? sentences : [text.trim()];
-      // An interruption ends this reply even if the app passed no signal,
-      // or does not abort it in onBargeIn.
+      // An interruption, or a stop, ends this reply even if the app passed
+      // no signal, or does not abort it in onBargeIn.
       const epoch = speechRuntime.bargeEpoch;
       const interrupted = () =>
         signal?.aborted || speechRuntime.bargeEpoch !== epoch;
@@ -136,7 +137,10 @@ export function createTextToSpeechControls(options?: {
         player.enqueue(result.audio, result.sampleRate, sentence);
       }
     },
-    stopSpeaking: () => player.stopAndClear(),
+    stopSpeaking: () => {
+      cancelPendingSpeech();
+      player.stopAndClear();
+    },
   };
 }
 
