@@ -181,6 +181,8 @@ afterEach(() => {
   speechRuntime.ttsReady = false;
   speechRuntime.stsInit = null;
   speechRuntime.vad = null;
+  // A recogniser left listening would reopen its session after the test.
+  speechRuntime.stt?.destroy();
   speechRuntime.stt = null;
   internalSpeechState.setSpeaking(false);
 });
