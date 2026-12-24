@@ -1,0 +1,17 @@
+{
+  // Type-checks what `tsconfig.json` leaves out: the unit tests and the bench pages.
+  // They run in Node 22 and a current Chrome, so they may use newer built-ins than
+  // the library itself, which `npm run typecheck` still holds to ES2020.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
+    // The demo's helpers, which one test imports, use the package by its name.
+    "paths": { "speech-to-speech": ["./src/index.ts"] }
+  },
+  "include": ["tests/**/*.ts", "bench/**/*.ts"],
+  "exclude": ["dist", "node_modules"]
+}
