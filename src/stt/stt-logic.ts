@@ -581,6 +581,12 @@ export class ResetSTTLogic {
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
   private freezeCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The short wait before a session the browser ended is opened again. */
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Ends each wait for a recogniser event that is still on. */
+  private pendingEventWaits = new Set<() => void>();
+  /** `destroy()` was called: nothing is opened or reported any more. */
+  private destroyed = false;
   private sessionStartTime: number = 0;
   private static readonly FREEZE_RESTART_STALL_MS = 2000;
 
@@ -1160,16 +1166,17 @@ export class ResetSTTLogic {
   ): Promise<Event | null> {
     return new Promise((resolve) => {
       let timer: number | null = null;
-      const handler = (ev: Event) => {
+      const finish = (ev: Event | null) => {
         if (timer !== null) clearTimeout(timer);
         this.recognition.removeEventListener(eventName, handler);
+        this.pendingEventWaits.delete(giveUp);
         resolve(ev);
       };
+      const handler = (ev: Event) => finish(ev);
+      const giveUp = () => finish(null);
       this.recognition.addEventListener(eventName, handler);
-      timer = window.setTimeout(() => {
-        this.recognition.removeEventListener(eventName, handler);
-        resolve(null);
-      }, timeoutMs);
+      this.pendingEventWaits.add(giveUp);
+      timer = window.setTimeout(giveUp, timeoutMs);
     });
   }
 
@@ -1885,7 +1892,8 @@ export class ResetSTTLogic {
     this.sessionFollowsSilentRestart = true;
 
     // Small delay avoids tight restart loops if the browser is flaky.
-    setTimeout(() => {
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
       if (!this.isListening) {
         this.isRestarting = false;
         this.isAutoRestarting = false;
@@ -1912,6 +1920,8 @@ export class ResetSTTLogic {
       // Telemetry: wait for `start` to record actual startedAt.
       void (async () => {
         const startEv = await this.waitForEventOnce("start", 1000);
+        // Destroyed during the wait: no restart happened, so none is reported.
+        if (this.destroyed) return;
         if (startEv) this.restartMetrics[rid].startedAt = Date.now();
 
         const startedAt =
@@ -2216,6 +2226,12 @@ export class ResetSTTLogic {
   }
 
   public destroy(): void {
+    this.destroyed = true;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    for (const giveUp of [...this.pendingEventWaits]) giveUp();
     this.clearFreezeCheckTimer();
     this.clearStaleSessionWatch();
     if (this.lastResultWait) {
