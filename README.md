@@ -39,9 +39,8 @@ Peer dependencies (install in your app):
 
 **Before first run (Vite apps):**
 
-1. Add `speechAssetsPlugin` and COOP/COEP headers (see [Vite configuration](#vite-configuration-required)).
-2. For **TTS** or **STS**, add `speechAssetsPlugin` and COOP/COEP headers (see [Vite configuration](#vite-configuration-required)).
-3. **React:** import hooks from `speech-to-speech` in Client Components (`"use client"` in Next.js App Router).
+1. For **TTS** or **STS**, add `speechAssetsPlugin` and COOP/COEP headers (see [Vite configuration](#vite-configuration-required)).
+2. **React:** import hooks from `speech-to-speech` in Client Components (`"use client"` in Next.js App Router).
 4. **STS:** `await sts.initialize(config)` → `await sts.startConversation()` (session) → `await sts.startTranscription()` when the user should speak (mic / VAD or manual Web Speech).
 
 Demos in this repo:
@@ -217,7 +216,7 @@ await sts.initialize({
     heuristics: {
       // Optional — omit or leave fillers false to disable
       apiEndpoint: "/llm/v1/chat/completions", // same-origin + proxy under COEP
-      apiKey: "your-app-token",
+      apiKey: "your-app-token", // every visitor can read this: see "Filler heuristics"
       model: "gpt-4o-mini",
       shortFillerWords: true,
       longFillerWords: false,
@@ -388,22 +387,36 @@ No separate filler API or queue wiring is required in the app when using `useSpe
 **Example server handler (Node)**
 
 ```javascript
-app.post("/v1/chat/completions", async (req, res) => {
+// `requireSignedInUser` stands for your app's own session check. Add a
+// rate limit per user as well.
+app.post("/v1/chat/completions", requireSignedInUser, async (req, res) => {
   const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
   if (token !== process.env.APP_API_KEY) {
     return res.status(401).json({ error: "Unauthorized" });
   }
+  // Do not forward the body as it came: the caller would choose the model
+  // and the length of the answer, at your cost.
+  const messages = Array.isArray(req.body?.messages)
+    ? req.body.messages.slice(-22)
+    : [];
   const upstream = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
     },
-    body: JSON.stringify(req.body),
+    body: JSON.stringify({
+      model: "gpt-4o-mini",
+      messages,
+      max_tokens: 60,
+      stream: false,
+    }),
   });
   res.status(upstream.status).send(await upstream.text());
 });
 ```
+
+> **The `apiKey` is not a secret.** It is sent from the browser, so anyone who opens your app can read it. It tells your server which app is calling; it does not keep strangers out. A route that checks only this token and forwards whatever it is sent is a free proxy to your LLM account. Keep the provider's key on the server, check your own sign-in, and fix the model and the answer length on the server, as above.
 
 Advanced: pass `completeFiller` on `heuristics`, or `createFillerCompletionFromServer(apiEndpoint, apiKey)` from `speech-to-speech`.
 
@@ -422,7 +435,30 @@ import {
   setSpeechLogLevel,
 } from "speech-to-speech/core";
 ```
- Imperative `createSpeechTo*Controls` helpers exist in source for hooks but are **not** on the main package export — React apps should use the hooks.
+
+The `initialize*` functions store settings and load files. To listen, speak or hold a conversation without React, use the `create*` functions, which the hooks are built on:
+
+```ts
+import {
+  initializeSpeechToText,
+  createSpeechToTextControls,
+  initializeTextToSpeech,
+  createTextToSpeechControls,
+} from "speech-to-speech/core";
+
+initializeSpeechToText({ language: "hi-IN" });
+const stt = createSpeechToTextControls({
+  onInterimTranscript: (text) => showCaption(text),
+  onFinalTranscript: (text) => handle(text),
+});
+stt.startTranscription(); // later: stt.stopTranscription()
+
+await initializeTextToSpeech({ voiceId: "en_US-hfc_female-medium" });
+const tts = createTextToSpeechControls();
+await tts.speakSentences("Hello. How can I help?");
+```
+
+`createSpeechToSpeechControls(handlers)` gives the conversation (after `initializeSpeechToSpeech`), and `createSharedAudioPlayer()` a player with its own queue. React apps should use the hooks.
 
 | React hook          | Imperative preload (optional)                                  |
 | ------------------- | -------------------------------------------------------------- |
@@ -497,9 +533,9 @@ With `sharedMicrophone` (the default in `vad` mode on desktop) each Web Speech s
 
 Code that uses `STTLogic` directly can hand it a track of its own: `new STTLogic(onLog, onTranscript, { audioTrack: () => track })`. `useSpeechToText` has no VAD stream and is unchanged.
 
-### Deprecated
+### Removed
 
-`createSpeechService()` remains exported for legacy apps; do not use it in new code.
+`createSpeechService()` is not exported by this package. Use `useSpeechToSpeech`, or `createSpeechToSpeechControls` without React.
 
 ## Vite Configuration (Required)
 
@@ -719,6 +755,10 @@ import {
   initializeTextToSpeech,
   initializeSpeechToSpeech,
   prefetchTextToSpeechAssets,
+  // Without React: what listens, speaks and holds a conversation
+  createSpeechToTextControls,
+  createTextToSpeechControls,
+  createSpeechToSpeechControls,
   createSharedAudioPlayer,
   getCompatibilityInfo,
   getSpeechAudioState,
@@ -733,7 +773,6 @@ import { speechAssetsPlugin } from "speech-to-speech/vite";
 ```
 
 Optional utilities (not hooks): `cleanTextForTTS` from `speech-to-speech/tts`.  
-`createSpeechService` is deprecated on the main export.
 
 The `speech-to-speech/stt` and `speech-to-speech/tts` subpaths expose low-level classes used internally by the hooks; they are not documented for app integration.
 
@@ -802,6 +841,8 @@ initialize({ stt, tts, echoGuard: false });           // off
 Set it on `startTranscription({ transcriptDedupe })` / `initializeSpeechToText`, or on `stt` in the speech-to-speech config.
 
 **`cumulativeFinals`** (default `false`). Some browsers have been reported to repeat everything said so far in each new final result ("hello", "hello how", "hello how are"). With `cumulativeFinals: true`, a final that begins with the whole of the previous one replaces it. Leave it off unless you have seen this on a device: with it on, a speaker who pauses and starts again with the same words ("hello", then "hello how are you") loses the earlier ones. Chrome 158 on Android does not need it (checked on an emulator). When three finals in a row each repeat the one before, the log says "Final results look cumulative" once; that is the sign to turn it on. It is set in the same places as `transcriptDedupe`.
+
+**Sentence markers.** Chrome's recogniser has been seen to put a marker of its speech model, `</S>`, into a result as if it were a word (once, on a Mac with Chrome 159). `<s>` and `</s>`, in capitals or not, are taken out of every result before the transcript is built, in every `transcriptDedupe` mode including `"off"`. The log says "The recogniser's text had a sentence marker in it" once for each turn it happens in (the count starts again when listening starts and when the transcript is cleared), so you can count how often it happens.
 
 ### Voice download progress — `onDownloadProgress`
 
@@ -1001,39 +1042,6 @@ sequenceDiagram
 
 ---
 
-## Unified Speech Service (deprecated)
-
-`createSpeechService()` is deprecated in favor of `initializeSpeechToSpeech` / `useSpeechToSpeech` (VAD, agent states, and shared runtime). It remains available for older integrations.
-
-```ts
-import { createSpeechService } from "speech-to-speech";
-
-const service = createSpeechService();
-
-// 1. Set up STT
-service.initializeSTT({
-  onTranscript: (text) => console.log("Final:", text),
-  onInterimTranscript: (text) => setLiveCaption(text), // real-time display
-  onWordsUpdate: (words) => console.log("Words so far:", words),
-  onStatusChange: (type, data) => {
-    if (type === "speaking") setUserSpeaking(data as boolean);
-  },
-});
-
-// 2. Set up TTS (awaitable)
-await service.initializeTTS({ voiceId: "en_US-hfc_female-medium" });
-
-// 3. Start session
-service.startListening();
-await service.speak("Hello, how can I help you?");
-
-// 4. End session
-const transcript = service.stopListening();
-service.stopSpeaking();
-```
-
----
-
 ## Interim Transcript Streaming
 
 Get real-time partial results while the user is still speaking. `onInterimTranscript` fires on **every** recognition update (both interim and final results) with the full live transcript — including the text committed from prior silent session rotations — so you can render a continuously-growing caption without any gaps when the browser rotates the underlying Web Speech session.
@@ -1058,16 +1066,21 @@ For STS, use `sts.interimTranscript` or `onInterimTranscript` on `useSpeechToSpe
 Prefetch WASM (and optionally the voice model) before the user triggers speech:
 
 ```ts
-import {
-  prefetchTextToSpeechAssets,
-  initializeTextToSpeech,
-  useTextToSpeech,
-} from "speech-to-speech";
+import { prefetchTextToSpeechAssets, useTextToSpeech } from "speech-to-speech";
 
-await prefetchTextToSpeechAssets({ voiceId: "en_US-hfc_female-medium" });
-await initializeTextToSpeech({ voiceId: "en_US-hfc_female-medium" });
-const tts = useTextToSpeech();
-await tts.speak("Hello"); // faster first playback
+// At app load, outside any component: fetch the files ahead of time.
+void prefetchTextToSpeechAssets({ voiceId: "en_US-hfc_female-medium" });
+
+// Later, in a component. The hook's own `initialize` must run before
+// `speak`; with the files already fetched it is quick.
+function Greeting() {
+  const tts = useTextToSpeech();
+  const greet = async () => {
+    await tts.initialize({ voiceId: "en_US-hfc_female-medium" });
+    await tts.speak("Hello");
+  };
+  return <button onClick={greet}>Greet</button>;
+}
 ```
 
 Low-level API: `prefetchTTSModel(voiceId)` from `speech-to-speech/tts`.
@@ -1120,7 +1133,8 @@ React to playback state changes without polling:
 ```ts
 import { useSharedAudioPlayer } from "speech-to-speech";
 
-const player = useSharedAudioPlayer();
+// In a component. The hook returns `{ player, isPlaying, ... }`.
+const { player } = useSharedAudioPlayer();
 player.setStatusCallback((status) => {
   console.log("[TTS]", status);
 });
@@ -1236,7 +1250,7 @@ Working on this repo with Claude Code: `.claude/settings.json` sets the model to
 
 - **[ONNX Runtime Web](https://github.com/microsoft/onnxruntime)** - ML inference engine for WASM
 - **[Piper TTS](https://github.com/rhasspy/piper)** - Neural text-to-speech by Rhasspy
-- **[@realtimex/piper-tts-web](https://github.com/synesthesiam/piper)** - Browser wrapper for Piper
+- **[@realtimex/piper-tts-web](https://github.com/therealtimex/piper-tts-web)** - Browser wrapper for Piper
 - **[Web Speech API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Speech_API)** - Browser speech recognition
 - **[@ricky0123/vad-web](https://github.com/ricky0123/vad-web)** - Silero VAD for mic gating in speech-to-speech
 - **[Web Audio API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Audio_API)** - Audio processing
@@ -1378,4 +1392,4 @@ Working on this repo with Claude Code: `.claude/settings.json` sets the model to
 
 ## License
 
-MIT
+AGPL-3.0-or-later. See [LICENSE](LICENSE). (This line said MIT until 1.1.0; `LICENSE`, `package.json` and the source files have said AGPL throughout.)
