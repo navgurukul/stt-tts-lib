@@ -1000,7 +1000,7 @@ stt.startTranscription({ continueOnSilence: false, silenceThresholdMs: 1500 });
 | `prefetchAssets()`                                          | Warm WASM cache                                  |
 | `ready`, `initializing`, `isPlaying`, `queueSize`, `isSynthesizing`, `player`, `isReady()` | State + queue access                             |
 
-`autoPlay: true` (recommended) drains the shared queue after each enqueue.
+`autoPlay: true` (recommended) drains the shared queue after each enqueue. With `false`, audio waits in the queue until `player.playAudiosFromQueue()`. Left out, the shared player keeps the setting it has (`true` unless you changed it).
 
 ### `useSpeechToSpeech`
 

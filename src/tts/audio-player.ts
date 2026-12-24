@@ -182,15 +182,15 @@ export class AudioPlayer {
   // ==========================================================================
 
   /**
-   * Configure the shared singleton (call before first use)
+   * Configure the shared singleton. Works before and after first use: a
+   * player that already exists takes the new values too. Options left out
+   * stay as they are.
+   *
+   * After first use, `sampleRate` is the rate assumed for audio queued
+   * without one; the open `AudioContext` keeps the rate it was made with.
    */
   static configure(config: AudioPlayerConfig): void {
-    if (AudioPlayer.instance) {
-      logger.debug(
-        "[AudioPlayer] Singleton already initialized. Call reset() first to reconfigure.",
-      );
-      return;
-    }
+    AudioPlayer.instance?.configure(config);
     AudioPlayer.sharedConfig = normalizeAudioPlayerConfig(
       mergeAudioPlayerConfig(AudioPlayer.sharedConfig, config),
     );
@@ -763,7 +763,7 @@ export function createAudioPlayer(config?: AudioPlayerConfig): AudioPlayer {
  *   sharedAudioPlayer.addAudioIntoQueue(audioData, sampleRate);
  */
 export const sharedAudioPlayer = {
-  /** Configure before first use */
+  /** Configure the shared player, before or after first use */
   configure: (config: AudioPlayerConfig) => AudioPlayer.configure(config),
 
   /** Get the singleton instance */

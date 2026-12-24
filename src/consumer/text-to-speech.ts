@@ -31,12 +31,14 @@ export async function initializeTextToSpeech(
 
   const player = useSharedAudioPlayer();
   const playerConfig: {
-    autoPlay: boolean;
+    autoPlay?: boolean;
     sampleRate?: number;
     volume?: number;
-  } = {
-    autoPlay: config.autoPlay ?? true,
-  };
+  } = {};
+  // Left out, it stays as the app set it on the player (true if it never did).
+  if (config.autoPlay !== undefined) {
+    playerConfig.autoPlay = config.autoPlay;
+  }
   if (config.sampleRate !== undefined) {
     playerConfig.sampleRate = config.sampleRate;
   }
