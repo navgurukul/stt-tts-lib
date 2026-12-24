@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
@@ -64,6 +64,8 @@ export async function openPage({ page, query, profile, chromeArgs }) {
     ],
   });
   await server.listen();
+  // Vite ends the script itself on SIGTERM, without waiting for Chrome. stopOnSignal below does both.
+  process.removeAllListeners("SIGTERM");
 
   const origin = "http://localhost:5391";
   const cdpPort = 9339;
@@ -82,9 +84,47 @@ export async function openPage({ page, query, profile, chromeArgs }) {
   );
 
   let ws;
+  // Ends Chrome and waits until it has ended. A run started while the Chrome of the run before is
+  // still going away opens the page but never answers on the debugging port ("Chrome did not open
+  // the bench page"). Seen on Windows on a busy machine, where a killed Chrome took 10 to 30 s to go.
+  const stopChrome = async () => {
+    const ended = () => chrome.exitCode !== null || chrome.signalCode !== null;
+    if (ended()) return;
+    const gone = new Promise((resolve) => chrome.once("exit", resolve));
+    const wait = (ms) => Promise.race([gone, new Promise((resolve) => setTimeout(resolve, ms))]);
+    try {
+      if (ws?.readyState === 1) {
+        ws.send(JSON.stringify({ id: 0, method: "Browser.close" }));
+        await wait(5000);
+      }
+    } catch {}
+    if (!ended()) {
+      try {
+        // On Windows kill() ends one process and leaves Chrome's others to notice; taskkill ends them all.
+        if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(chrome.pid), "/T", "/F"], { stdio: "ignore" });
+        else chrome.kill();
+      } catch {}
+      await wait(30000);
+    }
+  };
+  // Stopped from outside (Ctrl-C, a time limit, a closed terminal) the script never reaches close().
+  // Without this its Chrome stays open, for bench:room with the microphone on, and holds the debugging port.
+  // A second signal does not wait: the script ends and the "exit" listener kills Chrome.
+  let stopping = false;
+  const stopOnSignal = async (signal) => {
+    const code = 128 + os.constants.signals[signal];
+    if (stopping) process.exit(code);
+    stopping = true;
+    await stopChrome();
+    process.exit(code);
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, stopOnSignal);
+  process.on("exit", () => {
+    if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill("SIGKILL");
+  });
   const close = async () => {
+    await stopChrome();
     try { ws?.close(); } catch {}
-    try { chrome.kill(); } catch {}
     await server.close();
   };
   try {
