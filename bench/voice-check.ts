@@ -34,6 +34,8 @@ export interface Group {
    * null: no bar proposed yet; the line gives its count and nothing is marked.
    */
   bar: { atLeast: number } | { atMost: number } | null;
+  /** Not part of a usual run: asked only when `--only` names it. */
+  onlyWhenAsked?: boolean;
 }
 
 export interface Step {
@@ -86,6 +88,9 @@ const SCRIPTS: Record<string, Group[]> = {
     { n: 5, kind: "small", title: "A small word does not stop the assistant", phrases: ["Okay", "Hmm"], rounds: 2, line: "Small words that wrongly stopped the assistant", bar: { atMost: 0 } },
     // Last, and a group of its own: parts 1 to 5 keep their numbers, ids and counts, so a run compares with the runs before this part existed.
     { n: 6, kind: "stop", title: "A stop word said twice stops the assistant", phrases: ["Stop stop", "Wait wait"], rounds: 3, line: "Stop words said twice that stopped the assistant", bar: null },
+    // A control for part 3, run only when asked for (--only=7): the same words with the assistant silent.
+    // If Chrome writes them here and not over the assistant, speaking over the assistant is what loses them, not their shortness.
+    { n: 7, kind: "quiet", title: "A stop word in a quiet moment", phrases: ["Stop", "Wait", "No"], rounds: 4, line: "Stop words in a quiet moment that reached the app", bar: null, onlyWhenAsked: true },
   ],
   // Not yet run by anyone. The assistant still speaks English.
   hi: [
@@ -103,6 +108,7 @@ const SCRIPTS: Record<string, Group[]> = {
     },
     { n: 5, kind: "small", title: "A small word does not stop the assistant", phrases: ["अच्छा", "हम्म"], rounds: 2, line: "Small words that wrongly stopped the assistant", bar: { atMost: 0 } },
     { n: 6, kind: "stop", title: "A stop word said twice stops the assistant", phrases: ["रुको रुको", "बस बस"], rounds: 3, line: "Stop words said twice that stopped the assistant", bar: null },
+    { n: 7, kind: "quiet", title: "A stop word in a quiet moment", phrases: ["रुको", "बस", "नहीं"], rounds: 4, line: "Stop words in a quiet moment that reached the app", bar: null, onlyWhenAsked: true },
   ],
 };
 
@@ -118,7 +124,7 @@ export function scriptFor(language: string): Group[] {
 export function stepsOf(groups: Group[], options: { only?: number[]; rounds?: number } = {}): Step[] {
   const steps: Step[] = [];
   for (const group of groups) {
-    if (options.only?.length && !options.only.includes(group.n)) continue;
+    if (options.only?.length ? !options.only.includes(group.n) : group.onlyWhenAsked) continue;
     // Fewer rounds for a quick look, more for a count that means something (10 a phrase for the bar of part 1).
     // A part that says each of its phrases once (2 and 4) stays as it is.
     const rounds = group.rounds === 1 ? 1 : Math.max(1, Math.floor(options.rounds ?? group.rounds));
@@ -528,6 +534,27 @@ export function scoreTry(step: Step, input: TryInput): Row {
   };
 }
 
+// ------------------------------------------------------------------- sound
+
+/**
+ * Sound as 16-bit samples in base64, for handing a piece from the page to the
+ * runner (`--save-audio`). Samples outside -1 to 1 are held at the limit.
+ */
+export function pcm16Base64(samples: Float32Array): string {
+  const bytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < samples.length; i++) {
+    const x = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(i * 2, Math.round(x < 0 ? x * 32768 : x * 32767), true);
+  }
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** How a short sound is noted in a try's timeline. */
+export const SHORT_SOUND = "short-sound";
+
 // --------------------------------------------------------------- scorecard
 
 export interface Line {
@@ -631,6 +658,8 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("no reaction", of(group.n, (r) => r.outcome === "no reaction"));
       // The library says when the voice detector called a sound too short. With no such line the detector noticed nothing.
       extra("  of those: a sound too short for the voice detector", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => e.includes(TOO_SHORT_LOG))));
+      // Speech frames at the microphone after the cue: the detector's model heard something, whatever was done about it.
+      extra("  of those: a short sound was at the microphone", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => Number(e.split(" ")[0]) >= 0 && e.split(" ")[1] === SHORT_SOUND)));
       extra("stopped, but on words other than the ones said", of(group.n, (r) => r.outcome === "stopped on other words"));
       extra("of the tries that did not stop it: Chrome never wrote the word", of(group.n, (r) => r.counted && !r.hit && r.outcome !== "stopped after carrying on" && !r.promptHeard));
       const failed = counted.filter((r) => !r.hit);
@@ -689,11 +718,15 @@ export interface RunInfo {
   voiceDb: number | null;
   /** Set when a computer voice said the phrases in place of a person (`--robot`): the name of that voice. */
   saidBy?: string;
+  /** Set when the tester asked for the sound of each try to be kept (`--save-audio`): the folder, on their own machine. */
+  audioKeptIn?: string;
   /** The commit the run was made on, as the runner read it from git; "+changes" when files were changed and not committed. */
   code?: string;
 }
 
 /** Says plainly that no person spoke: such a run finds faults before a person's time is asked for, and replaces no person's run. */
+const audioLine = (info: RunInfo) =>
+  info.audioKeptIn ? `The sound of each try was kept on the tester's own machine (${info.audioKeptIn}); none of it is in this result` : "";
 const saidByLine = (info: RunInfo) =>
   info.saidBy ? `Phrases said by a computer voice (${info.saidBy}) through this machine's loudspeakers, not by a person` : "";
 
@@ -714,6 +747,7 @@ export function toText(info: RunInfo, lines: Line[]): string {
     `settings: ${settingsLine(info)}`,
     levelsLine(info),
     ...(info.saidBy ? [saidByLine(info)] : []),
+    ...(info.audioKeptIn ? [audioLine(info)] : []),
     "",
   ];
   for (const line of lines) {

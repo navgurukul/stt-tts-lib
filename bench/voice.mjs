@@ -8,13 +8,17 @@
 //   npm run bench:voice -- --yes --label=asha --stt='{"listenAhead":"always"}'
 //   npm run bench:voice -- --yes --robot --label=laptop-robot       nobody speaks: a Windows voice says the phrases
 //
+//   npm run bench:voice -- --yes --label=asha --save-audio --only=3,7   keeps the sound of each try on this machine
+//
 // It uses the real microphone, and what the microphone hears goes to the
-// browser's speech service. Nothing is recorded or saved as sound.
+// browser's speech service. Nothing is recorded or saved as sound, unless
+// the tester types --save-audio: see bench/voice-audio.mjs.
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
 import { here, openPage, readArgs } from "./browser.mjs";
+import { audioFolder, saveClips } from "./voice-audio.mjs";
 
 const args = readArgs();
 if (!args.yes) {
@@ -22,7 +26,7 @@ if (!args.yes) {
     [
       "This test is run by a person. It opens the real microphone and plays the assistant's voice,",
       "and what the microphone hears goes to the browser's speech service for the length of the run.",
-      "Nothing is recorded or saved as sound. To go ahead:",
+      "Nothing is recorded or saved as sound, unless you add --save-audio. To go ahead:",
       "",
       "  npm run bench:voice -- --yes --label=<your-name-and-machine>",
     ].join("\n"),
@@ -50,6 +54,9 @@ const git = (...gitArgs) => {
 const commit = git("rev-parse", "--short", "HEAD");
 if (commit) query.set("code", git("status", "--porcelain", "--untracked-files=no") ? `${commit}+changes` : commit);
 for (const key of ["stt", "sts", "lang", "only", "tries", "voice", "meters"]) if (args[key]) query.set(key, args[key]);
+// Only when typed. The label in the folder's name is the cleaned one, so the page and the runner name the same place.
+const keepAudio = Boolean(args["save-audio"]) && !["false", "0", "no"].includes(args["save-audio"]);
+if (keepAudio) query.set("saveAudio", "1");
 const chromeArgs = ["--window-size=1000,800", "--use-fake-ui-for-media-stream"];
 if (args.fakeMic) {
   // For checking that the page itself runs: a file in place of the microphone, no sound out, nobody at the keys.
@@ -111,6 +118,8 @@ if (args.robot) {
 }
 
 const results = path.join(here, "results");
+const audioTo = keepAudio ? audioFolder(results, label) : null;
+let audioFiles = 0;
 const save = (name, text) => {
   fs.mkdirSync(results, { recursive: true });
   fs.writeFileSync(path.join(results, name), text);
@@ -144,9 +153,11 @@ try {
   for (;;) {
     const state = JSON.parse(
       await evaluate(
-        "JSON.stringify({ status: window.__voiceStatus ?? '', done: Boolean(window.__voiceResult), rows: (window.__voiceRows ?? []).length, say: window.__voiceSay ?? null })",
+        "JSON.stringify({ status: window.__voiceStatus ?? '', done: Boolean(window.__voiceResult), rows: (window.__voiceRows ?? []).length, say: window.__voiceSay ?? null, audio: (window.__voiceAudio ?? []).length })",
       ),
     );
+    // Taken out of the page as they come, so that a run that breaks off keeps what it had.
+    if (audioTo && state.audio > 0) audioFiles += saveClips(audioTo, JSON.parse(await evaluate("JSON.stringify(window.__voiceAudio.splice(0))"))).length;
     if (robot && state.say && state.say.n > said) {
       said = state.say.n;
       const text = state.say.text;
@@ -169,6 +180,10 @@ try {
   console.log(`\n${result.text}\n`);
   if (args.fakeMic) console.log("This was a dry run with a file for a microphone: the numbers mean nothing.\n");
   if (robot) console.log("A computer voice said the phrases. This finds faults before a person is asked; it is no person's run.\n");
+  if (audioTo) {
+    console.log(`The sound of each try: bench/results/${path.basename(audioTo)}/ (${audioFiles} files). It is on this machine only.`);
+    console.log("Listen to the files before you send any of them to anybody: another person in the room may be on them.\n");
+  }
   console.log(`Every try: ${file}`);
   console.log(`To paste into a pull request: ${markdown}`);
 } catch (error) {

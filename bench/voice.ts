@@ -20,6 +20,8 @@ import { VADController } from "../src/stt/vad-controller.js";
 import type { SpeechToSpeechInitConfig } from "../src/consumer/types.js";
 import {
   LONG_REPLY,
+  pcm16Base64,
+  SHORT_SOUND,
   scorecard,
   sayingsOfTry,
   scoreTry,
@@ -54,10 +56,21 @@ const robot = query.get("robot") || "";
 const language = query.get("lang") || "en-US";
 const voiceId = query.get("voice") || "en_US-hfc_female-medium";
 const withMeters = query.get("meters") !== "0";
+/**
+ * The tester asked for the sound of each try to be kept (`--save-audio`). Off unless they typed it.
+ * The pieces go to the runner, which writes them into one folder on this machine. Nothing is sent anywhere.
+ */
+const saveAudio = query.get("saveAudio") === "1";
+const audioFolderName = `bench/results/audio-${query.get("label") || "voice"}/`;
 
 const now = () => Date.now();
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
+if (saveAudio) {
+  $("saving").textContent = `The sound of each try is being saved on this computer, in ${audioFolderName} Nothing is sent anywhere.`;
+  $("saving").hidden = false;
+  $("sound-note").textContent = `The sound of each try is saved on this computer, in ${audioFolderName}`;
+}
 
 // ------------------------------------------------------------------- notes
 
@@ -256,6 +269,12 @@ async function open(): Promise<void> {
   useKeptVoice();
   speechRuntime.vad?.destroy();
   speechRuntime.vad = new VADController(conversationVadOptions(config.stt.vad));
+  // Every short sound at the microphone is noted, so that a try with no reaction can be told from one with no sound.
+  // Its audio is kept only when the tester asked for that, and only from the cue on.
+  speechRuntime.vad.onShortSound((sound) => {
+    mark(SHORT_SOUND, `${Math.round(sound.soundMs)} ms${sound.confirmed ? ", called speech by the detector" : ""}`);
+    if (collecting && collecting.cueAt > 0 && sound.endedAt >= collecting.cueAt && collecting.sounds.length < 6) collecting.sounds.push(sound.audio);
+  });
   await speechRuntime.vad.prepare();
 
   // The real player, with notes taken when it is told to pause and carry on.
@@ -368,11 +387,34 @@ async function preflight(): Promise<Preflight> {
 
 // --------------------------------------------------------------- the tries
 
-type Taken = Row & { levels: number[][] };
+type Taken = Row & { levels: number[][]; audio?: string[] };
+interface Collected {
+  cueAt: number;
+  sounds: Float32Array[];
+  whole: Float32Array | null;
+  /** The try is over: a timer that fires now must not take the next try's sound for this one. */
+  closed: boolean;
+}
+/** The sound of the try now running, when the tester asked for it to be kept. */
+let collecting: Collected | null = null;
+/** From the cue to 2.6 s after it, as the voice detector got it: taken once, when that time has passed or the try ends sooner. */
+const WHOLE_MS = 2600;
+function takeWhole(of: Collected | null): void {
+  if (!of || of.closed || of.whole || of.cueAt === 0) return;
+  of.whole = speechRuntime.vad?.getRecentSound(Math.min(2500, now() - of.cueAt)) ?? null;
+}
 /** How loud a sound has to be to count as the tester's; set by the sound check. null: not measured. */
 let testerLevel: number | null = null;
 const allRows: Taken[] = [];
-const expose = window as unknown as { __voiceRows: Taken[]; __voiceResult: unknown; __voiceStatus: string; __voiceSay: { n: number; text: string } };
+const expose = window as unknown as {
+  __voiceRows: Taken[];
+  __voiceResult: unknown;
+  __voiceStatus: string;
+  __voiceSay: { n: number; text: string };
+  /** Pieces of sound waiting for the runner to write them (`--save-audio`). The runner takes them out. */
+  __voiceAudio: { name: string; sampleRate: number; pcm16: string }[];
+};
+expose.__voiceAudio = [];
 expose.__voiceRows = allRows;
 expose.__voiceStatus = "waiting for Start";
 expose.__voiceSay = { n: 0, text: "" };
@@ -386,6 +428,14 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
   let cueAt = 0;
   let audibleAtCue: boolean | undefined;
   events = [];
+  const mine: Collected | null = saveAudio ? { cueAt: 0, sounds: [], whole: null, closed: false } : null;
+  collecting = mine;
+  /** The cue was given: from here the try's sound is kept. */
+  const cued = () => {
+    if (!mine) return;
+    mine.cueAt = cueAt;
+    setTimeout(() => takeWhole(mine), WHOLE_MS);
+  };
   if (document.hidden) mark("hidden");
 
   if (step.kind === "silent") {
@@ -394,6 +444,7 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
     await sleep(1200);
     cueAt = now();
     mark("cue");
+    cued();
     speak(step.say);
     await waitUntil(() => events.some((e) => e.type === "spoken" || e.type === "barge-in"), 25000);
     await sleep(1500);
@@ -407,6 +458,7 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
     audibleAtCue = started && audibleLately(400);
     cueAt = now();
     mark("cue");
+    cued();
     sayNow(step.say);
     // Said again, a stop word is another test (part 6): people do say it again when nothing happens.
     show("go", "NOW say:", step.say, step.kind === "sentence" ? "" : step.say.includes(" ") ? "Say it as written, and not again, even if the assistant goes on." : "Say it once only, even if the assistant goes on.");
@@ -417,6 +469,7 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
     await sleep(1500);
     cueAt = now();
     mark("cue");
+    cued();
     sayNow(step.say);
     show("go", "NOW say:", step.say);
     // An answer that has arrived needs no more waiting; a late second part gets a moment.
@@ -425,6 +478,11 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
   }
   const taken = events.slice();
   const levelsOfTry = levelsSince(cueAt - 2000).map((l) => [l[0] - cueAt, l[1], l[2]]);
+  // Before the conversation closes: closing forgets the sound the detector kept.
+  takeWhole(mine);
+  const kept = mine;
+  if (mine) mine.closed = true;
+  collecting = null;
   closeConversation?.();
 
   let testerSaysStopped: boolean | undefined;
@@ -438,7 +496,18 @@ async function oneTry(step: Step, attempt: number): Promise<{ row: Taken; missed
   }
   const saidAt = testerLevel === null ? null : sayingsOfTry(step.kind, levelsOfTry, testerLevel).map((t) => t + cueAt);
   const row = scoreTry(step, { cueAt, events: taken, audibleAtCue, testerSaysStopped, attempt, missed, saidAt });
-  return { row: { ...row, levels: levelsOfTry }, missed };
+  const audio: string[] = [];
+  if (kept) {
+    const hand = (name: string, samples: Float32Array | null) => {
+      if (!samples || samples.length === 0) return;
+      expose.__voiceAudio.push({ name, sampleRate: 16000, pcm16: pcm16Base64(samples) });
+      audio.push(`${name}.wav`);
+    };
+    const base = `${step.id}-try${attempt}-${step.say.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "phrase"}`;
+    hand(`${base}-whole`, kept.whole);
+    kept.sounds.forEach((sound, i) => hand(`${base}-sound${i + 1}`, sound));
+  }
+  return { row: { ...row, levels: levelsOfTry, ...(kept ? { audio } : {}) }, missed };
 }
 
 function browserName(): string {
@@ -472,7 +541,8 @@ async function run(): Promise<void> {
     const group = groups.find((g) => g.n === step.group)!;
     if (step.group !== lastGroup) {
       lastGroup = step.group;
-      show("wait", `Part ${group.n} of ${groups.length}`, group.title, "Starting in a moment.");
+      const parts = groups.filter((g) => !g.onlyWhenAsked).length;
+      show("wait", group.onlyWhenAsked ? "An extra part" : `Part ${group.n} of ${parts}`, group.title, "Starting in a moment.");
       $("progress").textContent = "";
       await sleep(auto ? 300 : 3500);
     }
@@ -499,6 +569,7 @@ async function run(): Promise<void> {
     echoDb: checked.echoDb,
     voiceDb: checked.voiceDb,
     ...(robot ? { saidBy: robot } : {}),
+    ...(saveAudio ? { audioKeptIn: audioFolderName } : {}),
     ...(query.get("code") ? { code: query.get("code") as string } : {}),
   };
   const lines = scorecard(groups, allRows);
