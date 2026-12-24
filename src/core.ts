@@ -11,12 +11,24 @@
  * this plus the hooks.
  */
 
-export { initializeSpeechToText } from "./consumer/speech-to-text.js";
+export {
+  initializeSpeechToText,
+  createSpeechToTextControls,
+} from "./consumer/speech-to-text.js";
 export {
   initializeTextToSpeech,
   prefetchTextToSpeechAssets,
+  createTextToSpeechControls,
 } from "./consumer/text-to-speech.js";
-export { initializeSpeechToSpeech } from "./consumer/speech-to-speech.js";
+export {
+  initializeSpeechToSpeech,
+  createSpeechToSpeechControls,
+} from "./consumer/speech-to-speech.js";
+// The `initialize*` functions only store settings and load files. These
+// `create*` functions are what listens, speaks and holds a conversation:
+// the hooks are thin wrappers around them, and an app without React calls
+// them itself.
+export { createSharedAudioPlayer } from "./consumer/shared-audio-player.js";
 
 export {
   createFillerCompletionFromServer,
@@ -29,6 +41,12 @@ export {
 } from "./consumer/filler-llm.js";
 
 export { getCompatibilityInfo } from "./stt/stt-logic.js";
+export {
+  supportsOnDeviceRecognition,
+  getOnDeviceRecognitionStatus,
+  installOnDeviceRecognition,
+  supportsRecognitionAudioTrack,
+} from "./stt/recognition-capabilities.js";
 
 export {
   setSpeechLogLevel,
@@ -46,6 +64,9 @@ export type {
   SpeechLogHandler,
   SpeechToTextInitConfig,
   SpeechToTextHandlers,
+  SpeechToTextControls,
+  TextToSpeechControls,
+  SpeechToSpeechControls,
   TextToSpeechInitConfig,
   SpeechToSpeechInitConfig,
   SpeechToSpeechSttConfig,
@@ -68,6 +89,12 @@ export type {
   SpeechRecognitionFailure,
   TranscriptDedupeMode,
   VoiceDownloadProgress,
+  OnDeviceRecognitionMode,
+  OnDeviceRecognitionQuality,
+  OnDeviceRecognitionStatus,
+  RecognitionMicrophone,
+  RecognitionSetup,
+  ListeningReadyInfo,
 } from "./consumer/types.js";
 
 export type { CompatibilityInfo } from "./stt/stt-logic.js";

@@ -16,7 +16,7 @@ import {
   type StopWordModel,
 } from "../stt/stop-word-model.js";
 import { internalSpeechState } from "../internal/speech-state.js";
-import { speechRuntime } from "./runtime.js";
+import { cancelPendingSpeech, speechRuntime } from "./runtime.js";
 import { isSynthesizingActive, trackSynthesis } from "./synthesis-state.js";
 import { EchoGuard, OUTPUT_SILENT } from "./echo-guard.js";
 import { initializeSpeechToText } from "./speech-to-text.js";
@@ -972,6 +972,14 @@ export function createSpeechToSpeechControls(
       preserveTranscriptOnStart: stsConfig.stt.preserveTranscriptOnStart,
       transcriptDedupe: stsConfig.stt.transcriptDedupe,
       cumulativeFinals: stsConfig.stt.cumulativeFinals,
+      onDeviceRecognition: stsConfig.stt.onDeviceRecognition,
+      onDeviceQuality: stsConfig.stt.onDeviceQuality,
+      onDevicePackWaitMs: stsConfig.stt.onDevicePackWaitMs,
+      microphone: stsConfig.stt.microphone,
+      microphoneConstraints: stsConfig.stt.microphoneConstraints,
+      onRecognitionSetup: (setup) => handlers.onRecognitionSetup?.(setup),
+      onListeningReady: (info) => handlers.onListeningReady?.(info),
+      onListeningInterrupted: () => handlers.onListeningInterrupted?.(),
       audioTrack: sharedMicrophone
         ? () => micVad?.getAudioTrack?.() ?? null
         : undefined,
@@ -2625,7 +2633,13 @@ export function createSpeechToSpeechControls(
       unloadStopWordModel();
       stt.destroy();
       speechRuntime.stt = null;
+      // A reply still being synthesised must not be queued afterwards.
+      cancelPendingSpeech();
       player.stopAndClear();
+      // The user may have been in the middle of a turn. Nobody is left to
+      // report its end, and while the page's speaking state is set the
+      // shared player holds everything it is given.
+      internalSpeechState.setSpeaking(false);
       setAgentState("idle");
     },
     enqueueAudioIntoPlayer: (
@@ -2636,7 +2650,10 @@ export function createSpeechToSpeechControls(
     startSpeaking: () => player.playAudiosFromQueue(),
     stopSpeaking: () => player.stop(),
     resumeSpeaking: () => player.resume(),
-    clearSpeaking: () => player.stopAndClear(),
+    clearSpeaking: () => {
+      cancelPendingSpeech();
+      player.stopAndClear();
+    },
     isTranscriptionActive: () => {
       if (!conversationActive) return false;
       if (manualMode) {
