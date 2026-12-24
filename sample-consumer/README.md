@@ -81,6 +81,7 @@ This starts a development server at `http://localhost:3000`.
 - Import `ResetSTTLogic` from package
 - Initialize with callbacks
 - Start/stop listening
+- Pause/resume the microphone, clear the transcript
 - Display real-time transcript
 - Show heard words
 

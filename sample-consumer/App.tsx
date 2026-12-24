@@ -56,6 +56,7 @@ function DemoApp() {
   const [sttOnDevice, setSttOnDevice] = useState<"off" | "prefer" | "require">("off");
   const [sttMicrophone, setSttMicrophone] = useState<"browser" | "managed">("browser");
   const [sttSetup, setSttSetup] = useState("");
+  const [sttPaused, setSttPaused] = useState(false);
   const [sttLanguage, setSttLanguage] = useState("en-US");
   const [sttPackStatus, setSttPackStatus] = useState("");
 
@@ -73,7 +74,11 @@ function DemoApp() {
 
   const stt = useSpeechToText({
     onLog: (msg, level) => log(`[STT] ${msg}`, level || "info"),
+    onFinalTranscript: (text) => {
+      log(`[STT] Final transcript: "${text}"`, "success");
+    },
     onError: (error) => {
+      setSttPaused(false);
       setSttSetup(`Stopped: ${error.message}`);
       log(`[STT] ${error.code}: ${error.message}`, "error");
     },
@@ -331,7 +336,23 @@ function DemoApp() {
     log(`Start asked for (${sttLanguage}); waiting for the browser`, "info");
   }, [log, stt.startTranscription, sttLanguage, sttOnDevice, sttMicrophone]);
 
+  const pauseStt = useCallback(() => {
+    stt.pauseMicrophone();
+    setSttPaused(true);
+  }, [stt.pauseMicrophone]);
+
+  const resumeStt = useCallback(() => {
+    setSttPaused(false);
+    stt.resumeMicrophone();
+  }, [stt.resumeMicrophone]);
+
+  const clearStt = useCallback(() => {
+    stt.clearTranscription();
+    log("Transcript cleared", "info");
+  }, [log, stt.clearTranscription]);
+
   const stopStt = useCallback(() => {
+    setSttPaused(false);
     stt.stopTranscription();
     log("✓ Listening stopped", "info");
   }, [log, stt.stopTranscription]);
@@ -482,6 +503,7 @@ function DemoApp() {
         <SttPanel
           listening={stt.listening}
           ready={stt.listeningReady}
+          paused={sttPaused}
           language={sttLanguage}
           packStatus={sttPackStatus}
           onLanguageChange={setSttLanguage}
@@ -494,6 +516,9 @@ function DemoApp() {
           onMicrophoneChange={setSttMicrophone}
           onStart={startStt}
           onStop={stopStt}
+          onPause={pauseStt}
+          onResume={resumeStt}
+          onClear={clearStt}
         />
       )}
       {tab === "tts" && (
