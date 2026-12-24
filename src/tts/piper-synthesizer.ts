@@ -154,13 +154,14 @@ export class TTSLogic {
     audio: Float32Array,
     sampleRate?: number,
     kind?: QueuedAudioKind,
+    text?: string,
   ): void {
     if (this.audioPlayer) {
       // Use custom player if explicitly set
-      this.audioPlayer.addAudioIntoQueue(audio, sampleRate, kind);
+      this.audioPlayer.addAudioIntoQueue(audio, sampleRate, kind, text);
     } else if (this.useSharedPlayer) {
       // Use shared singleton player
-      sharedAudioPlayer.addAudioIntoQueue(audio, sampleRate, kind);
+      sharedAudioPlayer.addAudioIntoQueue(audio, sampleRate, kind, text);
     }
   }
 
@@ -392,7 +393,7 @@ export class TTSLogic {
       throw new Error("No AudioPlayer set and shared player is disabled");
     }
     const result = await this.synthesize(text);
-    this.addInternalAudioToQueue(result.audio, result.sampleRate, kind);
+    this.addInternalAudioToQueue(result.audio, result.sampleRate, kind, text);
   }
 
   /**

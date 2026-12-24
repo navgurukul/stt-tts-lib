@@ -29,7 +29,8 @@ function wrapPlayer(player: AudioPlayer): SharedAudioPlayer {
         (v) => player.setVolume(v),
         config,
       ),
-    enqueue: (audio, sampleRate) => player.addAudioIntoQueue(audio, sampleRate),
+    enqueue: (audio, sampleRate, text) =>
+      player.addAudioIntoQueue(audio, sampleRate, undefined, text),
     playAudiosFromQueue: () => player.playAudiosFromQueue(),
     stop: () => player.stop(),
     pauseKeepingPosition: () => player.pauseKeepingPosition(),
@@ -43,6 +44,7 @@ function wrapPlayer(player: AudioPlayer): SharedAudioPlayer {
       player.discardFillers(queuedBefore),
     getAgentQueueSize: () => player.getAgentQueueSize(),
     getOutputLevel: () => player.getOutputLevel(),
+    getRecentlySpokenText: (withinMs) => player.getRecentlySpokenText(withinMs),
     waitUntilIdle: () => player.waitForQueueCompletion(),
     setVolume: (volume) => player.setVolume(volume),
     setStatusCallback: (cb) => player.setStatusCallback(cb),
@@ -61,8 +63,8 @@ const sharedSingletonWrapper: SharedAudioPlayer = {
       (v) => sharedAudioPlayer.setVolume(v),
       config,
     ),
-  enqueue: (audio, sampleRate) =>
-    sharedAudioPlayer.addAudioIntoQueue(audio, sampleRate),
+  enqueue: (audio, sampleRate, text) =>
+    sharedAudioPlayer.addAudioIntoQueue(audio, sampleRate, undefined, text),
   playAudiosFromQueue: () => sharedAudioPlayer.playAudiosFromQueue(),
   stop: () => sharedAudioPlayer.stop(),
   pauseKeepingPosition: () => sharedAudioPlayer.pauseKeepingPosition(),
@@ -77,6 +79,8 @@ const sharedSingletonWrapper: SharedAudioPlayer = {
     AudioPlayer.getInstance().discardFillers(queuedBefore),
   getAgentQueueSize: () => AudioPlayer.getInstance().getAgentQueueSize(),
   getOutputLevel: () => AudioPlayer.getInstance().getOutputLevel(),
+  getRecentlySpokenText: (withinMs) =>
+    AudioPlayer.getInstance().getRecentlySpokenText(withinMs),
   waitUntilIdle: () => sharedAudioPlayer.waitForQueueCompletion(),
   setVolume: (volume) => sharedAudioPlayer.setVolume(volume),
   setStatusCallback: (cb) => sharedAudioPlayer.setStatusCallback(cb),

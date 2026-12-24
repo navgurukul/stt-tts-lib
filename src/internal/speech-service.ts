@@ -207,7 +207,12 @@ export function createSpeechService(): SpeechService {
         return;
       }
       const result = await tts.synthesize(text);
-      sharedAudioPlayer.addAudioIntoQueue(result.audio, result.sampleRate);
+      sharedAudioPlayer.addAudioIntoQueue(
+        result.audio,
+        result.sampleRate,
+        undefined,
+        text,
+      );
     },
 
     stopSpeaking(): void {

@@ -52,11 +52,12 @@ If you measure any of these on a real browser, change the default and say how yo
 | `turn` | The user says a sentence or a one-word answer while the assistant is silent. | delivered or not, words lost at the start, total words lost, delay from end of speech to `onFinalTranscript` |
 | `short` | A one-word answer ("yes", "five", "stop", "no") that the voice detector calls too short. The detector's minimum is raised to 700 ms for this scenario, because a computer voice says "yes" slowly enough to pass the real minimum and a person often does not. | delivered or not |
 | `pause` | A sentence with a thinking pause of 700, 1000 or 1500 ms in the middle. The pause is silence from the last sound of the first half to the first sound of the second; each row records it as `actualPauseMs`. | cut off (a final transcript arrived during the pause) |
-| `stop-word` | "Stop", "wait", "no", "hold on", "pause" 1.5 s into the assistant's reply. | assistant went quiet, after how long; interruption confirmed; did it start talking again |
+| `stop-word` | "Stop", "wait", "no", "hold on", "pause" 1.5 s into the assistant's reply. | assistant went quiet, after how long; interruption confirmed; did it start talking again. Two score lines: stopped, and stopped only after it had carried on for a moment (the word came late). To model a browser that reports words late, as one live test on a Mac suggests Chrome does for a short word: `--stt='{"listenAhead":"always"}' --model='{"resultLagMs":1800}'`. |
 | `interrupt` | A full sentence over the reply. | same |
 | `backchannel` | "Okay", "right" over the reply. | should pause and carry on, not count as an interruption |
 | `noise` | A burst, claps, a tone, key clicks, a hum over the reply. | should neither pause nor stop the assistant |
 | `echo` | The assistant's own voice fed back into the microphone at -6, -12, -20, -30 and -40 dB with nobody speaking, and no echo cancellation. | times it paused itself, times it interrupted itself |
+| `own-word` | The assistant's reply begins with a stop word of its own ("Stop.", "Wait.", "No.", "Pause."), nobody speaks, and the recogniser is set to hear the loudspeaker, at each of the echo levels. Says something only with `--stt='{"listenAhead":"always"}'`. Add `--sts='{"echoGuard":false}'` for the case where the echo guard cannot tell whose voice it was. | times it paused itself, times it stopped itself, anything delivered as the user's words |
 
 The echo scenario is harsher than a laptop, where the browser cancels most of the echo, and it is not the same as one.
 

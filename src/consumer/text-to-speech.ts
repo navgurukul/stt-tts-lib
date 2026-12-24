@@ -118,7 +118,7 @@ export function createTextToSpeechControls(options?: {
       // The user interrupted, or speech was stopped, while this was being
       // synthesised.
       if (speechRuntime.bargeEpoch !== epoch) return;
-      player.enqueue(result.audio, result.sampleRate);
+      player.enqueue(result.audio, result.sampleRate, text);
     },
     speakSentences: async (text: string, signal?: AbortSignal) => {
       const tts = requireTts();
@@ -134,7 +134,7 @@ export function createTextToSpeechControls(options?: {
         if (!sentence) continue;
         const result = await trackSynthesis(() => tts.synthesize(sentence));
         if (interrupted()) return;
-        player.enqueue(result.audio, result.sampleRate);
+        player.enqueue(result.audio, result.sampleRate, sentence);
       }
     },
     stopSpeaking: () => {
