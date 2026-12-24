@@ -168,6 +168,46 @@ describe("STTLogic speaking callbacks", () => {
     expect(speaking).toEqual([true, false]);
   });
 
+  it("report nothing for a first result that is already final", () => {
+    const { stt, finals, speaking, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+
+    // A short word: the browser settles it with no partial text before it.
+    recognition.emitResults([{ text: "yes", final: true }]);
+    expect(speaking).toEqual([]);
+
+    // The next utterance is reported as usual.
+    recognition.emitResults([
+      { text: "yes", final: true },
+      { text: "I am", final: false },
+    ]);
+    recognition.emitResults([
+      { text: "yes", final: true },
+      { text: "I am here", final: true },
+    ]);
+    expect(speaking).toEqual([true, false]);
+
+    stt.stop();
+    expect(speaking).toEqual([true, false]);
+    expect(finals).toEqual(["yes I am here"]);
+  });
+
+  it("report nothing for a first result that is already final after a pause", () => {
+    const { stt, speaking, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello", final: false }]);
+    stt.pauseMicrophone();
+    recognition.emitEnd();
+    expect(speaking).toEqual([true, false]);
+
+    stt.resumeMicrophone();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "yes", final: true }]);
+    expect(speaking).toEqual([true, false]);
+  });
+
   it("leave the page's speaking state alone when told not to manage it", () => {
     const { stt, speaking, recognition } = createStt({
       manageInternalSpeechState: false,
