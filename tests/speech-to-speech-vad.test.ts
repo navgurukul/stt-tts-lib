@@ -93,6 +93,7 @@ beforeEach(() => {
 afterEach(() => {
   speechRuntime.stsInit = null;
   speechRuntime.vad = null;
+  speechRuntime.stt?.destroy();
   speechRuntime.stt = null;
 });
 
