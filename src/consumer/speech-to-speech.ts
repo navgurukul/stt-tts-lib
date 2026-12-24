@@ -1888,6 +1888,11 @@ export function createSpeechToSpeechControls(
             soundBeganAt = null;
             return;
           }
+          if (player.isPlaying() && !bargeHold) {
+            // Said so that a test with a voice can tell this case from a
+            // sound the VAD never noticed: both leave the reply playing.
+            log("[VAD] A sound too short for the voice detector while the assistant speaks — the reply plays on", "info");
+          }
           if (finalPending || (shortTurnOpen && turnOpen)) {
             // A short sound after the end of a turn whose final is still
             // awaited, or during a turn that the recogniser will end: it
