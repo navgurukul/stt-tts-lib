@@ -248,6 +248,14 @@ export class TTSLogic {
       // runtime version, which fails with "No graph was found in the
       // protobuf" as soon as the installed onnxruntime-web is a different one.
       const openSession = async () => {
+        // Piper keeps one session for the whole page. A second one is the
+        // first with only its voice id overwritten: the first voice's model
+        // stays loaded and goes on speaking. Let go of a session that holds
+        // another voice, so that this one loads its own.
+        const current = TtsSession._instance as { voiceId?: string } | null;
+        if (current && current.voiceId !== voiceId) {
+          TtsSession._instance = null;
+        }
         this.ttsSession = new TtsSession({
           voiceId: voiceId as any,
           wasmPaths,
