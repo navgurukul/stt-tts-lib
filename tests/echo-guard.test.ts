@@ -101,6 +101,39 @@ describe("EchoGuard", () => {
     expect(guard.userOverEcho()).toBe(true);
   });
 
+  it("hears a loud word when no echo reaches the microphone and the assistant speaks in phrases", () => {
+    // Earphones: only a little room noise at the microphone, about -69 dB.
+    const noise = (i: number) => 0.00035 * (1 + 0.3 * Math.sin(i * 1.7) + 0.2 * Math.sin(i * 0.37));
+    // Half a second of speech, half a second nearly silent, and so on.
+    const phrases = (i: number) => speech(i) * (i % 20 < 10 ? 1 : 0.05);
+    const guard = new EchoGuard();
+    for (let i = 0; i < 20; i++) guard.sample(noise(i), phrases(i));
+    // One word at about -18 dB, for 350 ms. It makes the delay look new, and
+    // the guard must not learn "the echo" from the word itself (issue 30).
+    for (let i = 20; i < 27; i++) guard.sample(noise(i) + 0.13, phrases(i));
+    expect(guard.lagSamples()).not.toBe(3);
+    expect(guard.userOverEcho()).toBe(true);
+  });
+
+  it("starts afresh when the delay turns out wrong before much has been learnt with it", () => {
+    // Loudspeakers whose sound comes back late. What was taken with the
+    // assumed delay says "hardly any echo"; keeping that would call the
+    // assistant's own voice the user.
+    const guard = new EchoGuard();
+    const r = room(guard, 0.25, 7);
+    let fed = 0;
+    while (guard.lagSamples() !== 7 && fed < 40) {
+      r.speaks(1);
+      fed++;
+    }
+    expect(guard.lagSamples()).toBe(7);
+    for (let n = 0; n < 10; n++) {
+      r.speaks(1);
+      expect(guard.userOverEcho()).not.toBe(true);
+    }
+    expect(guard.coupling()!).toBeGreaterThan(0.15);
+  });
+
   it("does not take one loud moment for the user", () => {
     const guard = new EchoGuard();
     const r = room(guard, 0.25);

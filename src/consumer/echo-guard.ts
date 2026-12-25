@@ -19,6 +19,19 @@ const HISTORY = 120;
 /** No opinion before this many ratios have been seen (100 ms). */
 const MIN_HISTORY = 2;
 /**
+ * After a new delay has been measured, what was learnt with the old one is
+ * used until this many ratios (500 ms) have been learnt with the new one.
+ * A loud word can make the delay look new by chance, and the first ratios
+ * after that are the user's own voice, not the echo (issue 30).
+ */
+const RELEARN = 10;
+/**
+ * Only what was learnt from at least this many ratios (one second) is used
+ * that way. At the start of a conversation the delay is still a guess, and
+ * the few ratios taken with it can say "no echo" where there is one.
+ */
+const WELL_LEARNT = 20;
+/**
  * The microphone must stay louder than the echo for this many samples in
  * a row (150 ms) to count as the user: where a sentence starts, one or
  * two samples can look loud only because the delay is not exact.
@@ -49,6 +62,8 @@ export class EchoGuard {
   private mic: number[] = [];
   private out: number[] = [];
   private ratios: number[] = [];
+  /** What was last well learnt with a delay used before this one; see `RELEARN` and `WELL_LEARNT`. */
+  private heldCoupling: number | null = null;
   private lag = DEFAULT_LAG;
   private louderFor = 0;
   private readonly margin: number;
@@ -140,6 +155,9 @@ export class EchoGuard {
       this.lag = bestAt;
       // Ratios taken with the wrong delay compare the microphone with the
       // wrong moment: at the start of a sentence they say "no echo".
+      // If there were many, what they had come to serves until there are
+      // enough new ones.
+      if (this.ratios.length >= WELL_LEARNT) this.heldCoupling = this.coupling();
       this.ratios = [];
       this.louderFor = 0;
     }
@@ -151,6 +169,7 @@ export class EchoGuard {
    * do not raise it. `null` until enough has been heard.
    */
   coupling(): number | null {
+    if (this.heldCoupling !== null && this.ratios.length < RELEARN) return this.heldCoupling;
     if (this.ratios.length < MIN_HISTORY) return null;
     const sorted = [...this.ratios].sort((a, b) => a - b);
     return sorted[Math.floor(sorted.length * 0.2)];
@@ -239,6 +258,7 @@ export class EchoGuard {
   reset(): void {
     this.clearLevels();
     this.ratios = [];
+    this.heldCoupling = null;
     this.lag = DEFAULT_LAG;
   }
 }
