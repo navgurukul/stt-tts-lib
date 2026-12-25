@@ -12,7 +12,7 @@ const args = readArgs();
 requireClips();
 
 const query = new URLSearchParams();
-for (const key of ["only", "stt", "sts", "model", "voices", "echo", "echoLevels", "log"]) if (args[key]) query.set(key, args[key]);
+for (const key of ["only", "stt", "sts", "model", "voices", "echo", "echoLevels", "echoDelay", "log"]) if (args[key]) query.set(key, args[key]);
 const { evaluate, close } = await openPage({
   page: "/",
   query,

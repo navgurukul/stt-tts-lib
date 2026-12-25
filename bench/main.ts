@@ -71,7 +71,8 @@ const echoGain = micCtx.createGain();
 const echoAlways = params.get("echo") ? 10 ** (Number(params.get("echo")) / 20) : 0;
 echoGain.gain.value = echoAlways;
 const echoDelay = micCtx.createDelay(1);
-echoDelay.delayTime.value = 0.04;
+/** ?echoDelay=400 brings the echo back that many ms late (at most 1000). */
+echoDelay.delayTime.value = Number(params.get("echoDelay") ?? 40) / 1000;
 echoDelay.connect(echoGain).connect(micBus);
 const agentLevel = micCtx.createAnalyser();
 agentLevel.fftSize = 1024;

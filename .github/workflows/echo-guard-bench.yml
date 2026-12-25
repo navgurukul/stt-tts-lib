@@ -1,0 +1,65 @@
+# A measurement, not a check: what issue 30's candidate fix costs. Runs on this one branch only and goes
+# away with it. Computer voices, a stand-in microphone and a scripted recogniser: nobody's voice is used.
+name: Echo guard bench
+
+on:
+  push:
+    branches: [measure/echo-guard-delay]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: echo-guard-bench
+  cancel-in-progress: true
+
+env:
+  # The guard as it is on feat/stop-word-model.
+  BEFORE: aa32c60
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+
+  bench:
+    # Windows, for its built-in voices: the clips are the ones the bench's other numbers were made with.
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Make the voice clips
+        run: powershell -File bench/make-clips.ps1
+      - name: Bench, both versions turn about
+        run: |
+          MSYS_NO_PATHCONV=1 git show "$BEFORE:src/consumer/echo-guard.ts" > "$RUNNER_TEMP/echo-guard-before.ts"
+          node bench/compare-guard.mjs --before="$RUNNER_TEMP/echo-guard-before.ts" --rounds=2 --tag=${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ matrix.part }}
+          path: bench/results/*.json
+          retention-days: 30

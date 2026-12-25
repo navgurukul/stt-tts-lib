@@ -10,7 +10,7 @@ npm run bench -- --only=turn,pause      # some scenarios
 npm run bench -- --stt='{"vad":{"minSilenceMs":800}}' --label=short-silence
 ```
 
-Other switches: `--echo=-12` feeds the assistant's voice back into the microphone at that level in every scenario (interruptions over a loudspeaker); `--echoLevels=-12` runs the `echo` scenario at one level; `--log=1` adds the library's own log to the result file; `--voices=m`; `--headed` shows the browser.
+Other switches: `--echo=-12` feeds the assistant's voice back into the microphone at that level in every scenario (interruptions over a loudspeaker); `--echoLevels=-12` runs the `echo` scenario at one level; `--echoDelay=400` brings that echo back 400 ms late instead of 40 (at most 1000); `--log=1` adds the library's own log to the result file; `--voices=m`; `--headed` shows the browser.
 
 Needs Node 22 or newer and Google Chrome (`CHROME_PATH` if it is not in the usual place). Results go to `bench/results/<label>.json`.
 
