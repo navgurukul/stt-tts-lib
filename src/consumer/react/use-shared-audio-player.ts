@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useSharedAudioPlayer as getSharedAudioPlayer } from "../shared-audio-player.js";
 import { addSynthesisChangeListener } from "../synthesis-state.js";
+import { globalSingleton } from "../../internal/global-singleton.js";
 import type { SharedAudioPlayer, SharedAudioPlayerConfig } from "../types.js";
 
 export type UseSharedAudioPlayerOptions = SharedAudioPlayerConfig;
@@ -13,6 +14,14 @@ export interface UseSharedAudioPlayerResult {
   queueSize: number;
   isSynthesizing: boolean;
 }
+
+/**
+ * How many mounted components use the shared queue through this hook.
+ * Page-wide, like the queue itself.
+ */
+const hookUsers = globalSingleton("shared-audio-player-hook-users", () => ({
+  count: 0,
+}));
 
 /**
  * React hook around the app-wide shared audio queue.
@@ -49,12 +58,20 @@ export function useSharedAudioPlayer(
     };
   }, [player]);
 
-  useEffect(
-    () => () => {
-      player.stopAndClear();
-    },
-    [player],
-  );
+  useEffect(() => {
+    hookUsers.count += 1;
+    return () => {
+      hookUsers.count -= 1;
+      // The queue belongs to the whole page. A component that only shows
+      // whether audio is playing must not cut another component's speech
+      // when it goes away. When the last one goes, nobody is left to hear
+      // the queue or to stop it, so it is cleared.
+      if (hookUsers.count <= 0) {
+        hookUsers.count = 0;
+        player.stopAndClear();
+      }
+    };
+  }, [player]);
 
   return { player, isPlaying, queueSize, isSynthesizing };
 }
