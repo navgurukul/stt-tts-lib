@@ -149,6 +149,8 @@ export class AudioPlayer {
   private outputAnalyser: AnalyserNode | null = null;
   private outputSamples: Float32Array<ArrayBuffer> | null = null;
   private isQueueProcessing = false;
+  /** Goes up with every stop or pause, so that `play()` notices one while it waits. */
+  private stopCount = 0;
   /** When true, queue drain is paused (manual stop); queue contents are kept. */
   private queuePlaybackHalted = false;
   private onStatusCallback?: AudioPlayerStatusCallback;
@@ -430,15 +432,23 @@ export class AudioPlayer {
     kind?: QueuedAudioKind,
   ): Promise<void> {
     const ctx = this.getAudioContext();
-
-    if (ctx.state === "suspended") {
-      await ctx.resume();
-    }
-
     const rate =
       typeof sampleRate === "number" && Number.isFinite(sampleRate)
         ? sampleRate
         : this.config.sampleRate;
+
+    if (ctx.state === "suspended") {
+      // A stop or pause during this wait is meant for this clip too. It is
+      // held as the active clip so that a pause puts it back in the queue.
+      const stopsBefore = this.stopCount;
+      if (audioData?.length) {
+        this.activeClip = { audioData, sampleRate: rate };
+        if (kind) this.activeClip.kind = kind;
+        this.activeClipStartedAt = ctx.currentTime;
+      }
+      await this.openOutput(ctx);
+      if (this.stopCount !== stopsBefore) return;
+    }
 
     if (!audioData?.length) {
       return;
@@ -488,6 +498,7 @@ export class AudioPlayer {
    */
   pauseKeepingPosition(): void {
     this.queuePlaybackHalted = true;
+    this.stopCount += 1;
     const clip = this.activeClip;
     const ctx = this.audioContext;
     if (clip && ctx) {
@@ -526,6 +537,7 @@ export class AudioPlayer {
    * Call {@link resume} or {@link playAudiosFromQueue} to continue.
    */
   stop(): void {
+    this.stopCount += 1;
     this.queuePlaybackHalted = true;
     this.activeClip = null;
     if (this.currentSource) {
@@ -733,6 +745,26 @@ export class AudioPlayer {
       sum += this.outputSamples[i] * this.outputSamples[i];
     }
     return Math.sqrt(sum / this.outputSamples.length);
+  }
+
+  /**
+   * Wait until the browser lets the page make sound. Before the user's first
+   * click or key press Chrome leaves `resume()` waiting, and does not go back
+   * to it when the click comes: it has to be asked again. `click` rather than
+   * `pointerdown`, so that a click on the app's own Stop button is handled
+   * before the sound opens.
+   */
+  private async openOutput(ctx: AudioContext): Promise<void> {
+    const askAgain = () => void ctx.resume().catch(() => {});
+    const gestures = ["click", "keyup"] as const;
+    for (const type of gestures) window.addEventListener(type, askAgain, true);
+    try {
+      await ctx.resume();
+    } finally {
+      for (const type of gestures) {
+        window.removeEventListener(type, askAgain, true);
+      }
+    }
   }
 
   private getAudioContext(): AudioContext {
