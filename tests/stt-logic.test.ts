@@ -1031,3 +1031,41 @@ describe("STTLogic destroyed while it reopens a session the browser ended", () =
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("STTLogic after destroy()", () => {
+  it("does not open the browser's recogniser again", async () => {
+    const logs: string[] = [];
+    const stt = new STTLogic((message) => logs.push(message), () => {}, {});
+    const recognition = FakeSpeechRecognition.last;
+    stt.start();
+    recognition.emitStart();
+    stt.destroy();
+
+    stt.start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(recognition.startCalls).toBe(1);
+    expect(stt.isListeningActive()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(logs.some((line) => line.includes("destroyed"))).toBe(true);
+  });
+
+  it("stays closed when destroyed by whoever gets the last transcript", async () => {
+    const stt: STTLogic = new STTLogic(
+      () => {},
+      () => stt.destroy(),
+      {},
+    );
+    const recognition = FakeSpeechRecognition.last;
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello", final: true }]);
+    stt.stop({ lastResultWaitMs: 600 });
+
+    // The waiting transcript goes out first, and its receiver destroys.
+    stt.start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(recognition.startCalls).toBe(1);
+    expect(stt.isListeningActive()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

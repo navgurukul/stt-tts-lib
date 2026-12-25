@@ -1816,7 +1816,8 @@ export function createSpeechToSpeechControls(
       ownPlayingListener?.();
       teardownVad();
       stt.destroy();
-      speechRuntime.stt = null;
+      // A later consumer may have put its own recogniser here.
+      if (speechRuntime.stt === stt) speechRuntime.stt = null;
       // A reply still being synthesised must not be queued afterwards.
       cancelPendingSpeech();
       player.stopAndClear();
