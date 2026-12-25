@@ -22,6 +22,7 @@ import {
   composeTranscriptText,
   extendsText,
   stripModelMarkers,
+  withoutLeadingWords,
   type TranscriptDedupeMode,
 } from "./transcript-merge.js";
 import {
@@ -492,6 +493,13 @@ export class ResetSTTLogic {
   private onErrorCallback?: (error: SpeechRecognitionFailure) => void;
   /** See {@link ResetSTTOptions.cumulativeFinals}. */
   private cumulativeFinals = false;
+  /**
+   * With `cumulativeFinals`, for the open browser session: its newest final
+   * as the browser sent it, and what that was when the transcript was last
+   * cleared. Later results repeat the cleared words; they are left out.
+   */
+  private newestCumulativeFinal = "";
+  private clearedCumulativeText = "";
   /** Finals in a row that each began with the whole of the one before. */
   private extendingFinalsRun = 0;
   private cumulativeHintLogged = false;
@@ -737,8 +745,11 @@ export class ResetSTTLogic {
    * where it is: going back to 0 would take them all in again with the
    * next result. A phrase still being spoken (not final yet) is not "heard
    * so far" and comes in whole when the browser settles it.
+   * With `cumulativeFinals` the next results repeat the cleared words, so
+   * those are remembered and taken off.
    */
   public clearTranscript(): void {
+    this.clearedCumulativeText = this.newestCumulativeFinal;
     this.committedTranscript = "";
     this.currentSessionFinals = [];
     this.currentInterim = "";
@@ -817,6 +828,20 @@ export class ResetSTTLogic {
     return text;
   }
 
+  /** A result's text without the words cleared earlier in this session. */
+  private withoutClearedText(text: string): string {
+    return this.clearedCumulativeText
+      ? withoutLeadingWords(text, this.clearedCumulativeText)
+      : text;
+  }
+
+  /** The next results come from a new list: nothing in it is counted yet. */
+  private resetResultList(): void {
+    this.processedFinalCount = 0;
+    this.newestCumulativeFinal = "";
+    this.clearedCumulativeText = "";
+  }
+
   /**
    * Fold the active session's finals + interim into the committed transcript
    * and reset per-session state. Intended to be called right before a silent
@@ -828,7 +853,7 @@ export class ResetSTTLogic {
     this.committedTranscript = tail;
     this.currentSessionFinals = [];
     this.currentInterim = "";
-    this.processedFinalCount = 0;
+    this.resetResultList();
   }
 
   /**
@@ -915,13 +940,15 @@ export class ResetSTTLogic {
       //   words/lines observed in the prior implementation.
       for (let i = this.processedFinalCount; i < results.length; i++) {
         if (results[i].isFinal) {
-          const text = this.readResultText(results[i]);
+          const heard = this.readResultText(results[i]);
+          const text = this.withoutClearedText(heard);
+          if (this.cumulativeFinals && heard) this.newestCumulativeFinal = heard;
           this.noteFinalForCumulativeHint(text);
           appendFinalSegment(this.currentSessionFinals, text, {
             cumulative: this.cumulativeFinals,
           });
           this.processedFinalCount = i + 1;
-          if (this.microphoneInUse === "managed" && !text) {
+          if (this.microphoneInUse === "managed" && !heard) {
             this.managedFeedEmptyFinals++;
           }
           this.checkIsFrezeAndRestart(results[i].isFinal);
@@ -950,7 +977,7 @@ export class ResetSTTLogic {
       let interim = "";
       for (let i = this.processedFinalCount; i < results.length; i++) {
         if (!results[i].isFinal) {
-          const t = this.readResultText(results[i]);
+          const t = this.withoutClearedText(this.readResultText(results[i]));
           if (t.length) interim += (interim ? " " : "") + t;
         }
       }
@@ -2045,7 +2072,7 @@ export class ResetSTTLogic {
         this.modelMarkerLogged = false;
       }
       // A new session has a new result list.
-      this.processedFinalCount = 0;
+      this.resetResultList();
 
       this.micOnTime = 0;
       this.restartCount = 0;

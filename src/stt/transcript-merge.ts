@@ -99,6 +99,15 @@ export function extendsText(previous: string, next: string, strictly = false): b
 }
 
 /**
+ * `text` without the words of `prefix` at its start. A text that does not
+ * start with all of them is returned as it is.
+ */
+export function withoutLeadingWords(text: string, prefix: string): string {
+  if (!extendsText(prefix, text)) return text;
+  return splitWords(text).slice(splitWords(prefix).length).join(" ");
+}
+
+/**
  * Add a final result to the current session's segments.
  *
  * Some browsers have been reported to send "cumulative" finals: each new

@@ -87,6 +87,91 @@ describe("STTLogic clearTranscript while listening", () => {
   });
 });
 
+describe("STTLogic clearTranscript with cumulativeFinals", () => {
+  // Each final repeats everything said since the browser session began.
+  it("keeps the cleared words out of the results that repeat them", () => {
+    const { stt, finals, recognition } = createStt({ cumulativeFinals: true });
+    stt.start();
+    recognition.emitStart();
+    const heard = [
+      { text: "one", final: true },
+      { text: "one two", final: true },
+    ];
+    recognition.emitResults(heard);
+    expect(stt.getFullTranscript()).toBe("one two");
+
+    stt.clearTranscript();
+    recognition.emitResults([...heard, { text: "One two, three", final: false }]);
+    expect(stt.getFullTranscript()).toBe("three");
+    heard.push({ text: "One two, three", final: true });
+    recognition.emitResults(heard);
+    expect(stt.getFullTranscript()).toBe("three");
+    heard.push({ text: "one two three four", final: true });
+    recognition.emitResults(heard);
+    stt.stop();
+    expect(finals).toEqual(["three four"]);
+  });
+
+  it("does so again after a second clear", () => {
+    const { stt, recognition } = createStt({ cumulativeFinals: true });
+    stt.start();
+    recognition.emitStart();
+    const heard = [{ text: "one", final: true }];
+    recognition.emitResults(heard);
+    stt.clearTranscript();
+    heard.push({ text: "one two", final: true });
+    recognition.emitResults(heard);
+    stt.clearTranscript();
+    stt.clearTranscript();
+    heard.push({ text: "one two three", final: true });
+    recognition.emitResults(heard);
+    expect(stt.getFullTranscript()).toBe("three");
+  });
+
+  it("leaves a result alone that does not repeat them", () => {
+    const { stt, recognition } = createStt({ cumulativeFinals: true });
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "one two", final: true }]);
+    stt.clearTranscript();
+    recognition.emitResults([
+      { text: "one two", final: true },
+      { text: "one more", final: true },
+    ]);
+    expect(stt.getFullTranscript()).toBe("one more");
+  });
+
+  it("keeps the same words when a new browser session hears them", async () => {
+    const { stt, recognition } = createStt({ cumulativeFinals: true });
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "one two", final: true }]);
+    stt.clearTranscript();
+
+    recognition.emitEnd(); // the browser ends the session by itself
+    await vi.advanceTimersByTimeAsync(200);
+    recognition.emitStart();
+    await vi.advanceTimersByTimeAsync(1100);
+    recognition.emitResults([{ text: "one two three", final: true }]);
+    expect(stt.getFullTranscript()).toBe("one two three");
+  });
+
+  it("keeps the same words after a stop and a new start", () => {
+    const { stt, finals, recognition } = createStt({ cumulativeFinals: true });
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "one two", final: true }]);
+    stt.stop();
+    recognition.emitEnd();
+
+    stt.start(); // clears the transcript itself
+    recognition.emitStart();
+    recognition.emitResults([{ text: "one two three", final: true }]);
+    stt.stop();
+    expect(finals).toEqual(["one two", "one two three"]);
+  });
+});
+
 describe("STTLogic stop while the microphone is paused", () => {
   it("sends the kept transcript, once", () => {
     const { stt, finals, recognition } = createStt();
