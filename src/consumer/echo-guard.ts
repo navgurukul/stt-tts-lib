@@ -26,6 +26,12 @@ const MIN_HISTORY = 2;
  */
 const RELEARN = 10;
 /**
+ * Only what was learnt from at least this many ratios (one second) is used
+ * that way. At the start of a conversation the delay is still a guess, and
+ * the few ratios taken with it can say "no echo" where there is one.
+ */
+const WELL_LEARNT = 20;
+/**
  * The microphone must stay louder than the echo for this many samples in
  * a row (150 ms) to count as the user: where a sentence starts, one or
  * two samples can look loud only because the delay is not exact.
@@ -56,7 +62,7 @@ export class EchoGuard {
   private mic: number[] = [];
   private out: number[] = [];
   private ratios: number[] = [];
-  /** What was learnt with the delay used before this one; see `RELEARN`. */
+  /** What was last well learnt with a delay used before this one; see `RELEARN` and `WELL_LEARNT`. */
   private heldCoupling: number | null = null;
   private lag = DEFAULT_LAG;
   private louderFor = 0;
@@ -149,8 +155,9 @@ export class EchoGuard {
       this.lag = bestAt;
       // Ratios taken with the wrong delay compare the microphone with the
       // wrong moment: at the start of a sentence they say "no echo".
-      // Until there are enough new ones, what they had come to still serves.
-      this.heldCoupling = this.coupling();
+      // If there were many, what they had come to serves until there are
+      // enough new ones.
+      if (this.ratios.length >= WELL_LEARNT) this.heldCoupling = this.coupling();
       this.ratios = [];
       this.louderFor = 0;
     }

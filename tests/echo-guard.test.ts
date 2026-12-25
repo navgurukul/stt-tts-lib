@@ -115,6 +115,25 @@ describe("EchoGuard", () => {
     expect(guard.userOverEcho()).toBe(true);
   });
 
+  it("starts afresh when the delay turns out wrong before much has been learnt with it", () => {
+    // Loudspeakers whose sound comes back late. What was taken with the
+    // assumed delay says "hardly any echo"; keeping that would call the
+    // assistant's own voice the user.
+    const guard = new EchoGuard();
+    const r = room(guard, 0.25, 7);
+    let fed = 0;
+    while (guard.lagSamples() !== 7 && fed < 40) {
+      r.speaks(1);
+      fed++;
+    }
+    expect(guard.lagSamples()).toBe(7);
+    for (let n = 0; n < 10; n++) {
+      r.speaks(1);
+      expect(guard.userOverEcho()).not.toBe(true);
+    }
+    expect(guard.coupling()!).toBeGreaterThan(0.15);
+  });
+
   it("does not take one loud moment for the user", () => {
     const guard = new EchoGuard();
     const r = room(guard, 0.25);
