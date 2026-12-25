@@ -88,6 +88,9 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
         stsRef.current?.destroy();
         stsRef.current = null;
         ttsRef.current = null;
+        // Destroying the old controls ended any conversation they were in.
+        setConversationActive(false);
+        setTranscriptionActive(false);
 
         player.configure({
           autoPlay: config.tts.autoPlay ?? true,
@@ -197,6 +200,7 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
     setAgentState("idle");
     setInterimTranscript("");
     setMicPaused(false);
+    setTranscriptionActive(false);
   }, []);
 
   useEffect(() => {
