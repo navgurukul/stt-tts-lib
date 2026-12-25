@@ -31,9 +31,10 @@ export function useSpeechToText(handlers: SpeechToTextHandlers = {}) {
           controlsRef.current.destroyTranscription();
           controlsRef.current = null;
         }
-      } else if (!controlsRef.current) {
-        initializeSpeechToText({});
       }
+      // With no settings given here, the ones stored by
+      // `initializeSpeechToText()` stay as they are; if there are none,
+      // `createSpeechToTextControls` falls back to the defaults.
 
       const wired: SpeechToTextHandlers = {
         onLog: (...args) => handlersRef.current.onLog?.(...args),
