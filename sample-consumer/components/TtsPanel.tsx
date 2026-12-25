@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { DEFAULT_DEMO_VOICE } from "../lib/voices";
 import type { WasmFormConfig } from "../lib/wasmPaths";
+import { VoicePicker } from "./VoicePicker";
 
 const defaultWasm: WasmFormConfig = {
   enableWasmCache: true,
@@ -24,17 +26,16 @@ export function TtsPanel({
   onSpeak: (text: string) => void;
   onStopAudio: () => void;
 }) {
-  const [voiceId, setVoiceId] = useState("en_US-hfc_female-medium");
+  const [voiceId, setVoiceId] = useState(DEFAULT_DEMO_VOICE);
   const [text, setText] = useState(
-    "Hello from the consumer sample. This is sentence one. And this is sentence two.",
+    "Hello from the consumer sample. नमस्ते, आप कैसे हैं? आज हम science का एक नया chapter पढ़ेंगे।",
   );
   const [wasm, setWasm] = useState<WasmFormConfig>(defaultWasm);
 
   return (
     <div className="card">
       <h2>🔊 Text-to-Speech Demo</h2>
-      <label>Voice ID:</label>
-      <input value={voiceId} onChange={(e) => setVoiceId(e.target.value)} />
+      <VoicePicker voiceId={voiceId} onChange={setVoiceId} />
       <label className="toggle-row">
         <input
           type="checkbox"

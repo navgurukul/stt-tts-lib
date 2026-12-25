@@ -36,12 +36,18 @@ import {
   type VoiceFiles,
 } from "./voice-store.js";
 import { decodePcmWav } from "./wav.js";
+import { openNavgurukulSession, type NavgurukulSession } from "./navgurukul-session.js";
+import { DEFAULT_VOICE_ID, navgurukulVoice } from "./navgurukul-voices.js";
 
 /** Voices downloaded again on this page because the stored copy would not load. */
 const redownloadedVoices = new Set<string>();
 
 export interface PiperSynthesizerConfig {
-  /** Voice ID (e.g., "en_US-hfc_female-medium") */
+  /**
+   * Voice ID: `"hi_IN-navgurukul-medium"` (the default: Hindi and English,
+   * Indian accent) or any voice of the Piper package, such as
+   * `"en_US-hfc_female-medium"`.
+   */
   voiceId?: string;
   /** Sample rate (default: 22050) */
   sampleRate?: number;
@@ -90,8 +96,6 @@ export interface SynthesisResult {
   duration: number;
 }
 
-const DEFAULT_VOICE_ID = "en_US-hfc_female-medium";
-
 /**
  * Where to load ONNX Runtime's WASM binary from when the app did not say.
  *
@@ -125,16 +129,17 @@ export class TTSLogic {
   private audioPlayer?: AudioPlayer;
   private useSharedPlayer: boolean;
   private warmUp: boolean = true;
-  private ttsSession: TtsSession | null = null;
+  private ttsSession: TtsSession | NavgurukulSession | null = null;
 
   constructor(config: PiperSynthesizerConfig = {}) {
     this.config = {
-      voiceId: DEFAULT_VOICE_ID,
       sampleRate: 22050,
       useSharedAudioPlayer: true,
       warmUp: true,
       enableWasmCache: true,
       ...config,
+      // After the spread: an app may pass `voiceId: undefined`.
+      voiceId: config.voiceId || DEFAULT_VOICE_ID,
     };
     this.useSharedPlayer = this.config.useSharedAudioPlayer !== false;
   }
@@ -192,10 +197,31 @@ export class TTSLogic {
       const voiceId = this.config.voiceId!;
       logger.info("📍 Loading Piper voice:", voiceId);
 
+      const report = (loaded: number, total: number) => {
+        const percent = total > 0 ? Math.round((loaded * 100) / total) : null;
+        if (percent !== null) {
+          logger.info(`⬇️ Downloading: ${percent}%`);
+        }
+        try {
+          this.config.onDownloadProgress?.({ loaded, total, percent });
+        } catch (error) {
+          logger.warn("[TTS] onDownloadProgress handler threw:", error);
+        }
+      };
+
       // --- Step 1: resolve WASM paths (custom, cached, or CDN) ----------
       let wasmPaths: { onnxWasm: string; piperData: string; piperWasm: string };
       const onnxWasm =
         this.config.wasmPaths?.onnxWasm ?? (await matchingOnnxWasmBase());
+
+      const own = navgurukulVoice(voiceId);
+      if (own) {
+        // NavGurukul's voices bring their own pronunciation data, so the
+        // Piper package's 9 MB of it is not needed.
+        this.ttsSession = await openNavgurukulSession(own, onnxWasm, report);
+        await this.finishInitialize();
+        return;
+      }
 
       if (this.config.wasmPaths) {
         // Consumer provided explicit paths (e.g. self-hosted from public/)
@@ -223,17 +249,6 @@ export class TTSLogic {
       // Not the Piper package's own download(): it returns before the files
       // are saved, and a session opened straight after it reads an empty
       // model ("No graph was found in the protobuf" on a first start).
-      const report = (loaded: number, total: number) => {
-        const percent = total > 0 ? Math.round((loaded * 100) / total) : null;
-        if (percent !== null) {
-          logger.info(`⬇️ Downloading: ${percent}%`);
-        }
-        try {
-          this.config.onDownloadProgress?.({ loaded, total, percent });
-        } catch (error) {
-          logger.warn("[TTS] onDownloadProgress handler threw:", error);
-        }
-      };
       const path = (PATH_MAP as Record<string, string | undefined>)[voiceId];
       const files: VoiceFiles | null = path
         ? { modelUrl: `${HF_BASE}/${path}`, configUrl: `${HF_BASE}/${path}.json` }
@@ -285,28 +300,32 @@ export class TTSLogic {
         await openSession();
       }
 
-      this.voiceLoaded = true;
-
-      if (this.config.warmUp) {
-        const { synthesized } = await this.warmup();
-        if (!synthesized) {
-          throw new Error(
-            "Failed to warm up Piper synthesizer. Please check the voice model and try again."
-          );
-        }
-      }
-      this.ready = true;
-      logger.info("✓ Piper synthesizer initialized");
+      await this.finishInitialize();
     } catch (error) {
       // Piper keeps one session for the whole page. Drop a failed one so the
       // next initialize() starts fresh instead of reusing the failure.
-      if (this.ttsSession && TtsSession._instance === this.ttsSession) {
+      if (this.ttsSession && (TtsSession._instance as unknown) === this.ttsSession) {
         TtsSession._instance = null;
       }
       this.ttsSession = null;
       this.voiceLoaded = false;
       throw new Error(`Failed to initialize Piper synthesizer: ${error}`);
     }
+  }
+
+  private async finishInitialize(): Promise<void> {
+    this.voiceLoaded = true;
+
+    if (this.config.warmUp) {
+      const { synthesized } = await this.warmup();
+      if (!synthesized) {
+        throw new Error(
+          "Failed to warm up Piper synthesizer. Please check the voice model and try again."
+        );
+      }
+    }
+    this.ready = true;
+    logger.info("✓ Piper synthesizer initialized");
   }
 
   /**
