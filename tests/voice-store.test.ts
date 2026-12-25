@@ -91,7 +91,7 @@ function installFakeServer(
       const answer = answers[which] ?? {};
       const body = answer.body ?? (which === "config" ? CONFIG : MODEL);
       const size = typeof body === "string" ? new TextEncoder().encode(body).length : body.length;
-      return new Response(body, {
+      return new Response(body as BodyInit, {
         status: answer.status ?? 200,
         headers: { "Content-Length": String(answer.length ?? size) },
       });

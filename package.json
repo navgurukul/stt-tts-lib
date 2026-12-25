@@ -92,6 +92,7 @@
     "clean": "rimraf dist",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
+    "typecheck:tests": "tsc -p tsconfig.tests.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "check:dist": "node scripts/check-dist.mjs",
@@ -115,6 +116,7 @@
   },
   "devDependencies": {
     "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.3.0",
     "jsdom": "^31.3.0",
     "onnxruntime-web": "^1.22.0",
     "react": "^19.2.0",
