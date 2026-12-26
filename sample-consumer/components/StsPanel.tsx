@@ -135,6 +135,7 @@ export function StsPanel({
 }) {
   const [aiStartsIntro, setAiStartsIntro] = useState(true);
   const [manualSttMode, setManualSttMode] = useState(false);
+  const [smartEndOfTurn, setSmartEndOfTurn] = useState(false);
   const [voiceId, setVoiceId] = useState("en_US-hfc_female-medium");
   const [apiEndpoint, setApiEndpoint] = useState(NVIDIA_CHAT_COMPLETIONS_URL);
   const [apiKey, setApiKey] = useState(defaultNvidiaApiKey);
@@ -157,6 +158,7 @@ export function StsPanel({
       apiKey,
       model,
       sttMode: manualSttMode ? "manual" : "vad",
+      endOfTurn: smartEndOfTurn && !manualSttMode ? "smart" : "silence",
       wasm,
       // These three only exist in VAD mode.
       tryOut: manualSttMode ? defaultTryForm : tryOut,
@@ -175,6 +177,7 @@ export function StsPanel({
       apiKey,
       model,
       manualSttMode,
+      smartEndOfTurn,
       wasm,
       tryOut,
       shortFiller,
@@ -206,6 +209,16 @@ export function StsPanel({
           onChange={(e) => setManualSttMode(e.target.checked)}
         />
         Manual STT mode (no VAD — pause transcription to finalize)
+      </label>
+      <label className="toggle-row">
+        <input
+          type="checkbox"
+          disabled={fieldDisabled || manualSttMode}
+          checked={smartEndOfTurn && !manualSttMode}
+          onChange={(e) => setSmartEndOfTurn(e.target.checked)}
+        />
+        Smart end of turn (experimental — a small model judges whether you
+        have finished speaking; first use downloads about 9 MB)
       </label>
       {manualSttMode && !locked && (
         <p className="hint">

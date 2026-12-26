@@ -6,7 +6,11 @@
 import type { WasmPaths } from "../tts/wasm-cache.js";
 import type { VoiceDownloadProgress } from "../tts/piper-synthesizer.js";
 import type { AudioPlayerConfig } from "../tts/audio-player.js";
-import type { VADControllerOptions } from "../stt/vad-controller.js";
+import type {
+  SmartTurnOptions,
+  TurnCheckEvent,
+  VADControllerOptions,
+} from "../stt/vad-controller.js";
 import type {
   ListeningReadyInfo,
   RecognitionMicrophone,
@@ -27,8 +31,10 @@ export type {
   OnDeviceRecognitionStatus,
   RecognitionMicrophone,
   RecognitionSetup,
+  SmartTurnOptions,
   SpeechRecognitionFailure,
   TranscriptDedupeMode,
+  TurnCheckEvent,
   VoiceDownloadProgress,
 };
 
@@ -425,6 +431,13 @@ export interface SpeechToSpeechHandlers {
   onBargeIn?: () => void;
   /** Web Speech hold changed. Speech over playback lifts the hold. */
   onMicrophonePauseChange?: (paused: boolean) => void;
+  /**
+   * `vad.endOfTurn: "smart"` only. Reports each time the turn model was
+   * asked at a pause (`type: "check"`, with its answer and how long it
+   * took) and each time a turn was ended (`type: "end"`, with the reason).
+   * Useful for tuning and for seeing how the feature behaves on a device.
+   */
+  onTurnCheck?: (event: TurnCheckEvent) => void;
   /**
    * Listening stopped and cannot continue. Either speech recognition failed
    * (microphone denied or missing, unsupported language, repeated browser

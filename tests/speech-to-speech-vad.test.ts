@@ -56,6 +56,8 @@ function fakeVad() {
       state.errorListeners.add(listener);
       return () => state.errorListeners.delete(listener);
     },
+    onTurnCheck: () => () => {},
+    setTranscriptProbe: () => {},
   };
   return { vad: vad as unknown as VADController, state };
 }

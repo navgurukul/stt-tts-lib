@@ -31,6 +31,8 @@ export {
 export type {
   VADControllerOptions,
   VadAssetPaths,
+  SmartTurnOptions,
+  TurnCheckEvent,
   VadFailure,
 } from "./vad-controller.js";
 

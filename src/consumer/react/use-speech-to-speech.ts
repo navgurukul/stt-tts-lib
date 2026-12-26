@@ -57,6 +57,7 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
         handlersRef.current.onAgentStateChange?.(state);
       },
       onBargeIn: () => handlersRef.current.onBargeIn?.(),
+      onTurnCheck: (event) => handlersRef.current.onTurnCheck?.(event),
       onError: (error) => {
         syncTranscriptionActive();
         handlersRef.current.onError?.(error);

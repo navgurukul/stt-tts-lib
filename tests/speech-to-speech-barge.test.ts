@@ -107,6 +107,8 @@ function fakeVad() {
     onVoiceStop: (fn: () => void) => (listeners.stop.add(fn), () => {}),
     onVoiceMisfire: () => () => {},
     onError: () => () => {},
+    onTurnCheck: () => () => {},
+    setTranscriptProbe: () => {},
   };
   return {
     vad: vad as unknown as VADController,

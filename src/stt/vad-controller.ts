@@ -10,6 +10,33 @@ import {
   type RealTimeVADOptions,
 } from "@ricky0123/vad-web";
 import * as ort from "onnxruntime-web/wasm";
+import { SmartTurnModel } from "./smart-turn.js";
+import { TurnEndDetector, type TurnCheckEvent } from "./turn-end-detector.js";
+
+export type { TurnCheckEvent } from "./turn-end-detector.js";
+
+/** Settings for `endOfTurn: "smart"`. */
+export type SmartTurnOptions = {
+  /**
+   * Where to download the Smart Turn model (about 8.7 MB, once; it is then
+   * kept in the browser). Default: Hugging Face. Point this at your own
+   * server to self-host it.
+   */
+  modelUrl?: string;
+  /** The turn ends when the model is at least this sure (0 to 1). Default 0.5. */
+  threshold?: number;
+  /**
+   * Silence, in ms, after which the model is asked. Default 200, which is
+   * what the model was built for: with more silence in what it hears, it
+   * leans towards "finished".
+   */
+  pauseMs?: number;
+  /**
+   * Longest silence, in ms, before the turn ends even though the model said
+   * the speaker had not finished. Default 3000.
+   */
+  maxWaitMs?: number;
+};
 
 export type VadAssetPaths = {
   /** Directory containing vad worklet/assets (trailing slash recommended). */
@@ -24,7 +51,36 @@ export type VADControllerOptions = {
   positiveSpeechThreshold?: number;
   negativeSpeechThreshold?: number;
   assetPaths?: VadAssetPaths;
+  /**
+   * How the end of the user's turn is decided. Default `"silence"`: after
+   * `minSilenceMs` without speech. `"smart"` (experimental): at each short
+   * pause a small on-device model judges whether the speaker sounds
+   * finished. If so the turn ends at once; if not, the library keeps
+   * listening for up to `smartTurn.maxWaitMs`. When the model cannot be
+   * loaded, `"smart"` behaves like `"silence"`.
+   */
+  endOfTurn?: "silence" | "smart";
+  smartTurn?: SmartTurnOptions;
 };
+
+const DEFAULT_MIN_SPEECH_MS = 400;
+const DEFAULT_MIN_SILENCE_MS = 1200;
+const DEFAULT_SMART_PAUSE_MS = 200;
+const DEFAULT_SMART_MAX_WAIT_MS = 3000;
+/** Length of one frame of the v5 VAD model (512 samples at 16 kHz). */
+const VAD_FRAME_MS = 32;
+/** The VAD's window must outlast the pause, the check and its confirmation. */
+const SMART_MIN_WAIT_AFTER_PAUSE_MS = 1000;
+
+/** A usable number of milliseconds, or the default. */
+function msOr(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : fallback;
+}
+
+/** With no recogniser to wait for, the transcript counts as long settled. */
+const TRANSCRIPT_NOT_WATCHED = Number.POSITIVE_INFINITY;
 
 /**
  * Why voice detection could not start, or stopped by itself.
@@ -165,6 +221,10 @@ export class VADController {
   private voiceStartListeners = new Set<() => void>();
   private voiceStopListeners = new Set<() => void>();
   private voiceMisfireListeners = new Set<() => void>();
+  private turnCheckListeners = new Set<(event: TurnCheckEvent) => void>();
+  private turnModel: SmartTurnModel | null = null;
+  private turnDetector: TurnEndDetector | null = null;
+  private transcriptProbe: (() => number | null) | null = null;
   private soundStartListeners = new Set<() => void>();
   private errorListeners = new Set<(failure: VadFailure) => void>();
   private readonly options?: VADControllerOptions;
@@ -190,26 +250,118 @@ export class VADController {
     ort.env.logLevel = "warning";
   }
 
+  private usesSmartTurn(): boolean {
+    return this.options?.endOfTurn === "smart";
+  }
+
+  /**
+   * Build the model and the detector for `endOfTurn: "smart"`. The VAD keeps
+   * a long silence window as the backstop; the detector ends turns earlier.
+   */
+  private createTurnDetector(
+    minSpeechMs: number,
+    minSilenceMs: number,
+    positiveSpeechThreshold: number,
+    negativeSpeechThreshold: number,
+    live: () => boolean,
+  ): { detector: TurnEndDetector; maxWaitMs: number } {
+    const smart = this.options?.smartTurn ?? {};
+    const pauseMs = Math.max(
+      VAD_FRAME_MS,
+      msOr(smart.pauseMs, DEFAULT_SMART_PAUSE_MS),
+    );
+    // Shorter than this and the VAD would close the turn before the model
+    // has been asked and its answer confirmed.
+    const maxWaitMs = Math.max(
+      pauseMs + SMART_MIN_WAIT_AFTER_PAUSE_MS,
+      msOr(smart.maxWaitMs, DEFAULT_SMART_MAX_WAIT_MS),
+    );
+    const rawThreshold = smart.threshold ?? 0.5;
+    const threshold = Number.isFinite(rawThreshold)
+      ? Math.min(1, Math.max(0, rawThreshold))
+      : 0.5;
+
+    // Set-up can run again after a failed VAD load: drop the earlier model.
+    this.turnModel?.dispose();
+    const model = new SmartTurnModel({
+      modelUrl: smart.modelUrl,
+      onLog: (message, level) => {
+        if (level === "info") logger.info(`[SmartTurn] ${message}`);
+        else logger.warn(`[SmartTurn] ${message}`);
+      },
+    });
+    this.turnModel = model;
+
+    const detector = new TurnEndDetector(
+      {
+        check: (audio) => model.predict(audio),
+        transcriptQuietMs: () =>
+          this.transcriptProbe ? this.transcriptProbe() : TRANSCRIPT_NOT_WATCHED,
+        now: () => Date.now(),
+        // A detector that was replaced or shut down reports nothing more.
+        onTurnStart: () => {
+          if (live()) this.emitVoiceStart();
+        },
+        // After an early end the VAD is still inside its stretch of speech
+        // and reports neither of these for a new sound.
+        onSoundStart: () => {
+          if (live()) this.emitSoundStart();
+        },
+        onMisfire: () => {
+          if (live()) this.emitVoiceMisfire();
+        },
+        onTurnEnd: () => {
+          if (live()) this.emitVoiceStop();
+        },
+        onEvent: (event) => {
+          if (live()) this.emitTurnCheck(event);
+        },
+      },
+      {
+        pauseMs,
+        // Without the model, end the turn as "silence" mode would, but never
+        // later than the VAD's own window.
+        fallbackSilenceMs: Math.min(minSilenceMs, maxWaitMs),
+        threshold,
+        minSpeechMs,
+        positiveSpeechThreshold,
+        negativeSpeechThreshold,
+        frameMs: VAD_FRAME_MS,
+      },
+    );
+    this.turnDetector = detector;
+    return { detector, maxWaitMs };
+  }
+
   private buildVadOptions(session: VadSession): RealTimeVADOptions {
     const defaults = getDefaultRealTimeVADOptions("v5");
     const baseAssetPath = this.options?.assetPaths?.baseAssetPath ?? "/vad/";
     const onnxWASMBasePath = this.getOnnxWasmBasePath();
     const live = () => !session.disposed && this.session === session;
+    const minSpeechMs = this.options?.minSpeechMs ?? DEFAULT_MIN_SPEECH_MS;
+    const minSilenceMs = this.options?.minSilenceMs ?? DEFAULT_MIN_SILENCE_MS;
+    const positiveSpeechThreshold =
+      this.options?.positiveSpeechThreshold ?? defaults.positiveSpeechThreshold;
+    const negativeSpeechThreshold =
+      this.options?.negativeSpeechThreshold ?? defaults.negativeSpeechThreshold;
 
-    const speechThreshold =
-      this.options?.positiveSpeechThreshold ??
-      defaults.positiveSpeechThreshold;
+    const smart = this.usesSmartTurn()
+      ? this.createTurnDetector(
+          minSpeechMs,
+          minSilenceMs,
+          positiveSpeechThreshold,
+          negativeSpeechThreshold,
+          live,
+        )
+      : null;
+
     return {
       ...defaults,
       model: "v5",
-      minSpeechMs: this.options?.minSpeechMs ?? 400,
-      redemptionMs: this.options?.minSilenceMs ?? 1200,
-      positiveSpeechThreshold:
-        this.options?.positiveSpeechThreshold ??
-        defaults.positiveSpeechThreshold,
-      negativeSpeechThreshold:
-        this.options?.negativeSpeechThreshold ??
-        defaults.negativeSpeechThreshold,
+      minSpeechMs,
+      redemptionMs: smart ? smart.maxWaitMs : minSilenceMs,
+      positiveSpeechThreshold,
+      negativeSpeechThreshold,
       startOnLoad: false,
       processorType: "ScriptProcessor",
       // The controller opens and closes the microphone itself, so that it
@@ -221,9 +373,10 @@ export class VADController {
         if (!live()) return;
         this.lastAliveAt = Date.now();
         this.framesSinceRecovery = true;
+        smart?.detector.frame(probabilities.isSpeech, frame);
         this.noteFrame(
           frame,
-          (probabilities?.isSpeech ?? 0) >= (speechThreshold ?? 0.3),
+          (probabilities?.isSpeech ?? 0) >= (positiveSpeechThreshold ?? 0.3),
         );
       },
       onSpeechStart: () => {
@@ -231,11 +384,16 @@ export class VADController {
         if (live()) this.emitSoundStart();
       },
       onSpeechRealStart: () => {
-        if (live()) this.emitVoiceStart();
+        if (!live()) return;
+        if (smart) smart.detector.segmentRealStart();
+        else this.emitVoiceStart();
       },
       onSpeechEnd: () => {
-        if (live()) this.emitVoiceStop();
+        if (!live()) return;
+        if (smart) smart.detector.segmentEnd();
+        else this.emitVoiceStop();
       },
+      // A misfire can only happen before real speech, when no turn is open.
       onVADMisfire: () => {
         if (live()) this.emitVoiceMisfire();
       },
@@ -273,7 +431,14 @@ export class VADController {
       (vad) => {
         session.vad = vad;
         // destroy() was called while the model was loading.
-        if (session.disposed) this.releaseDetector(session);
+        if (session.disposed) {
+          this.releaseDetector(session);
+          return session;
+        }
+        // The turn model is about 8.7 MB on first use. Do not hold
+        // start-up for it: until it is ready, turns end on plain silence
+        // timing. It loads after the VAD so ONNX Runtime is set up once.
+        void this.turnModel?.load();
         return session;
       },
       (error) => {
@@ -383,6 +548,8 @@ export class VADController {
     }
     const vad = session.vad;
     if (session.disposed || !vad) return; // destroyed while loading
+    // If the turn model could not be downloaded earlier, try again now.
+    void this.turnModel?.load();
     if (!this.wantRunning) {
       // Stopped while loading, or straight after a start on a detector that
       // was already listening: stop() left the pausing to this start.
@@ -501,6 +668,8 @@ export class VADController {
   }
 
   public stop(): void {
+    // Whatever turn was open is abandoned; nothing is reported for it.
+    this.turnDetector?.reset();
     this.wantRunning = false;
     this.running = false;
     this.recentFrames = [];
@@ -521,9 +690,15 @@ export class VADController {
     this.session = null;
     this.sessionReady = null;
     if (session) this.releaseDetector(session);
+    this.turnDetector?.reset();
+    this.turnDetector = null;
+    this.turnModel?.dispose();
+    this.turnModel = null;
+    this.transcriptProbe = null;
     this.voiceStartListeners.clear();
     this.voiceStopListeners.clear();
     this.voiceMisfireListeners.clear();
+    this.turnCheckListeners.clear();
     this.soundStartListeners.clear();
     this.errorListeners.clear();
   }
@@ -639,6 +814,8 @@ export class VADController {
     this.running = false;
     this.stopWatchdog();
     this.abandon(session);
+    // A turn that was open cannot end any more: the app is told below.
+    this.turnDetector?.reset();
     logger.error(`[VAD] ${failure.message}`);
     for (const listener of this.errorListeners) {
       try {
@@ -750,6 +927,35 @@ export class VADController {
   public onError(listener: (failure: VadFailure) => void): () => void {
     this.errorListeners.add(listener);
     return () => this.errorListeners.delete(listener);
+  }
+
+  /**
+   * `endOfTurn: "smart"` only. Reports each time the model is asked and each
+   * time a turn is ended, with the reason and timings.
+   */
+  public onTurnCheck(listener: (event: TurnCheckEvent) => void): () => void {
+    this.turnCheckListeners.add(listener);
+    return () => this.turnCheckListeners.delete(listener);
+  }
+
+  /**
+   * `endOfTurn: "smart"` only. Tell the controller how long speech
+   * recognition has been quiet (ms since its last result for this turn, or
+   * null if it has returned nothing yet), so a turn is not ended while the
+   * last words are still arriving. Pass null to stop waiting for it.
+   */
+  public setTranscriptProbe(probe: (() => number | null) | null): void {
+    this.transcriptProbe = probe;
+  }
+
+  private emitTurnCheck(event: TurnCheckEvent): void {
+    for (const listener of this.turnCheckListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        logger.error("Error in turn check listener:", error);
+      }
+    }
   }
 
   private emitVoiceStart(): void {
