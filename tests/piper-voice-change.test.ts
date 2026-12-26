@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** The voices whose model a session really loaded, in order. */
 const loaded = vi.hoisted(() => ({ models: [] as string[] }));
@@ -50,6 +50,11 @@ beforeEach(() => {
   setSpeechLogLevel("silent");
   loaded.models = [];
   (TtsSession as unknown as { _instance: unknown })._instance = null;
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("file")));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("TTSLogic.initialize with another voice than the page already has", () => {

@@ -28,7 +28,7 @@ import { globalSingleton } from "../internal/global-singleton.js";
 import { logger } from "../internal/logger.js";
 import { TtsSession, HF_BASE, PATH_MAP, WASM_BASE } from "@realtimex/piper-tts-web";
 import { AudioPlayer, sharedAudioPlayer, type QueuedAudioKind } from "./audio-player";
-import { ensureWasmCached, type WasmPaths } from "./wasm-cache.js";
+import { assertPhonemizerLoadable, ensureWasmCached, type WasmPaths } from "./wasm-cache.js";
 import {
   ensureVoiceStored,
   looksLikeDamagedVoice,
@@ -218,6 +218,8 @@ export class TTSLogic {
         // Fall back to default CDN URLs (original behaviour)
         wasmPaths = { ...TtsSession.WASM_LOCATIONS, onnxWasm };
       }
+      // Before the voice, which is a far larger download.
+      await assertPhonemizerLoadable(wasmPaths);
 
       // --- Step 2: download / cache the voice model --------------------
       // Not the Piper package's own download(): it returns before the files
