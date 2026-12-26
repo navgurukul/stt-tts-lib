@@ -144,6 +144,50 @@ export function ensureWasmCached(
   return task;
 }
 
+async function assertLoadable(url: string): Promise<void> {
+  // Already in memory.
+  if (url.startsWith("blob:") || url.startsWith("data:")) return;
+
+  const fail = (reason: string) =>
+    new Error(`Could not load the phonemizer file ${url}: ${reason}`);
+
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch (error) {
+    throw fail(String(error));
+  }
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw fail(`the server answered ${response.status}`);
+  }
+  // Many apps answer an unknown address with their own start page and a 200.
+  // Some servers label real files as pages, so look at the content too.
+  if (response.headers.get("Content-Type")?.includes("text/html")) {
+    const text = await response.text().catch((error) => {
+      throw fail(String(error));
+    });
+    if (text.trimStart().startsWith("<")) {
+      throw fail("the server answered with a web page, not the file");
+    }
+    return;
+  }
+  // The answer is enough. The Piper package downloads the file itself.
+  void response.body?.cancel().catch(() => {});
+}
+
+/**
+ * Throw when one of the phonemizer files cannot be loaded.
+ *
+ * The Piper package does not report this: its `predict()` then never settles,
+ * and whoever waits for it waits for ever. Asking first turns that into an
+ * error the app can show. There is no time limit here: a server that accepts
+ * the request and never answers still keeps the caller waiting.
+ */
+export async function assertPhonemizerLoadable(paths: WasmCacheResult): Promise<void> {
+  await Promise.all([assertLoadable(paths.piperData), assertLoadable(paths.piperWasm)]);
+}
+
 /**
  * Check whether the piper WASM files are already present in the Cache API.
  */
