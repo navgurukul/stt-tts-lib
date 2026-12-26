@@ -20,6 +20,10 @@ const nvidiaIntegrateProxy = {
 export default defineConfig({
   root: sampleRoot,
 
+  // The library is linked from the folder above, which has a React of its
+  // own. Two copies of React on one page break every hook.
+  resolve: { dedupe: ["react", "react-dom"] },
+
   plugins: [
     react(),
     speechAssetsPlugin({ copyForProduction: true }) as PluginOption,
