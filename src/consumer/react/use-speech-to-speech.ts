@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createSpeechToSpeechControls,
-  initializeSpeechToSpeech,
+  loadSpeechToSpeech,
 } from "../speech-to-speech.js";
 import { createTextToSpeechControls } from "../text-to-speech.js";
 import type {
@@ -24,6 +24,11 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
 
   const stsRef = useRef<SpeechToSpeechControls | null>(null);
   const ttsRef = useRef<TextToSpeechControls | null>(null);
+  /**
+   * Counts `initialize()` calls and teardowns. An `initialize()` that finds
+   * it moved on while loading is no longer wanted and changes nothing.
+   */
+  const initRunRef = useRef(0);
 
   const [ready, setReady] = useState(false);
   const [initializing, setInitializing] = useState(false);
@@ -83,11 +88,16 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
 
   const initialize = useCallback(
     async (config: SpeechToSpeechInitConfig) => {
+      const run = ++initRunRef.current;
+      const wanted = () => initRunRef.current === run;
       setInitializing(true);
       try {
         stsRef.current?.destroy();
         stsRef.current = null;
         ttsRef.current = null;
+        // Destroying the old controls ended any conversation they were in.
+        setConversationActive(false);
+        setTranscriptionActive(false);
 
         player.configure({
           autoPlay: config.tts.autoPlay ?? true,
@@ -95,7 +105,8 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
           volume: config.tts.volume,
         });
 
-        await initializeSpeechToSpeech(config);
+        await loadSpeechToSpeech(config, wanted);
+        if (!wanted()) return;
         ttsRef.current = createTextToSpeechControls({ player });
         stsRef.current = createSpeechToSpeechControls(buildHandlers(), {
           player,
@@ -105,10 +116,12 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
         setInterimTranscript("");
         setMicPaused(false);
       } catch (error) {
+        // Nobody is waiting for a load they already gave up on.
+        if (!wanted()) return;
         setReady(false);
         throw error;
       } finally {
-        setInitializing(false);
+        if (wanted()) setInitializing(false);
       }
     },
     [buildHandlers, player],
@@ -189,6 +202,8 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
   );
 
   const destroy = useCallback(() => {
+    initRunRef.current += 1;
+    setInitializing(false);
     stsRef.current?.destroy();
     stsRef.current = null;
     ttsRef.current = null;
@@ -197,6 +212,7 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
     setAgentState("idle");
     setInterimTranscript("");
     setMicPaused(false);
+    setTranscriptionActive(false);
   }, []);
 
   useEffect(() => {
@@ -207,6 +223,7 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
 
   useEffect(
     () => () => {
+      initRunRef.current += 1;
       stsRef.current?.destroy();
       stsRef.current = null;
       ttsRef.current = null;

@@ -281,6 +281,19 @@ function trimHistory(
 export async function initializeSpeechToSpeech(
   config: SpeechToSpeechInitConfig,
 ): Promise<void> {
+  await loadSpeechToSpeech(config, () => true);
+}
+
+/**
+ * The work of {@link initializeSpeechToSpeech}, for a caller that may lose
+ * interest while it runs (the React hook). Once `wanted()` is false, no voice
+ * detector is made, and one made by this call is freed. A detector made by
+ * a later call is left alone. Not part of the public API.
+ */
+export async function loadSpeechToSpeech(
+  config: SpeechToSpeechInitConfig,
+  wanted: () => boolean,
+): Promise<void> {
   speechRuntime.stsInit = config;
 
   const { stt, tts } = config;
@@ -294,12 +307,18 @@ export async function initializeSpeechToSpeech(
     preserveTranscriptOnStart: sttBase.preserveTranscriptOnStart,
   });
   await initializeTextToSpeech(tts);
+  if (!wanted()) return;
 
   speechRuntime.vad?.destroy();
   speechRuntime.vad = null;
   if (sttMode === "vad") {
-    speechRuntime.vad = new VADController(conversationVadOptions(vadOptions));
-    await speechRuntime.vad.prepare();
+    const vad = new VADController(conversationVadOptions(vadOptions));
+    speechRuntime.vad = vad;
+    await vad.prepare();
+    if (!wanted() && speechRuntime.vad === vad) {
+      vad.destroy();
+      speechRuntime.vad = null;
+    }
   }
 }
 
