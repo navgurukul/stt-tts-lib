@@ -227,6 +227,10 @@ export function voiceThreshold(echoDb: number | null, voiceDb: number | null): n
 /** Readings a breath apart are one saying; a single reading is a click. */
 /** Part of the library's log line for a sound the voice detector gave up on while a reply played. */
 export const TOO_SHORT_LOG = "too short for the voice detector";
+/** The start of the library's log line for speech its echo guard took for the assistant's own voice coming back. */
+export const ECHO_IGNORED_LOG = "[Echo guard] Speech no louder than the assistant's echo";
+/** The start of the library's log line for speech its echo guard could not judge, its levels gone with a gap in the microphone's frames. */
+export const ECHO_BLIND_LOG = "[Echo guard] Cannot tell after a gap in microphone frames";
 const SAYING_GAP_MS = 300;
 const SAYING_MIN_READINGS = 2;
 
@@ -289,6 +293,46 @@ export function sayings(readings: number[][], threshold: number): number[] {
   return starts;
 }
 
+// ------------------------------------------------- Chrome's own recogniser
+
+type Results = ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+
+/**
+ * A recogniser class that notes what Chrome does, as "chrome-..." events.
+ *
+ * When Chrome does not end a session, the library replaces the recogniser, and
+ * the old one can still send its words seconds later, in the middle of another
+ * try. So once another recogniser has been started, what an older one sends is
+ * noted as "chrome-late-...": it stays in the timeline and is not taken for what
+ * Chrome wrote in that try. Errors keep their name, from whichever recogniser.
+ *
+ * Not told apart: late text from a session of the recogniser still in use.
+ */
+export function tapRecogniser(Original: new () => EventTarget, mark: (type: string, text?: string) => void): new () => EventTarget {
+  /** The recogniser started last. */
+  let latest: EventTarget | null = null;
+  class Tapped extends Original {
+    constructor() {
+      super();
+      const note = (type: string, text?: string) => mark(`chrome-${latest === null || latest === this ? "" : "late-"}${type}`, text);
+      for (const type of ["start", "audiostart", "speechstart", "speechend", "audioend", "end", "nomatch"]) {
+        this.addEventListener(type, () => note(type));
+      }
+      this.addEventListener("error", (event) => mark("chrome-error", (event as unknown as { error: string }).error));
+      this.addEventListener("result", (event) => {
+        const results = (event as unknown as { results: Results }).results;
+        note("result", Array.from(results).map((r) => (r.isFinal ? "[final] " : "") + r[0].transcript.trim()).join(" | "));
+      });
+    }
+    start(...args: unknown[]): void {
+      (Original.prototype as { start: (...args: unknown[]) => void }).start.apply(this, args);
+      // Only after a start that did not throw.
+      latest = this;
+    }
+  }
+  return Tapped;
+}
+
 // ------------------------------------------------------------------- a try
 
 /**
@@ -297,7 +341,9 @@ export function sayings(readings: number[][], threshold: number): number[] {
  * interruption), "final" (text delivered to the app), "error" (the library's
  * onError), "hidden" (the tab was not in front), and Chrome's own recogniser
  * events as "chrome-start", "chrome-speechstart", "chrome-result",
- * "chrome-error". Anything else is kept for the timeline and ignored.
+ * "chrome-error". Anything else is kept for the timeline and ignored, such as
+ * "chrome-late-result": text from a recogniser the library had already replaced
+ * (see `tapRecogniser`).
  */
 export interface TryEvent {
   /** ms, any clock, the same one as `cueAt`. */
@@ -555,6 +601,21 @@ export function pcm16Base64(samples: Float32Array): string {
 /** How a short sound is noted in a try's timeline. */
 export const SHORT_SOUND = "short-sound";
 
+/**
+ * What the stop-word model (`stopWordModel`, an experiment) made of each short sound after the cue, read from the
+ * library's own log lines: the words, and whether it stopped the reply for them. Empty when the run had it off.
+ */
+export function modelHearings(timeline: string[]): { words: string[]; acted: boolean; asTurn: boolean }[] {
+  const heard: { words: string[]; acted: boolean; asTurn: boolean }[] = [];
+  for (const entry of timeline) {
+    const match = /^(-?\d+) log \[Stop-word model\] "([^"]*)" in a .* — (the reply is stopped|not acted on|taken):/.exec(entry);
+    if (!match || Number(match[1]) < 0) continue;
+    // "taken": `quietMoment`, the word was taken for the user's turn while no reply was in progress.
+    heard.push({ words: match[2].split(" ").filter(Boolean), acted: match[3] === "the reply is stopped", asTurn: match[3] === "taken" });
+  }
+  return heard;
+}
+
 // --------------------------------------------------------------- scorecard
 
 export interface Line {
@@ -646,6 +707,27 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("Chrome wrote nothing like it", of(group.n, (r) => r.outcome === "Chrome wrote nothing like it"));
       const missed = counted.filter((r) => !r.hit);
       if (missed.length) lines.push({ group: group.n, text: "  what Chrome wrote in the tries that missed", result: wroteInstead(missed), bar: "", belowBar: null });
+      // Only in a run with the stop-word model on, and only for a phrase that is one of its words: what it made of the quiet word.
+      if (rows.some((r) => r.timeline.some((e) => e.includes("[Stop-word model]")))) {
+        const heardIt = (r: Row, taken: boolean) => {
+          const said = new Set(wordsOf(r.say));
+          return modelHearings(r.timeline).some((h) => h.words.length > 0 && h.words.every((w) => said.has(w)) && (!taken || h.asTurn));
+        };
+        lines.push({ group: group.n, text: "  the stop-word model (an experiment) heard the word that was said", result: `${counted.filter((r) => heardIt(r, false)).length} of ${counted.length}`, bar: "", belowBar: null });
+        lines.push({ group: group.n, text: "    and took it for the turn (`quietMoment`)", result: `${counted.filter((r) => heardIt(r, true)).length} of ${counted.length}`, bar: "", belowBar: null });
+        lines.push({ group: group.n, text: "    and it reached the app", result: `${counted.filter((r) => r.hit && heardIt(r, true)).length} of ${counted.length}`, bar: "", belowBar: null });
+        // The cost of `quietMoment`: a turn nobody meant. Seen once in a room where somebody else was talking.
+        const tookAnother = (r: Row) => {
+          const said = new Set(wordsOf(r.say));
+          return modelHearings(r.timeline).some((h) => h.asTurn && !h.words.every((w) => said.has(w)));
+        };
+        const leftAlone = (r: Row) => r.timeline.some((e) => e.includes("[Stop-word model]") && e.includes("other sound ended"));
+        // Only `quietMoment` takes a word or leaves one alone. Then both lines, also at 0: a tester who is asked to read a line that is not there cannot tell 0 from a fault.
+        if (rows.some((r) => leftAlone(r) || modelHearings(r.timeline).some((h) => h.asTurn))) {
+          lines.push({ group: group.n, text: "  it took a stop word that was not the one said (a turn nobody meant)", result: `${counted.filter(tookAnother).length} of ${counted.length}`, bar: "", belowBar: null });
+          lines.push({ group: group.n, text: "  it left a stop word alone because other sound had just ended", result: `${counted.filter(leftAlone).length} of ${counted.length}`, bar: "", belowBar: null });
+        }
+      }
     } else if (group.kind === "silent") {
       extra("paused itself and carried on", of(group.n, (r) => r.outcome === "paused itself"));
       extra("tries in which words were delivered as the user's", of(group.n, (r) => r.counted && r.delivered !== ""));
@@ -658,12 +740,26 @@ export function scorecard(groups: Group[], allRows: Row[]): Line[] {
       extra("no reaction", of(group.n, (r) => r.outcome === "no reaction"));
       // The library says when the voice detector called a sound too short. With no such line the detector noticed nothing.
       extra("  of those: a sound too short for the voice detector", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => e.includes(TOO_SHORT_LOG))));
+      // The detector called it speech and the echo guard took it for the assistant's own voice. On a headset there is
+      // no echo, so every one of these is a word the library dropped; the line in the timeline says what it went by.
+      extra("  of those: the echo guard ignored speech after the cue", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => Number(e.split(" ")[0]) >= 0 && e.includes(ECHO_IGNORED_LOG))));
       // Speech frames at the microphone after the cue: the detector's model heard something, whatever was done about it.
       extra("  of those: a short sound was at the microphone", of(group.n, (r) => r.outcome === "no reaction" && r.timeline.some((e) => Number(e.split(" ")[0]) >= 0 && e.split(" ")[1] === SHORT_SOUND)));
+      // The guard had no levels to compare (the microphone's frames had stopped coming) and let the detector's word
+      // stand. Before, it called such a sound the assistant's own voice (issue 30). Counted whatever the try came to.
+      extra("tries in which the echo guard could not tell after a gap in microphone frames (taken as speech)", of(group.n, (r) => r.timeline.some((e) => Number(e.split(" ")[0]) >= 0 && e.includes(ECHO_BLIND_LOG))));
       extra("stopped, but on words other than the ones said", of(group.n, (r) => r.outcome === "stopped on other words"));
       extra("of the tries that did not stop it: Chrome never wrote the word", of(group.n, (r) => r.counted && !r.hit && r.outcome !== "stopped after carrying on" && !r.promptHeard));
       const failed = counted.filter((r) => !r.hit);
       if (failed.length) lines.push({ group: group.n, text: "  what Chrome wrote in the tries that did not stop it", result: wroteInstead(failed), bar: "", belowBar: null });
+      // Only in a run with the stop-word model on. What counts is the line above; these say what the model made of it.
+      if (rows.some((r) => r.timeline.some((e) => e.includes("[Stop-word model]")))) {
+        const said = (r: Row) => new Set(wordsOf(r.say));
+        const heardIt = (r: Row, acted: boolean) =>
+          modelHearings(r.timeline).some((h) => h.words.length > 0 && h.words.every((w) => said(r).has(w)) && (!acted || h.acted));
+        lines.push({ group: group.n, text: "  the stop-word model (an experiment) heard the word that was said", result: `${counted.filter((r) => heardIt(r, false)).length} of ${counted.length}`, bar: "", belowBar: null });
+        lines.push({ group: group.n, text: "    and stopped the reply for it", result: `${counted.filter((r) => heardIt(r, true)).length} of ${counted.length}`, bar: "", belowBar: null });
+      }
       if (group.kind === "stop") {
         // Not a fault of the tester's: people say it again when nothing happens. It says how to read the lines above.
         const again = counted.filter((r) => r.saidTimes !== null && r.saidTimes > wordsOf(r.say).length).length;
@@ -713,6 +809,8 @@ export interface RunInfo {
   /** Library settings given on the command line, as JSON text; "{}" for the defaults. */
   stt: string;
   sts: string;
+  /** Set by `--mic`: the microphone processing that was asked for in place of the library's, and what the browser gave. */
+  mic?: string;
   /** dB at the microphone, as the library gets it: the assistant alone, and the tester alone. null when not measured. */
   echoDb: number | null;
   voiceDb: number | null;
@@ -731,11 +829,22 @@ const saidByLine = (info: RunInfo) =>
   info.saidBy ? `Phrases said by a computer voice (${info.saidBy}) through this machine's loudspeakers, not by a person` : "";
 
 const settingsLine = (info: RunInfo) =>
-  `stt ${info.stt === "{}" ? "defaults" : info.stt}, sts ${info.sts === "{}" ? "defaults" : info.sts}, language ${info.language}${info.code ? `, code ${info.code}` : ""}`;
+  `stt ${info.stt === "{}" ? "defaults" : info.stt}, sts ${info.sts === "{}" ? "defaults" : info.sts}${info.mic ? `, microphone ${info.mic} (a test of the browser, not a library setting)` : ""}, language ${info.language}${info.code ? `, code ${info.code}` : ""}`;
 const levelsLine = (info: RunInfo) =>
   info.echoDb === null || info.voiceDb === null
     ? "Loudness at the microphone: not measured"
     : `Loudness at the microphone, as the library gets it: the assistant alone ${info.echoDb} dB, the tester alone ${info.voiceDb} dB`;
+
+/**
+ * Under this, in dB, the assistant's voice did not reach the microphone. Measured so far: over loudspeakers
+ * -67 dB at the lowest (the browser's echo canceller takes most of it out), with headphones -74 dB, in one run.
+ */
+const ASSISTANT_NOT_HEARD_DB = -70;
+/** A headphones run that is saved as "loudspeakers" is read as the wrong result. "" when nothing looks wrong. */
+export const outputNote = (info: Pick<RunInfo, "output" | "echoDb">): string =>
+  info.output === "loudspeakers" && info.echoDb !== null && info.echoDb < ASSISTANT_NOT_HEARD_DB
+    ? `Saved as "loudspeakers", but the assistant's voice did not reach the microphone (${info.echoDb} dB). Was this run made with headphones?`
+    : "";
 
 /** For a terminal. */
 export function toText(info: RunInfo, lines: Line[]): string {
@@ -746,6 +855,7 @@ export function toText(info: RunInfo, lines: Line[]): string {
     `${info.browser}; sound from ${info.output}; microphone ${info.microphone}`,
     `settings: ${settingsLine(info)}`,
     levelsLine(info),
+    ...(outputNote(info) ? [outputNote(info)] : []),
     ...(info.saidBy ? [saidByLine(info)] : []),
     ...(info.audioKeptIn ? [audioLine(info)] : []),
     "",
@@ -767,6 +877,7 @@ export function toMarkdown(info: RunInfo, lines: Line[]): string {
     `${info.when}. ${info.browser}. Sound from ${info.output}; microphone: ${info.microphone}.`,
     `Settings: ${settingsLine(info)}.`,
     `${levelsLine(info)}.`,
+    ...(outputNote(info) ? [`**${outputNote(info)}**`] : []),
     ...(info.saidBy ? [`**${saidByLine(info)}.**`] : []),
     "",
     "| | Result | Proposed bar | |",

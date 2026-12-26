@@ -28,6 +28,7 @@ import {
   scriptFor,
   stepsOf,
   STOP_QUESTION,
+  tapRecogniser,
   voiceThreshold,
   toMarkdown,
   toText,
@@ -122,19 +123,7 @@ type Results = ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
   const w = window as unknown as Record<string, (new () => EventTarget) | undefined>;
   const Original = w.SpeechRecognition ?? w.webkitSpeechRecognition;
   if (Original) {
-    class Tapped extends Original {
-      constructor() {
-        super();
-        for (const type of ["start", "audiostart", "speechstart", "speechend", "audioend", "end", "nomatch"]) {
-          this.addEventListener(type, () => mark(`chrome-${type}`));
-        }
-        this.addEventListener("error", (event) => mark("chrome-error", (event as unknown as { error: string }).error));
-        this.addEventListener("result", (event) => {
-          const results = (event as unknown as { results: Results }).results;
-          mark("chrome-result", Array.from(results).map((r) => (r.isFinal ? "[final] " : "") + r[0].transcript.trim()).join(" | "));
-        });
-      }
-    }
+    const Tapped = tapRecogniser(Original, mark);
     w.SpeechRecognition = Tapped;
     w.webkitSpeechRecognition = Tapped;
   }
@@ -252,7 +241,27 @@ async function prepareVoice(sentences: string[]): Promise<void> {
 // ------------------------------------------------------------ conversation
 
 const settings = { stt: readJson("stt"), sts: readJson("sts") };
+
+// --mic='{"echoCancellation":false}': a test of the browser's own sound processing, not a library setting.
+// Every microphone this page opens (the library's and the meters') is asked for these instead.
+const micOverrides = readJson("mic") as Record<string, unknown>;
+/** What the browser says it gave for those, on the microphone opened last. */
+let micGot: Record<string, unknown> = {};
+if (Object.keys(micOverrides).length > 0) {
+  const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = (constraints?: MediaStreamConstraints) => {
+    if (!constraints?.audio) return open(constraints);
+    const audio = typeof constraints.audio === "object" ? constraints.audio : {};
+    return open({ ...constraints, audio: { ...audio, ...micOverrides } }).then((stream) => {
+      const got = stream.getAudioTracks()[0]?.getSettings() as Record<string, unknown> | undefined;
+      if (got) micGot = Object.fromEntries(Object.keys(micOverrides).map((key) => [key, got[key]]));
+      return stream;
+    });
+  };
+}
 let closeConversation: (() => void) | null = null;
+/** Called when the stop-word model of the conversation being opened is ready, or has failed. */
+let modelSettled: (() => void) | null = null;
 let speak: (text: string) => void = () => {
   throw new Error("open() first");
 };
@@ -304,6 +313,9 @@ async function open(): Promise<void> {
       onSpeakingChange: (speaking) => mark(speaking ? "speaking-on" : "speaking-off"),
       onError: (error) => mark("error", String((error as { code?: string }).code ?? error)),
       onLog: (message) => mark("log", message),
+      onStopWordModel: (event) => {
+        if (event.type === "state" && event.state !== "loading") modelSettled?.();
+      },
     },
     { player: noted },
   );
@@ -326,7 +338,12 @@ async function open(): Promise<void> {
     }
     player.stopAndClear();
   };
+  // With the stop-word model on (--sts), a try waits until the model is ready or has failed: a try made while it
+  // was still downloading would count against it. The first time that is a 40 MB download.
+  const modelWanted = Boolean((settings.sts as { stopWordModel?: unknown }).stopWordModel);
+  const settled = new Promise<void>((resolve) => (modelSettled = resolve));
   await controls.startConversation();
+  if (modelWanted) await Promise.race([settled, sleep(120_000)]);
   await controls.startTranscription();
   mark("open");
 }
@@ -566,6 +583,7 @@ async function run(): Promise<void> {
     language,
     stt: JSON.stringify(settings.stt),
     sts: JSON.stringify(settings.sts),
+    mic: Object.keys(micOverrides).length > 0 ? `asked for ${JSON.stringify(micOverrides)}, got ${JSON.stringify(micGot)}` : undefined,
     echoDb: checked.echoDb,
     voiceDb: checked.voiceDb,
     ...(robot ? { saidBy: robot } : {}),
@@ -591,4 +609,14 @@ function begin(): void {
   });
 }
 if (auto || robot) begin();
-else $("start").addEventListener("click", begin, { once: true });
+else {
+  const output = $("output") as HTMLSelectElement;
+  const start = (): void => {
+    // Nothing is chosen at first: with "loudspeakers" already there, a headphones run was saved as one over loudspeakers.
+    $("output-missing").hidden = output.value !== "";
+    if (output.value === "") return output.focus();
+    $("start").removeEventListener("click", start);
+    begin();
+  };
+  $("start").addEventListener("click", start);
+}

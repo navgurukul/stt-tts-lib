@@ -32,6 +32,34 @@ describe("short sounds: when one is reported", () => {
     expect(sounds[0].endedAt).toBe(38 * 32);
   });
 
+  it("says how long it was quiet before a sound began", () => {
+    const { feed, sounds, watcher } = feeder();
+    feed(20, false);
+    feed(10, true);
+    feed(8, false);
+    // Nothing had been called speech before the first sound.
+    expect(sounds[0].quietBeforeMs).toBeNull();
+
+    feed(12, false); // 20 quiet frames in all since the first sound's last speech frame
+    feed(5, true);
+    feed(8, false);
+    expect(sounds[1].quietBeforeMs).toBe(20 * 32);
+
+    // A sound too long to be a short one is not reported, and the quiet is still counted from its end.
+    feed(60, true);
+    feed(10, false);
+    expect(sounds).toHaveLength(2);
+    feed(5, true);
+    feed(8, false);
+    expect(sounds[2].quietBeforeMs).toBe(10 * 32);
+
+    // After a clear, what came before belongs to nothing.
+    watcher.clear();
+    feed(5, true);
+    feed(8, false);
+    expect(sounds[3].quietBeforeMs).toBeNull();
+  });
+
   it("hands over the sound with 0.3 s from before it and the quiet that ended it", () => {
     const { feed, sounds, span } = feeder();
     feed(20, false);

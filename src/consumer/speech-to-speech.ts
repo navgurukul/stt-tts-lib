@@ -8,7 +8,13 @@ import {
   VADController,
   describeVadFailure,
   type VadFailure,
+  type VadShortSound,
 } from "../stt/vad-controller.js";
+import {
+  createVoskStopWordModel,
+  loneStopWord,
+  type StopWordModel,
+} from "../stt/stop-word-model.js";
 import { internalSpeechState } from "../internal/speech-state.js";
 import { cancelPendingSpeech, speechRuntime } from "./runtime.js";
 import { isSynthesizingActive, trackSynthesis } from "./synthesis-state.js";
@@ -31,6 +37,7 @@ import type {
   SpeechToSpeechInitConfig,
   SpeechToSpeechUseOptions,
   SpeechToSpeechVadConfig,
+  StopWordModelEvent,
 } from "./types.js";
 
 const DEFAULT_MAX_HISTORY_TURNS = 10;
@@ -155,6 +162,16 @@ const INTERRUPT_WORD_EVIDENCE_MS = 2200;
  * loudspeaker. Reasoned, not measured, like the two above.
  */
 const INTERRUPT_WORD_OWN_WORDS_MS = 3000;
+/**
+ * `quietMoment`: a stop word is taken for the user's turn only when the
+ * microphone had been quiet for this long before it. In a room where
+ * somebody was talking the model was asked about 36 pieces of that talk
+ * and heard a lone "no" in one, which became a turn nobody meant; other
+ * sound had ended about 0.4 s before it. A word a person says on its own
+ * has a pause before it. The number is a first guess: one such turn was
+ * seen, and the computer voice's words in a quiet room had 0.9 s or more.
+ */
+const QUIET_WORD_ALONE_MS = 700;
 /**
  * Words heard while a reply is paused are compared with what the
  * assistant said in the clips that sounded within this long. The
@@ -448,6 +465,11 @@ export function createSpeechToSpeechControls(
   /** The recogniser listens to the VAD's microphone stream. */
   const sharedMicrophone =
     !manualMode && (stsConfig.stt.sharedMicrophone ?? !isPhoneBrowser());
+  /** `stopWordModel`, where it can do anything: `vad` mode with interruptions. */
+  const stopWordConfig =
+    !manualMode && bargeIn && stsConfig.stopWordModel
+      ? stsConfig.stopWordModel
+      : null;
   const minSpeechMs = conversationVadOptions(stsConfig.stt.vad).minSpeechMs!;
   const turnPauseMs = stsConfig.stt.vad?.minSilenceMs ?? DEFAULT_TURN_PAUSE_MS;
   const maxHistoryTurns =
@@ -542,6 +564,20 @@ export function createSpeechToSpeechControls(
     evidenceAt: number;
   } | null = null;
   let interruptWordTimer: ReturnType<typeof setTimeout> | null = null;
+  /** `stopWordModel`: the model, once asked for, and how far it has got. */
+  let stopWordModel: StopWordModel | null = null;
+  let stopWordState: "off" | "loading" | "ready" | "failed" = "off";
+  /** One sound is checked at a time; a sound that ends meanwhile is not checked. */
+  let stopWordChecking = false;
+  /** When the reply was last paused for a sound (`bargeHold`). */
+  let bargeHoldAt = 0;
+  /**
+   * The stop word for which the model has just stopped the reply. If the
+   * recogniser has no words for the turn, this is the turn's text.
+   */
+  let modelStopWord: string | null = null;
+  /** When a turn's text last reached the app. */
+  let lastTurnTextAt = 0;
   /** When a voice was last known to be at the microphone during a reply. */
   let voiceEvidenceAt = 0;
   /**
@@ -565,6 +601,20 @@ export function createSpeechToSpeechControls(
   let outputHeardAt = 0;
   /** How long ago the speech the echo guard has just judged began. */
   let speechBeganAgoMs = 0;
+  /** What the echo guard's last opinion went by: words for a log line. */
+  let echoGuardWhy = "";
+  /** Since when no frames have come from the microphone during the echo watch. null: they are coming. */
+  let micFramesMissingSince: number | null = null;
+  /** The last stretch without microphone frames during the echo watch: how long, and when it ended. */
+  let lastMicFrameGap: { ms: number; endedAt: number } | null = null;
+  /**
+   * The echo guard's levels were thrown away because the microphone's
+   * frames stopped coming, and too few have come since to compare with.
+   * Until there are enough, the guard cannot tell whose voice a sound is.
+   */
+  let levelsLostToFrameGap = false;
+  /** The echo guard's last answer was "cannot tell", for that reason. */
+  let echoGuardBlind = false;
   const sdkHistory: SpeechConversationTurn[] = [];
 
   let micVad: VADController | null = speechRuntime.vad;
@@ -825,7 +875,11 @@ export function createSpeechToSpeechControls(
   };
 
   const deliverFinalTranscript = (transcript: string) => {
-    const trimmed = textAfter(transcript, turnBaseline);
+    // A reply stopped by the stop-word model, and the recogniser wrote
+    // nothing for the turn: the word the model heard is what was said.
+    const modelWord = modelStopWord;
+    modelStopWord = null;
+    const trimmed = textAfter(transcript, turnBaseline) || modelWord || "";
     turnBaseline = "";
     holdPlaybackUntilFinal = false;
     stt.cancelPendingFillers();
@@ -841,6 +895,7 @@ export function createSpeechToSpeechControls(
       return;
     }
 
+    lastTurnTextAt = Date.now();
     handlers.onFinalTranscript?.(trimmed);
     appendSdkTurn({ role: "user", content: trimmed });
     stt.clearTranscript();
@@ -1205,6 +1260,7 @@ export function createSpeechToSpeechControls(
     if (pausePlayback) {
       player.pauseKeepingPosition();
       bargeHold = true;
+      bargeHoldAt = Date.now();
       // With the recogniser already open, the user's first word ("stop")
       // was heard before the VAD reported speech: it counts. What was
       // heard before they began to speak does not.
@@ -1330,6 +1386,9 @@ export function createSpeechToSpeechControls(
     if (echoTimer) clearInterval(echoTimer);
     echoTimer = null;
     echoSuspected = false;
+    micFramesMissingSince = null;
+    lastMicFrameGap = null;
+    levelsLostToFrameGap = false;
     echoGuard?.clearLevels();
   };
 
@@ -1339,11 +1398,15 @@ export function createSpeechToSpeechControls(
    * (it has learnt nothing yet, or has nothing to compare).
    */
   const userIsSpeaking = (): boolean | null => {
+    echoGuardBlind = false;
     if (!echoGuard || !echoTimer || echoGuard.coupling() === null) return null;
     const over = echoGuard.userOverEcho();
     if (over !== null) {
       // Louder for 150 ms, measured over a window of 400.
       speechBeganAgoMs = 400;
+      echoGuardWhy = over
+        ? "the microphone was louder than the echo for 150 ms"
+        : "the microphone was not louder than the echo for 150 ms";
       return over;
     }
     // The assistant is silent at the moment. The room, and the VAD, are
@@ -1351,10 +1414,48 @@ export function createSpeechToSpeechControls(
     // after that is the user's.
     const quietFrom = outputHeardAt + echoGuard.lagMs() + ECHO_TAIL_MS;
     const now = Date.now();
-    if (now < quietFrom) return false;
+    if (now < quietFrom) {
+      if (levelsLostToFrameGap) {
+        // The levels went with the microphone's frames (a Bluetooth
+        // microphone delivers its sound in bursts). That says nothing
+        // about whose voice this is. "Not the user" here dropped a
+        // tester's loud word on a headset, where there is no echo at all
+        // (issue 30): the guard has no opinion until it can compare again.
+        echoGuardWhy =
+          "cannot tell: the microphone's frames had stopped coming, and too few have come since to compare with the assistant's level";
+        echoGuardBlind = true;
+        return null;
+      }
+      echoGuardWhy = `nothing to compare with: the assistant's level could not be set against the microphone's, and it sounded ${now - outputHeardAt} ms ago`;
+      return false;
+    }
     speechBeganAgoMs = now - quietFrom;
     // The VAD itself reports speech a frame or two short of minSpeechMs.
-    return (micVad?.getSpeechMsSince?.(quietFrom) ?? 0) >= minSpeechMs * 0.8;
+    const spoken = (micVad?.getSpeechMsSince?.(quietFrom) ?? 0) >= minSpeechMs * 0.8;
+    echoGuardWhy = spoken
+      ? "enough speech since the assistant's last words died away"
+      : "too little speech since the assistant's last words died away";
+    return spoken;
+  };
+
+  /**
+   * What the echo guard had to go on, for the line that says it ignored a
+   * sound. A result file must explain itself: on a Bluetooth headset the
+   * guard ignored a tester's loud word in 13 of 24 tries, and the line
+   * that said so gave no number (issue 30).
+   */
+  const echoGuardNumbers = (): string => {
+    if (!echoGuard) return "";
+    const n = echoGuard.numbers();
+    const dB = (value: number | null) => (value === null ? "not known" : `${value} dB`);
+    const now = Date.now();
+    const frames =
+      micFramesMissingSince !== null
+        ? `no microphone frames for ${now - micFramesMissingSince} ms`
+        : lastMicFrameGap
+          ? `microphone frames last missing for ${lastMicFrameGap.ms} ms, ${now - lastMicFrameGap.endedAt} ms ago`
+          : "microphone frames never missing";
+    return `${echoGuardWhy}; microphone ${dB(n.micDb)}, echo expected ${dB(n.echoDb)}, louder for ${n.louderForMs} ms, delay ${n.lagMs} ms, learnt from ${n.learntFrom} samples, ${n.samples} in this stretch; ${frames}`;
   };
 
   const echoTick = () => {
@@ -1370,15 +1471,25 @@ export function createSpeechToSpeechControls(
       // not silence: nothing can be learnt from it, and the two series are
       // no longer lined up.
       echoGuard!.clearLevels();
+      levelsLostToFrameGap = vadListeningActive;
+      if (vadListeningActive && micFramesMissingSince === null) micFramesMissingSince = now;
     } else {
+      if (micFramesMissingSince !== null) {
+        lastMicFrameGap = { ms: now - micFramesMissingSince, endedAt: now };
+        micFramesMissingSince = null;
+      }
       // Sampled through pauses too, so that the levels stay lined up in time.
       echoGuard!.sample(levels.mic, levels.out);
+      if (!echoGuard!.tooFewLevels()) levelsLostToFrameGap = false;
       if (echoGuard!.userOverEcho() === true) voiceEvidenceAt = now;
     }
 
     if (echoSuspected && !turnOpen && !micPaused && userIsSpeaking() === true) {
       echoSuspected = false;
-      log("[Echo guard] The user is speaking — taking it as speech", "info");
+      log(
+        `[Echo guard] The user is speaking — taking it as speech (${echoGuardNumbers()})`,
+        "info",
+      );
       // They began before now: the words heard since then are theirs.
       acceptVoiceStart(speechBeganAgoMs);
     }
@@ -1711,6 +1822,284 @@ export function createSpeechToSpeechControls(
     holdShortTurn();
   };
 
+  // -------------------------------------------------------------------
+  // The stop-word model (`stopWordModel`, an experiment). A small speech
+  // model in the page is given every short sound at the microphone and
+  // says which words are in it. It is slower to start than the voice
+  // detector and faster than the recogniser: its answer comes about half
+  // a second after a word ends.
+  //
+  // It acts in one case only. The voice detector has paused the reply for
+  // a sound and is waiting for the recogniser's words to rule on it; for
+  // a lone "stop" over the assistant's voice those words seldom come, and
+  // the reply would resume. If the model hears nothing but a stop word in
+  // that sound, the reply is stopped now. The turn stays open, and ends
+  // as any turn does. Every other hearing is only reported, so that what
+  // the model would have done can be counted before it is allowed to.
+  //
+  // With `quietMoment` there is a second case. No reply is in progress,
+  // and the model hears nothing but a stop word. The recogniser often
+  // writes nothing for one short word, and sometimes does not answer at
+  // all; the word would be lost. So it is kept as the text of the user's
+  // turn, to be used only if the recogniser has no words for that turn.
+  // -------------------------------------------------------------------
+
+  const reportStopWordModel = (event: StopWordModelEvent) => {
+    try {
+      handlers.onStopWordModel?.(event);
+    } catch (error) {
+      // Called from a promise: an error here would go unseen.
+      log(
+        `[Stop-word model] The app's onStopWordModel failed: ${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    }
+  };
+
+  const loadStopWordModel = () => {
+    if (!stopWordConfig) return;
+    if (stopWordState === "loading" || stopWordState === "ready") return;
+    const modelUrl =
+      typeof stopWordConfig.modelUrl === "string"
+        ? stopWordConfig.modelUrl.trim()
+        : "";
+    if (!stopWordConfig.model && !modelUrl) {
+      stopWordState = "failed";
+      const message = "No modelUrl was given: the library has no model address of its own.";
+      log(`[Stop-word model] ${message}`, "warning");
+      reportStopWordModel({ type: "state", state: "failed", message });
+      return;
+    }
+    const model = stopWordConfig.model ?? createVoskStopWordModel({ modelUrl });
+    stopWordModel = model;
+    stopWordState = "loading";
+    const began = Date.now();
+    log(
+      `[Stop-word model] Loading${stopWordConfig.model ? "" : ` from ${modelUrl}`} — the first time this downloads the model`,
+      "info",
+    );
+    reportStopWordModel({ type: "state", state: "loading" });
+    model.load().then(
+      () => {
+        // Destroyed while it was loading.
+        if (stopWordModel !== model) return;
+        stopWordState = "ready";
+        const ms = Date.now() - began;
+        log(
+          `[Stop-word model] Ready after ${ms} ms${stopWordConfig.act === false ? " — listening only: it will not stop a reply" : ""}`,
+          "info",
+        );
+        reportStopWordModel({ type: "state", state: "ready", ms });
+      },
+      (error) => {
+        if (stopWordModel !== model) return;
+        stopWordModel = null;
+        stopWordState = "failed";
+        const message = error instanceof Error ? error.message : String(error);
+        log(
+          `[Stop-word model] Could not be loaded; the conversation goes on without it: ${message}`,
+          "warning",
+        );
+        reportStopWordModel({ type: "state", state: "failed", message });
+        // The built-in one is made anew for the next try. A model of the
+        // app's own is asked to load again, so it is left as it is.
+        if (!stopWordConfig.model) {
+          try {
+            model.destroy();
+          } catch {
+            // Nothing was started.
+          }
+        }
+      },
+    );
+  };
+
+  const unloadStopWordModel = () => {
+    const model = stopWordModel;
+    stopWordModel = null;
+    stopWordState = "off";
+    stopWordChecking = false;
+    modelStopWord = null;
+    try {
+      model?.destroy();
+    } catch {
+      // Already gone.
+    }
+  };
+
+  /** The model heard nothing but a stop word in the sound the reply is paused for. */
+  const stopForModelWord = (word: string) => {
+    bargeHold = false;
+    bargeTranscriptBaseline = "";
+    // As for an interruption the recogniser confirms: everything the
+    // assistant had queued is out of date. The turn itself goes on, and
+    // the voice detector ends it; the user may be saying more.
+    discardAgentAudio(bargeQueuedBefore);
+    bargeQueuedBefore = 0;
+    announceBargeIn();
+    agentQueueAtVoiceStart = agentQueueSize();
+    modelStopWord = word;
+  };
+
+  /**
+   * `quietMoment`: the model heard nothing but a stop word, and no reply
+   * was in progress. `take`: what to do with it. "text": a turn is open,
+   * and the word is its text if the recogniser writes none. "turn": no
+   * turn is open (the voice detector called the sound too short, or the
+   * turn it opened has ended with nothing), so one is opened for it and
+   * ended as a short turn is.
+   */
+  const judgeQuietWord = (
+    sound: VadShortSound,
+    stopWord: string,
+  ): { take: "text" | "turn" | null; why: string } => {
+    const quiet = "no reply was in progress";
+    if (stopWordConfig?.quietMoment !== true) return { take: null, why: quiet };
+    if (lastTurnTextAt >= sound.startedAt) {
+      return {
+        take: null,
+        why: `${quiet}, and the app has had a turn's text since the sound began`,
+      };
+    }
+    if (withinEchoTail(sound.startedAt)) {
+      return {
+        take: null,
+        why: `${quiet}, and the sound began as the assistant's voice ended: as likely its echo`,
+      };
+    }
+    if (stopWord.split(" ").some((word) => assistantSaidLately(word))) {
+      return {
+        take: null,
+        why: `${quiet}, and the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms`,
+      };
+    }
+    const quietBefore = sound.quietBeforeMs ?? null;
+    if (quietBefore !== null && quietBefore < QUIET_WORD_ALONE_MS) {
+      return {
+        take: null,
+        why: `${quiet}, and other sound ended ${Math.round(quietBefore)} ms before it: as likely a piece of running talk as a word on its own`,
+      };
+    }
+    if (!turnOpen && !shouldAcceptVadSpeechStart()) {
+      return { take: null, why: `${quiet}, and a turn cannot begin now` };
+    }
+    if (stopWordConfig.act === false) {
+      // Last, so that a listening-only run counts the turns it would have taken.
+      return {
+        take: null,
+        why: "listening only: with the model on, this would have been taken as the user's turn",
+      };
+    }
+    return {
+      take: turnOpen ? "text" : "turn",
+      why: `${quiet}: it is the user's turn, unless the recogniser has words for it`,
+    };
+  };
+
+  /** Carries out what {@link judgeQuietWord} decided. */
+  const takeQuietWord = (
+    sound: VadShortSound,
+    stopWord: string,
+    take: "text" | "turn",
+  ) => {
+    if (take === "turn") {
+      // As for a short sound the recogniser has words for: the turn begins
+      // with the sound, and ends once the recogniser has been quiet for a
+      // moment. Its words, if it has any by then, are the turn's text.
+      acceptVoiceStart(Date.now() - sound.startedAt);
+      soundBeganAt = null;
+      if (!turnOpen) return;
+      modelStopWord = stopWord;
+      shortTurnOpen = true;
+      holdShortTurn();
+      return;
+    }
+    modelStopWord = stopWord;
+  };
+
+  const judgeModelHearing = (
+    sound: VadShortSound,
+    words: string[],
+    ms: number,
+  ) => {
+    const stopWord = loneStopWord(words, INTERRUPT_WORD_REPEATS);
+    const quietBefore = sound.quietBeforeMs ?? null;
+    let acted = false;
+    let take: "text" | "turn" | null = null;
+    let why: string;
+    if (!stopWord) {
+      why = words.length > 0 ? "not a stop word on its own" : "no word in the sound";
+    } else if (!conversationActive || !vadListeningActive || micPaused) {
+      why = "by then the conversation had stopped, or the microphone was paused";
+    } else if (!bargeHold) {
+      if (replyInProgress()) {
+        why = "the voice detector had not paused the reply for this sound, or had already ruled on it";
+      } else {
+        ({ take, why } = judgeQuietWord(sound, stopWord));
+      }
+    } else if (bargeHoldAt > sound.endedAt) {
+      why = "the reply is paused for a later sound";
+    } else if (stopWord.split(" ").some((word) => assistantSaidLately(word))) {
+      // Always, whatever the echo guard says: the model cannot tell whose
+      // voice it was any better than the recogniser can.
+      why = `the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms`;
+    } else if (stopWordConfig?.act === false) {
+      // Last, so that a listening-only run counts the stops it would have made.
+      why = "listening only: with the model on, the reply would have been stopped here";
+    } else {
+      acted = true;
+      why = "the voice detector had paused the reply for this sound";
+    }
+    const heard = words.length > 0 ? `"${words.join(" ")}"` : "No word";
+    log(
+      `[Stop-word model] ${heard} in a ${Math.round(sound.soundMs)} ms sound${quietBefore === null ? "" : `, ${Math.round(quietBefore)} ms after other sound`}, checked in ${ms} ms — ${acted ? `the reply is stopped: ${why}` : take ? `taken: ${why}` : `not acted on: ${why}`}`,
+      "info",
+    );
+    if (acted && stopWord) stopForModelWord(stopWord);
+    if (take && stopWord) takeQuietWord(sound, stopWord, take);
+    reportStopWordModel({
+      type: "heard",
+      words,
+      stopWord,
+      ms,
+      soundMs: sound.soundMs,
+      acted,
+      asTurn: take !== null,
+      quietBeforeMs: quietBefore,
+      why,
+    });
+  };
+
+  const onMicShortSound = (sound: VadShortSound) => {
+    const model = stopWordModel;
+    if (!model || stopWordState !== "ready") return;
+    if (!conversationActive || !vadListeningActive || micPaused) return;
+    if (stopWordChecking) {
+      log(
+        "[Stop-word model] A sound ended while the one before was still being checked — not checked",
+        "info",
+      );
+      return;
+    }
+    stopWordChecking = true;
+    const began = Date.now();
+    model.check(sound.audio).then(
+      (words) => {
+        if (stopWordModel !== model) return;
+        stopWordChecking = false;
+        judgeModelHearing(sound, words, Date.now() - began);
+      },
+      (error) => {
+        if (stopWordModel !== model) return;
+        stopWordChecking = false;
+        log(
+          `[Stop-word model] A sound could not be checked: ${error instanceof Error ? error.message : String(error)}`,
+          "warning",
+        );
+      },
+    );
+  };
+
   const onMicVadVoiceStart = (beganAgoMs?: number) => {
     if (shortTurnOpen && turnOpen && !micPaused) {
       // The VAD now hears the speaker whose turn began with a short sound.
@@ -1725,19 +2114,23 @@ export function createSpeechToSpeechControls(
     // final goes out first, with what the recogniser had reported.
     settlePendingFinal();
     echoSuspected = false;
-    if (
-      conversationActive &&
-      vadListeningActive &&
-      !turnOpen &&
-      !micPaused &&
-      userIsSpeaking() === false
-    ) {
+    const guardAsked = conversationActive && vadListeningActive && !turnOpen && !micPaused;
+    if (guardAsked && userIsSpeaking() === false) {
       // No louder than the assistant's own voice coming back: not the
       // user, as far as can be told. The VAD reports no second start while
       // this stretch of speech lasts, so the watch keeps looking.
       echoSuspected = true;
-      log("[Echo guard] Speech no louder than the assistant's echo — ignored", "info");
+      log(
+        `[Echo guard] Speech no louder than the assistant's echo — ignored (${echoGuardNumbers()})`,
+        "info",
+      );
       return;
+    }
+    if (guardAsked && echoGuardBlind) {
+      log(
+        `[Echo guard] Cannot tell after a gap in microphone frames — taking it as speech (${echoGuardNumbers()})`,
+        "info",
+      );
     }
     // Speech over a reply that the echo guard did not put down to the echo.
     if (player.isPlaying()) voiceEvidenceAt = Date.now();
@@ -1761,6 +2154,8 @@ export function createSpeechToSpeechControls(
     }
 
     bargeInAnnounced = false;
+    // A word the model stopped an earlier reply for belongs to that turn.
+    modelStopWord = null;
     agentQueueAtVoiceStart = agentQueueSize();
     recogniserDown = false;
     const alreadyListening = stt.isListeningActive();
@@ -1828,9 +2223,11 @@ export function createSpeechToSpeechControls(
       // the assistant was between two sentences when they began, so
       // nothing was sounding and no interrupt was started.
       const heard = textAfter(stt.getFullTranscript(), turnBaseline);
-      const interrupts = smartBargeIn
-        ? isRealInterrupt(heard)
-        : spokenWords(heard).length > 0;
+      // A reply the stop-word model stopped during this turn was
+      // interrupted, whatever the recogniser has for it.
+      const interrupts =
+        modelStopWord !== null ||
+        (smartBargeIn ? isRealInterrupt(heard) : spokenWords(heard).length > 0);
       if (interrupts) {
         discardAgentAudio(0);
         if (!bargeInAnnounced) announceBargeIn();
@@ -1850,6 +2247,9 @@ export function createSpeechToSpeechControls(
       // final will come. Do not wait for one.
       holdPlaybackUntilFinal = false;
       turnOpen = false;
+      // A word the stop-word model heard for this turn goes with it, and
+      // is not left over for a later sound.
+      modelStopWord = null;
       internalSpeechState.setSpeaking(false);
       listenAheadIfWaiting();
       return;
@@ -1870,6 +2270,13 @@ export function createSpeechToSpeechControls(
     listenAheadIfWaiting();
   };
 
+  if (stsConfig.stopWordModel && !stopWordConfig) {
+    log(
+      "[Stop-word model] Not used: it needs `vad` mode with `bargeIn` on",
+      "warning",
+    );
+  }
+
   if (!manualMode) {
     try {
       if (!micVad) {
@@ -1881,6 +2288,8 @@ export function createSpeechToSpeechControls(
         micVad.onVoiceStop(onMicVadVoiceStop),
         // Optional: a stand-in VAD in a test or an app need not have it.
         micVad.onSoundStart?.(onMicVadSoundStart) ?? (() => {}),
+        (stopWordConfig ? micVad.onShortSound?.(onMicShortSound) : null) ??
+          (() => {}),
         micVad.onVoiceMisfire(() => {
           echoSuspected = false;
           lastSoundAt = Date.now();
@@ -1920,6 +2329,8 @@ export function createSpeechToSpeechControls(
           }
           soundBeganAt = null;
           log("[VAD] Misfire (utterance too short) — resetting STT", "warning");
+          const modelWord = modelStopWord;
+          modelStopWord = null;
           holdPlaybackUntilFinal = false;
           internalSpeechState.setSpeaking(false);
           handlers.onSpeakingChange?.(false);
@@ -1929,6 +2340,13 @@ export function createSpeechToSpeechControls(
             stt.stop();
             suppressFinalTranscript = false;
             stt.clearTranscript();
+          }
+          if (modelWord) {
+            // The stop-word model has stopped the reply for this sound:
+            // the turn is not thrown away, its text is the word.
+            lastTurnTextAt = Date.now();
+            handlers.onFinalTranscript?.(modelWord);
+            appendSdkTurn({ role: "user", content: modelWord });
           }
         }),
         micVad.onError((failure) => {
@@ -1953,6 +2371,12 @@ export function createSpeechToSpeechControls(
           handlers.onError?.(failure);
         }),
       );
+      if (stopWordConfig && typeof micVad.onShortSound !== "function") {
+        log(
+          "[Stop-word model] Not used: this voice detector does not report short sounds",
+          "warning",
+        );
+      }
     } catch (error) {
       vadUnavailable = describeVadFailure(error);
       log(vadUnavailable.message, "error");
@@ -1990,6 +2414,7 @@ export function createSpeechToSpeechControls(
     listenAheadIdle = false;
     turnBaseline = "";
     waitingHeard = [];
+    modelStopWord = null;
     clearListenAheadTimers();
     stopEchoWatch();
   };
@@ -2023,6 +2448,8 @@ export function createSpeechToSpeechControls(
       internalSpeechState.setSpeaking(false);
       // Called again on a conversation that is already listening.
       listenAheadIfWaiting();
+      // Not waited for: the conversation starts without it.
+      loadStopWordModel();
       log(
         manualMode
           ? "[Manual] Conversation session open — no mic until startTranscription()"
@@ -2203,6 +2630,7 @@ export function createSpeechToSpeechControls(
       suppressFinalTranscript = false;
       ownPlayingListener?.();
       teardownVad();
+      unloadStopWordModel();
       stt.destroy();
       speechRuntime.stt = null;
       // A reply still being synthesised must not be queued afterwards.

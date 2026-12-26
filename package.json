@@ -119,6 +119,7 @@
     "jsdom": "^31.3.0",
     "onnxruntime-web": "^1.22.0",
     "react": "^19.2.0",
+    "react-dom": "^19.3.1",
     "rimraf": "^5.0.5",
     "tsup": "^8.0.0",
     "typescript": "^5.4.0",
@@ -127,6 +128,7 @@
   },
   "dependencies": {
     "@realtimex/piper-tts-web": "^1.0.0",
-    "@ricky0123/vad-web": "^0.0.30"
+    "@ricky0123/vad-web": "^0.0.30",
+    "vosk-browser": "0.0.8"
   }
 }

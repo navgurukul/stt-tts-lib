@@ -33,10 +33,12 @@
       <label>
         The assistant's voice comes out of
         <select id="output">
+          <option value="" selected disabled>choose one</option>
           <option value="loudspeakers">the loudspeakers</option>
           <option value="headset">a headset or earphones</option>
         </select>
       </label>
+      <p id="output-missing" role="alert" hidden>Choose where the assistant's voice comes out first.</p>
       <button id="start">Start</button>
     </div>
     <div id="stage" hidden>

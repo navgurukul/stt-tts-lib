@@ -2,5 +2,7 @@ node_modules/
 dist/
 public/ort/
 public/vad/
+# A copy of the stop-word model, for trying it without the network
+public/models/
 *.log
 .DS_Store

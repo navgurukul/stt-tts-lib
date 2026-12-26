@@ -35,6 +35,16 @@ export type {
   VadShortSound,
 } from "./vad-controller.js";
 
+export {
+  createVoskStopWordModel,
+  loneStopWord,
+  STOP_WORD_MODEL_WORDS,
+} from "./stop-word-model.js";
+export type {
+  StopWordModel,
+  VoskStopWordModelOptions,
+} from "./stop-word-model.js";
+
 export { STTLogic } from "./stt-logic.js";
 export type {
   STTLogicOptions,

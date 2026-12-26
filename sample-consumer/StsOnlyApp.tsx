@@ -7,6 +7,7 @@ import { runStsAgentTurn, type ChatTurn } from "./lib/stsAgentTurn";
 import { normalizeNvidiaApiEndpoint } from "./lib/stsAgentTurn";
 import {
   probeLlmProxy,
+  describeStopWordModel,
   describeTryForm,
   toSpeechToSpeechInitConfig,
   type StsInitForm,
@@ -41,6 +42,7 @@ function StsOnlyDemo() {
   const [manualAwaitingResume, setManualAwaitingResume] = useState(false);
   const [aiResponse, setAiResponse] = useState("");
   const [statusLine, setStatusLine] = useState("Not initialized");
+  const [stopWordModelStatus, setStopWordModelStatus] = useState("");
   const [queueSize, setQueueSize] = useState(0);
 
   /** The failure reported while the last startTranscription() was running. */
@@ -55,6 +57,9 @@ function StsOnlyDemo() {
     onBargeIn: () => {
       agentAbortRef.current?.abort();
       log("Barge-in — aborted the agent reply", "info");
+    },
+    onStopWordModel: (event) => {
+      setStopWordModelStatus(describeStopWordModel(event));
     },
     onError: (error) => {
       // Kept for startStsTranscription, which explains it to the user.
@@ -219,6 +224,7 @@ function StsOnlyDemo() {
     agentAbortRef.current?.abort();
     sts.destroy();
     setManualAwaitingResume(false);
+    setStopWordModelStatus("");
     setStatusLine("Not initialized");
     log("🧪 Session ended. Change a setting, then initialize again", "info");
   }, [log, sts.destroy]);
@@ -311,6 +317,7 @@ function StsOnlyDemo() {
         onStartTranscription={startTranscription}
         onPauseTranscription={pauseTranscription}
         onResumeTranscription={resumeTranscription}
+        stopWordModelStatus={stopWordModelStatus}
       />
 
       <LogPanel />

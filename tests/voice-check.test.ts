@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  ECHO_BLIND_LOG,
+  ECHO_IGNORED_LOG,
   heardThePrompt,
   lastAttempts,
+  modelHearings,
   sayings,
   pcm16Base64,
   scorecard,
@@ -11,6 +14,7 @@ import {
   scriptFor,
   stepsOf,
   STOP_QUESTION,
+  tapRecogniser,
   toMarkdown,
   TOO_SHORT_LOG,
   toText,
@@ -560,6 +564,30 @@ describe("voice check: the scorecard", () => {
     expect(scorecard(groups, [rows[1]]).some((l) => l.text.includes("too short"))).toBe(false);
   });
 
+  it("says in how many tries with no reaction the echo guard ignored speech after the cue", () => {
+    const ignored = `1250 log ${ECHO_IGNORED_LOG} — ignored (the microphone was not louder than the echo for 150 ms; microphone -12 dB)`;
+    const rows = [
+      row(3, "stop", 1, "no reaction", { timeline: ["0 cue", ignored] }),
+      // Before the cue it was the assistant's own voice, as it should be.
+      row(3, "stop", 2, "no reaction", { timeline: [ignored.replace("1250", "-400"), "0 cue"] }),
+      row(3, "stop", 3, "stopped", { timeline: ["0 cue", ignored] }),
+    ];
+    expect(scorecard(groups, rows).find((l) => l.text.includes("the echo guard ignored"))!.result).toBe("1");
+    expect(scorecard(groups, [rows[1]]).some((l) => l.text.includes("the echo guard ignored"))).toBe(false);
+  });
+
+  it("says in how many tries the echo guard could not tell after a gap in microphone frames", () => {
+    const blind = `1250 log ${ECHO_BLIND_LOG} — taking it as speech (cannot tell: the microphone's frames had stopped coming)`;
+    const rows = [
+      row(3, "stop", 1, "stopped", { timeline: ["0 cue", blind] }),
+      row(3, "stop", 2, "no reaction", { timeline: ["0 cue", blind] }),
+      // Before the cue it was not the tester's word.
+      row(3, "stop", 3, "stopped", { timeline: [blind.replace("1250", "-400"), "0 cue"] }),
+    ];
+    expect(scorecard(groups, rows).find((l) => l.text.includes("could not tell after a gap"))!.result).toBe("2");
+    expect(scorecard(groups, [rows[2]]).some((l) => l.text.includes("could not tell after a gap"))).toBe(false);
+  });
+
   it("says in how many tries other sound was at the microphone, and how many of those went wrong", () => {
     const rows = [
       row(1, "quiet", 1, "delivered with its first word"),
@@ -587,6 +615,62 @@ describe("voice check: the scorecard", () => {
     const before = row(3, "stop", 3, "no reaction", { timeline: ["-700 short-sound 200 ms", "0 cue"] });
     const line = scorecard(groups, [quiet, heard, before]).find((l) => l.text.includes("a short sound was at the microphone"))!;
     expect(line.result).toBe("1");
+  });
+
+  it("says what the stop-word model heard, only in a run that had it on", () => {
+    const model = (at: number, words: string, acted: boolean) =>
+      `${at} log [Stop-word model] "${words}" in a 300 ms sound, checked in 150 ms — ${acted ? "the reply is stopped: the voice detector had paused the reply for this sound" : "not acted on: listening only"}`;
+    const rows = [
+      row(3, "stop", 1, "stopped", { say: "Stop", timeline: ["0 cue", model(1500, "stop", true)] }),
+      row(3, "stop", 2, "paused and carried on", { say: "Wait", timeline: ["0 cue", model(1400, "wait", false)] }),
+      // Another word than the one said, a word from before the cue, and a sound that was no stop word.
+      row(3, "stop", 3, "no reaction", { say: "No", timeline: [model(-900, "no", true), "0 cue", model(1300, "stop", true)] }),
+      row(3, "stop", 4, "no reaction", { say: "No", timeline: ["0 cue", model(1300, "no [unk]", false)] }),
+    ];
+    const lines = scorecard(groups, rows);
+    expect(lines.find((l) => l.text.includes("heard the word that was said"))!.result).toBe("2 of 4");
+    expect(lines.find((l) => l.text.includes("and stopped the reply for it"))!.result).toBe("1 of 4");
+
+    expect(modelHearings(rows[2].timeline)).toEqual([{ words: ["stop"], acted: true, asTurn: false }]);
+    const off = [row(3, "stop", 1, "no reaction", { say: "Stop", timeline: ["0 cue", "900 log [Barge-in] Paused audio"] })];
+    expect(scorecard(groups, off).some((l) => l.text.includes("stop-word model"))).toBe(false);
+  });
+
+  it("says what the stop-word model made of a word in a quiet moment", () => {
+    const model = (at: number, words: string, what: string) => `${at} log [Stop-word model] "${words}" in a 300 ms sound, checked in 150 ms — ${what}`;
+    const taken = "taken: no reply was in progress: it is the user's turn, unless the recogniser has words for it";
+    const rows = [
+      row(7, "quiet", 1, "delivered with its first word", { say: "Stop", timeline: ["0 cue", model(1500, "stop", taken)] }),
+      row(7, "quiet", 2, "Chrome wrote nothing like it", { say: "Wait", timeline: ["0 cue", model(1400, "wait", "not acted on: no reply was in progress")] }),
+      row(7, "quiet", 3, "Chrome wrote nothing like it", { say: "No", timeline: ["0 cue", model(1300, "not", "not acted on: not a stop word on its own")] }),
+    ];
+    const lines = scorecard(scriptFor("en-US"), rows).filter((l) => l.group === 7);
+    expect(lines.find((l) => l.text.includes("heard the word that was said"))!.result).toBe("2 of 3");
+    expect(lines.find((l) => l.text.includes("took it for the turn"))!.result).toBe("1 of 3");
+    expect(lines.find((l) => l.text.includes("and it reached the app"))!.result).toBe("1 of 3");
+    expect(modelHearings(rows[0].timeline)).toEqual([{ words: ["stop"], acted: false, asTurn: true }]);
+    expect(lines.find((l) => l.text.includes("a turn nobody meant"))!.result).toBe("0 of 3");
+    // Said at 0 too, when `quietMoment` was on; not in a run without it.
+    expect(lines.find((l) => l.text.includes("other sound had just ended"))!.result).toBe("0 of 3");
+    const without = scorecard(scriptFor("en-US"), rows.slice(1));
+    expect(without.some((l) => l.text.includes("other sound had just ended") || l.text.includes("a turn nobody meant"))).toBe(false);
+  });
+
+  it("counts the turns the stop-word model took that nobody meant, and the words it left alone", () => {
+    // The line the library writes now: it says how long it had been quiet before the sound.
+    const model = (at: number, words: string, what: string) => `${at} log [Stop-word model] "${words}" in a 256 ms sound, 420 ms after other sound, checked in 150 ms — ${what}`;
+    const taken = "taken: no reply was in progress: it is the user's turn, unless the recogniser has words for it";
+    const left = "not acted on: no reply was in progress, and other sound ended 420 ms before it: as likely a piece of running talk as a word on its own";
+    const rows = [
+      row(7, "quiet", 1, "Chrome wrote nothing like it", { say: "Stop", timeline: ["0 cue", model(1050, "no", taken)] }),
+      row(7, "quiet", 2, "delivered with its first word", { say: "Wait", timeline: ["0 cue", model(1400, "wait", taken)] }),
+      row(7, "quiet", 3, "Chrome wrote nothing like it", { say: "No", timeline: ["0 cue", model(1300, "no", left)] }),
+    ];
+    const lines = scorecard(scriptFor("en-US"), rows).filter((l) => l.group === 7);
+    expect(lines.find((l) => l.text.includes("a turn nobody meant"))!.result).toBe("1 of 3");
+    expect(lines.find((l) => l.text.includes("other sound had just ended"))!.result).toBe("1 of 3");
+    expect(lines.find((l) => l.text.includes("heard the word that was said"))!.result).toBe("2 of 3");
+    expect(lines.find((l) => l.text.includes("took it for the turn"))!.result).toBe("1 of 3");
   });
 
   it("names the code a run was made on, when it is known", () => {
@@ -738,9 +822,92 @@ describe("voice check: the report", () => {
     expect(toMarkdown(info, lines)).not.toContain("computer voice");
   });
 
+  it("asks about headphones when the loudspeakers were chosen and the assistant was not at the microphone", () => {
+    const ask = 'Saved as "loudspeakers", but the assistant\'s voice did not reach the microphone (-74.3 dB). Was this run made with headphones?';
+    const quiet = { ...info, echoDb: -74.3 };
+    expect(toText(quiet, lines).split("\n")[4]).toBe(ask);
+    expect(toMarkdown(quiet, lines)).toContain(`**${ask}**`);
+    // The quietest run over loudspeakers so far, a run with a headset, and one without a measurement.
+    for (const fine of [{ ...info, echoDb: -67.4 }, { ...quiet, output: "headset" }, { ...info, echoDb: null }]) {
+      expect(toText(fine, lines)).not.toContain("headphones");
+      expect(toMarkdown(fine, lines)).not.toContain("headphones");
+    }
+  });
+
   it("says that a line has no bar yet, and marks nothing", () => {
     const twice = [...lines, { group: 6, text: "Stop words said twice that stopped the assistant", result: "0 of 6", bar: "none yet", belowBar: null }];
     expect(toText(info, twice)).toContain("Stop words said twice that stopped the assistant   0 of 6   proposed bar: none yet\n");
     expect(toMarkdown(info, twice)).toContain("| **Stop words said twice that stopped the assistant** | 0 of 6 | none yet |  |");
+  });
+});
+
+describe("voice check: what a replaced recogniser still sends", () => {
+  class FakeRecogniser extends EventTarget {
+    startedWith: unknown[] | null = null;
+    refuses = false;
+    start(...args: unknown[]) {
+      if (this.refuses) throw new Error("InvalidStateError");
+      this.startedWith = args;
+    }
+    says(text: string) {
+      this.dispatchEvent(Object.assign(new Event("result"), { results: [{ isFinal: true, 0: { transcript: text } }] }));
+    }
+    fails(error: string) {
+      this.dispatchEvent(Object.assign(new Event("error"), { error }));
+    }
+  }
+  const tap = () => {
+    const events: TryEvent[] = [];
+    let clock = 0;
+    const Tapped = tapRecogniser(FakeRecogniser, (type, text) => events.push(at((clock += 100), type, text))) as unknown as new () => FakeRecogniser;
+    return { events, Tapped };
+  };
+
+  it("keeps its late words out of the try that is running by then", () => {
+    const { events, Tapped } = tap();
+    const old = new Tapped();
+    old.start();
+    const current = new Tapped();
+    current.start();
+    current.dispatchEvent(new Event("start"));
+    old.dispatchEvent(new Event("speechstart"));
+    old.says("wait");
+    expect(events.map((e) => e.type)).toEqual(["chrome-start", "chrome-late-speechstart", "chrome-late-result"]);
+    const row = judge(step("quiet", "Wait", 7), events);
+    expect(row.chromeWrote).toBe("");
+    expect(row.outcome).toBe("Chrome wrote nothing like it");
+    // Still there for whoever reads the try.
+    expect(row.timeline.at(-1)).toBe("300 chrome-late-result [final] wait");
+  });
+
+  it("still counts the words of the recogniser in use, and hands its microphone track on", () => {
+    const { events, Tapped } = tap();
+    new Tapped().start();
+    const current = new Tapped();
+    const track = {};
+    current.start(track);
+    expect(current.startedWith).toEqual([track]);
+    current.says("wait");
+    expect(judge(step("quiet", "Wait", 7), events).chromeWrote).toBe("wait");
+  });
+
+  it("does not take a recogniser for replaced by one that is only made, or could not start", () => {
+    const { events, Tapped } = tap();
+    const inUse = new Tapped();
+    inUse.start();
+    const other = new Tapped();
+    other.refuses = true;
+    expect(() => other.start()).toThrow();
+    inUse.says("stop");
+    expect(events.map((e) => e.type)).toEqual(["chrome-result"]);
+  });
+
+  it("leaves out a try with an error, whichever recogniser reports it", () => {
+    const { events, Tapped } = tap();
+    const old = new Tapped();
+    old.start();
+    new Tapped().start();
+    old.fails("network");
+    expect(judge(step("quiet", "Wait", 7), events).outcome).toBe("invalid");
   });
 });

@@ -61,6 +61,8 @@ If you measure any of these on a real browser, change the default and say how yo
 
 The echo scenario is harsher than a laptop, where the browser cancels most of the echo, and it is not the same as one.
 
+With the stop-word model on (`--sts='{"stopWordModel":{"modelUrl":"..."}}'`), every try waits for the model, each row records what the model heard (`modelHeard`), and the summary gains two lines per scenario: the tries in which it heard a lone stop word, and those in which it stopped the reply. In every scenario but `stop-word`, and `interrupt` where a sentence begins with a stop word, a stopped reply is a false stop. With `"act":false` the second line counts the replies it would have stopped.
+
 A `turn` is scored on every final transcript of its session joined together, so a turn delivered in two parts has lost no words; `finals` says how many parts it came in.
 
 Computer voices are easy for the voice detector: they are clear, evenly loud and slow. A maintainer's real-microphone run found the detector missing or confirming late on quick human speech in cases where this bench showed no loss. Read a clean `turn` score as "the logic is right when the detector hears the speech", not as "a person will be heard". The `short` scenario covers one of those cases; the others need a person's voice (see `npm run bench:room` from pull request 10, and the checks each pull request lists).
@@ -192,12 +194,13 @@ Your voice is personal data and this repository is public. So:
 - The files stay on your machine. The tool sends nothing anywhere. `bench/results/` is ignored by git; never commit a file from it.
 - Other people in the room may be on the files. Listen to them before you send any to anybody.
 - If you are asked for them: they go to one private folder that the project's owner keeps for the maintainers. Never an issue, a pull request, the wiki or a chat channel. You can say no, and you can ask for them to be deleted later.
+- The folder holds one run. If you use a label again, the earlier run's sound is moved to `audio-<label>-earlier-<time>/` beside it; delete that when you no longer need it.
 - Use a label that is a code, not your name.
 - The result file (`voice-<label>.json`) holds the names of the files and none of their sound.
 
 Part 7 is a control for part 3 and runs only when you name it (`--only=7`): the same three words, with the assistant silent. If Chrome writes them there and not over the assistant, it is speaking over the assistant that loses them, not their being short.
 
-Every try's timeline notes each short sound at the microphone (`short-sound 288 ms`), saved or not. Under "no reaction" the scorecard says in how many tries one came after the cue: the detector's model heard something, and the library did nothing with it.
+Every try's timeline notes each short sound at the microphone (`short-sound 288 ms`), saved or not. Under "no reaction" the scorecard says in how many tries one came after the cue: the detector's model heard something, and the library did nothing with it. It also says in how many the echo guard ignored speech after the cue (`the echo guard ignored speech after the cue`): the detector called the word speech and the guard took it for the assistant's own voice. The guard's line in the timeline gives the numbers it went by. A further line counts the tries in which the guard could not tell whose voice it was, its levels gone with a gap in the microphone's frames, and let the word through (`the echo guard could not tell after a gap in microphone frames`).
 
 Before you run it:
 
@@ -236,6 +239,7 @@ How a try is judged:
 - Your Y or N is compared with one thing only: whether the library confirmed an interruption, which ends the reply for good. A reply that paused and carried on was not interrupted, so N is the answer that agrees.
 - For the misses, the scorecard says in how many Chrome never wrote the word down. That separates "the recogniser did not hear it" from "the library had the word and did not act".
 - A small word counts only when it registered somewhere (Chrome wrote it, or the reply paused). Silence does not pass for "carried on".
+- Words that arrive late from a recogniser the library has already replaced do not count for the try that is running by then. They stay in its timeline as `chrome-late-result`. Result files made before this change have them under "Chrome wrote" of that try.
 - A try is left out, with the reason, when the library or Chrome reported an error, the tab was not in front, or the assistant was not audible at the cue. A try is never left out because the microphone looked quiet: the browser's echo canceller can take a real voice out of the stream, and that is a result, not a mistake of the tester's.
 - Words are compared without case or punctuation, digits as words, and a few spellings count as the same word ("know" for "no"). That list is reasoned, not measured: add to it when a run shows another spelling.
 
@@ -244,6 +248,7 @@ Reading the scorecard:
 - **A stop that came late is not a stop.** When the reply paused, carried on, and was stopped only then (Chrome wrote the word late), the try is listed as "stopped only after it had carried on for a moment" and does not count for its line. Until the evening of 21 December the page could not see a reply carrying on: the library does that by itself, and the page waited for a call that never comes. So no result file made before then has a "resume" in it, and a late stop in one was counted as a stop. One such try is known: in a second tester's rerun of 21 December the line says 5 of 12 where it should say 4 of 12, and the tester's own "no" for that try was the right answer. Scoring an old file again now gets it right, from the second pause.
 - **What counts as a second sound in a quiet answer (parts 1 and 7).** After the cue, only a stretch within 12 dB of the loudest one. The sound check can measure you far under your later level, and small room sounds were then counted as you speaking again: in two runs of 23 December one word was counted as 2 to 5 sounds in 15 of 24 tries, and is now in 1. A sound before the cue still counts however soft it is, so the line below can still read high. Over the assistant (parts 3 to 6) nothing is left out: there a soft first saying must count, or the louder second one would earn a hit. Result files made before this change keep the old count.
 - **"Tries with other sound at the microphone"** counts tries in which something sounded that cannot be the phrase: a stretch at your level that began before the cue; in a quiet answer, more stretches than the phrase has words; in part 2, any stretch at all. It says how many of those tries went wrong. Somebody talking nearby, a door, a notification. The tries still count: the line is there so that a block of misses is not read as the library's fault before the room has been looked at. Needs the loudness readings.
+- **"Was this run made with headphones?"** appears under the heading when the run is saved as "loudspeakers" and the assistant was under -70 dB at the microphone in the sound check. The lowest reading over loudspeakers so far is -67 dB and the one with headphones -74 dB, so the line asks and changes no count. The page no longer has "the loudspeakers" chosen when it opens: Start waits until you have chosen. In a result file made before this change, "loudspeakers" may only mean that nobody changed it.
 - **The heading names the code**: the commit the run was made on, with "+changes" when files were changed and not committed. Two runs on different commits are not one sample.
 - It gives counts beside a proposed bar and marks a line that misses it. A part without a bar says "none yet" and is never marked. It gives no verdict on the run and always exits 0. On 4 to 12 tries a line near its bar changes sides from one run to the next by chance. The bars are proposals until the team has agreed them and a few runs exist.
 - "Cue to the assistant going quiet" includes your reaction time, so compare it between builds on one person, not between people.
@@ -254,10 +259,24 @@ Comparing two settings: run it twice on this branch with the same person, machin
 
 Comparing two builds is harder. The four files (`bench/voice.html`, `voice.ts`, `voice.mjs`, `voice-check.ts`) need `bench/browser.mjs` and the player of pull request 10, so the oldest branch they can be copied onto is `feat/shared-microphone`. That branch does not have the fix for the voice's first download (pull request 12, on `main`), and this test starts Chrome with a profile of its own, so the voice may fail to load there with "No graph was found in the protobuf". This branch has `main` merged in for that reason.
 
+**With the stop-word model** (`stopWordModel`, an experiment; see the main README). Give it the address of the model file, and say the stop words as in any other run:
+
+```bash
+npm run bench:voice -- --yes --label=asha-model --only=3,7 --sts='{"stopWordModel":{"modelUrl":"https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz"}}'
+```
+
+That address is the copy the vosk-browser project serves (about 40 MB, downloaded once by the test's Chrome); any other copy the page may fetch will do. Each try waits until the model is ready (the first one for the download, at most two minutes). Add `"act":false` next to `modelUrl` for a run in which the model only listens. The scorecard then has two more lines for parts 3 and 6: in how many tries the model heard the word that was said, and in how many it stopped the reply for it. The try's timeline has a `[Stop-word model]` line for every short sound it checked. Run the same parts without `--sts` as well: the pair is the comparison.
+
+Checked so far only as a dry run (`--fakeMic` with a computer voice's "stop", headless Chrome 159, 22 December 2026): with the model the reply stopped in 3 of 3 tries, about 0.6 s after the detector paused it; without it, the same file paused the reply and it carried on in 3 of 3. A file for a microphone has no echo and no room, so this shows that the path works, not how well.
+
+With `"quietMoment":true` inside `stopWordModel`, part 7 (`--only=7`) is the part to run: the scorecard then says in how many tries the model heard the word said in a quiet moment, took it for the turn, and it reached the app. Two more lines count what it costs: tries in which it took a stop word that was not the one said (a turn nobody meant), and words it left alone because other sound had ended less than 0.7 s before them. Both are there, also at 0, once the model has taken or left alone a word in the run; without `quietMoment` they never are.
+
 Other switches: `--lang=hi-IN` asks for Hindi words (रुको, बस, नहीं; the assistant still speaks English; not yet run by anyone); `--voice=` another Piper voice; `--meters=0` opens no extra microphone stream for the loudness readings; `--timeout=40` (minutes). `--fakeMic=<wav>` starts Chrome with that file in place of the microphone, no sound out and nobody at the keys: it shows that the page runs and writes its files, and its numbers mean nothing.
+
+`--mic='{"echoCancellation":false}'` asks the browser for other microphone processing than the library does (it also takes `noiseSuppression` and `autoGainControl`), for every microphone the page opens. It is a test of the browser, not a library setting: the library always asks for all three. The scorecard says what was asked for and what the browser gave. It showed, on one Windows laptop with a computer voice, that echo cancellation is what takes a word said over the assistant down by about 20 dB, and that without it the assistant pauses itself in most tries.
 
 What it cannot tell you:
 
 - It is one person, one machine, one room. Say which when you quote a number.
 - It has been run by one person so far (20 Dec 2026, MacBook, built-in mic and speakers, twice). Until more runs exist, treat a surprising line as a possible fault of the test: the result file has the timeline of every try, and your Y and N answers are there to check it against.
-- The scoring (`bench/voice-check.ts`) has unit tests (`tests/voice-check.test.ts`). The page has none; it has been run end to end with `--fakeMic` only.
+- The scoring (`bench/voice-check.ts`) has unit tests (`tests/voice-check.test.ts`). The page has none; it has been run end to end with `--fakeMic` only. Give that switch a 16-bit WAV with a second or more of silence around the word; Chrome plays it round and round. If the loudness line says -120 dB, the file was not heard: on one Mac that was so in the dry runs of 22 December 2026, before the switch for it was added.

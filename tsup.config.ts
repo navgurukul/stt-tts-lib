@@ -27,6 +27,8 @@ export default defineConfig({
     'onnxruntime-web/wasm',
     '@ricky0123/vad-web',
     '@realtimex/piper-tts-web',
+    // Loaded with import() only when the stop-word model is turned on.
+    'vosk-browser',
   ],
   // Keep ORT/VAD as runtime imports so Vite consumers are not served a megabundle
   // with un-analyzable `import(url)` calls from onnxruntime-web.

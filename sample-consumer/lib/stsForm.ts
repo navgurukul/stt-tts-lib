@@ -1,4 +1,7 @@
-import type { SpeechToSpeechInitConfig } from "speech-to-speech";
+import type {
+  SpeechToSpeechInitConfig,
+  StopWordModelEvent,
+} from "speech-to-speech";
 import { normalizeNvidiaApiEndpoint } from "./stsAgentTurn";
 import { wasmConfigFromForm, type WasmFormConfig } from "./wasmPaths";
 
@@ -26,12 +29,38 @@ export type StsTryForm = {
   sharedMicrophone: TryChoice;
   /** `echoGuard`. */
   echoGuard: TryChoice;
+  /**
+   * `stopWordModel`, an experiment: a small speech model in the page that
+   * listens for "stop", "wait" and "no". `listen`: it reports what it
+   * hears and never stops a reply. Left out: off.
+   */
+  stopWordModel?: "off" | "listen" | "on";
+  /** Where the model file is fetched from. Empty: the address below. */
+  stopWordModelUrl?: string;
+  /**
+   * `stopWordModel.quietMoment`: a lone stop word the model hears while
+   * the assistant is silent becomes the user's turn when Chrome writes
+   * nothing for it. Left out: off.
+   */
+  stopWordQuietMoment?: boolean;
 };
+
+/**
+ * The demo's own choice, not the library's: the copy of Vosk's small
+ * English model that the vosk-browser project serves from its page (about
+ * 40 MB, fetched once and kept by the browser). An app should host the
+ * file itself; the library has no address of its own.
+ */
+export const DEMO_STOP_WORD_MODEL_URL =
+  "https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz";
 
 export const defaultTryForm: StsTryForm = {
   listenAhead: "default",
   sharedMicrophone: "default",
   echoGuard: "default",
+  stopWordModel: "off",
+  stopWordModelUrl: "",
+  stopWordQuietMoment: false,
 };
 
 function onOff(choice: TryChoice | undefined): boolean | undefined {
@@ -48,8 +77,39 @@ export function describeTryForm(tryOut: StsTryForm | undefined): string {
   return (
     `listen ahead: ${say(t.listenAhead)}, ` +
     `shared microphone: ${say(t.sharedMicrophone)}, ` +
-    `echo guard: ${say(t.echoGuard)}`
+    `echo guard: ${say(t.echoGuard)}, ` +
+    `stop-word model: ${
+      t.stopWordModel === "on"
+        ? "on"
+        : t.stopWordModel === "listen"
+          ? "listening only"
+          : "off"
+    }${
+      t.stopWordModel === "on" || t.stopWordModel === "listen"
+        ? `, also in a quiet moment: ${t.stopWordQuietMoment ? "on" : "off"}`
+        : ""
+    }`
   );
+}
+
+/** The stop-word model's last report, as one line under its switch. */
+export function describeStopWordModel(event: StopWordModelEvent): string {
+  if (event.type === "state") {
+    if (event.state === "loading") {
+      return "downloading or starting… (about 40 MB the first time)";
+    }
+    if (event.state === "ready") return `ready, loaded in ${event.ms ?? 0} ms`;
+    return `not available: ${event.message ?? "it could not be loaded"}`;
+  }
+  const heard =
+    event.words.length > 0 ? `“${event.words.join(" ")}”` : "no word";
+  return `ready. Last sound: ${heard}, checked in ${event.ms} ms, ${
+    event.acted
+      ? "the reply was stopped"
+      : event.asTurn
+        ? `taken (${event.why})`
+        : `not acted on (${event.why})`
+  }`;
 }
 
 export type StsInitForm = {
@@ -74,6 +134,15 @@ export function toSpeechToSpeechInitConfig(
     tryOut.listenAhead === "always" ? "always" : onOff(tryOut.listenAhead);
   const sharedMicrophone = onOff(tryOut.sharedMicrophone);
   const echoGuard = onOff(tryOut.echoGuard);
+  const stopWordModel =
+    tryOut.stopWordModel === "on" || tryOut.stopWordModel === "listen"
+      ? {
+          modelUrl:
+            tryOut.stopWordModelUrl?.trim() || DEMO_STOP_WORD_MODEL_URL,
+          ...(tryOut.stopWordModel === "listen" ? { act: false } : {}),
+          ...(tryOut.stopWordQuietMoment ? { quietMoment: true } : {}),
+        }
+      : undefined;
   return {
     stt: {
       mode: form.sttMode ?? "vad",
@@ -105,6 +174,8 @@ export function toSpeechToSpeechInitConfig(
     bargeIn: true,
     smartBargeIn: true,
     ...(echoGuard !== undefined ? { echoGuard } : {}),
+    // Off sets nothing: the model and its package are then never fetched.
+    ...(stopWordModel ? { stopWordModel } : {}),
   };
 }
 

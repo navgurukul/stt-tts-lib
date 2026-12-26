@@ -18,7 +18,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
 import { here, openPage, readArgs } from "./browser.mjs";
-import { audioFolder, saveClips } from "./voice-audio.mjs";
+import { audioFolder, saveClips, setAsideEarlierRun } from "./voice-audio.mjs";
 
 const args = readArgs();
 if (!args.yes) {
@@ -53,7 +53,7 @@ const git = (...gitArgs) => {
 };
 const commit = git("rev-parse", "--short", "HEAD");
 if (commit) query.set("code", git("status", "--porcelain", "--untracked-files=no") ? `${commit}+changes` : commit);
-for (const key of ["stt", "sts", "lang", "only", "tries", "voice", "meters"]) if (args[key]) query.set(key, args[key]);
+for (const key of ["stt", "sts", "mic", "lang", "only", "tries", "voice", "meters"]) if (args[key]) query.set(key, args[key]);
 // Only when typed. The label in the folder's name is the cleaned one, so the page and the runner name the same place.
 const keepAudio = Boolean(args["save-audio"]) && !["false", "0", "no"].includes(args["save-audio"]);
 if (keepAudio) query.set("saveAudio", "1");
@@ -67,7 +67,10 @@ if (args.fakeMic) {
     `--use-file-for-fake-audio-capture=${path.resolve(args.fakeMic)}`,
     "--mute-audio",
     "--disable-backgrounding-occluded-windows",
-    "--disable-features=CalculateNativeWinOcclusion",
+    // On a Mac, Chrome's separate audio process may not read the file, and the microphone is then silent without
+    // an error. With the audio in the browser's own process it is heard. Chrome takes only the last
+    // --disable-features, so both names are in one switch.
+    `--disable-features=CalculateNativeWinOcclusion${process.platform === "darwin" ? ",AudioServiceOutOfProcess" : ""}`,
   );
 }
 
@@ -120,6 +123,7 @@ if (args.robot) {
 const results = path.join(here, "results");
 const audioTo = keepAudio ? audioFolder(results, label) : null;
 let audioFiles = 0;
+let earlierRun;
 const save = (name, text) => {
   fs.mkdirSync(results, { recursive: true });
   fs.writeFileSync(path.join(results, name), text);
@@ -157,7 +161,11 @@ try {
       ),
     );
     // Taken out of the page as they come, so that a run that breaks off keeps what it had.
-    if (audioTo && state.audio > 0) audioFiles += saveClips(audioTo, JSON.parse(await evaluate("JSON.stringify(window.__voiceAudio.splice(0))"))).length;
+    if (audioTo && state.audio > 0) {
+      // Only once this run has sound of its own: a run that never starts leaves the earlier one where it was.
+      if (earlierRun === undefined) earlierRun = setAsideEarlierRun(audioTo);
+      audioFiles += saveClips(audioTo, JSON.parse(await evaluate("JSON.stringify(window.__voiceAudio.splice(0))"))).length;
+    }
     if (robot && state.say && state.say.n > said) {
       said = state.say.n;
       const text = state.say.text;
@@ -182,6 +190,7 @@ try {
   if (robot) console.log("A computer voice said the phrases. This finds faults before a person is asked; it is no person's run.\n");
   if (audioTo) {
     console.log(`The sound of each try: bench/results/${path.basename(audioTo)}/ (${audioFiles} files). It is on this machine only.`);
+    if (earlierRun) console.log(`An earlier run had the same label. Its sound is now in bench/results/${earlierRun}/.`);
     console.log("Listen to the files before you send any of them to anybody: another person in the room may be on them.\n");
   }
   console.log(`Every try: ${file}`);
