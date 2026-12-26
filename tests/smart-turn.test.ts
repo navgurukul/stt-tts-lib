@@ -118,7 +118,9 @@ function fakeSession(answer: () => unknown) {
   return {
     inputNames: ["input_features"],
     outputNames: ["logits"],
-    run: vi.fn(async () => ({ logits: { data: [answer()] } })),
+    run: vi.fn(async (_feeds: Record<string, { dims: number[]; data: Float32Array }>) => ({
+      logits: { data: [answer()] },
+    })),
     release: vi.fn(async () => {}),
   };
 }
