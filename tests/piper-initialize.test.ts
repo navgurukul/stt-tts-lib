@@ -41,6 +41,7 @@ vi.mock("../src/tts/voice-store", async (original) => ({
 
 import { setSpeechLogLevel } from "../src/internal/logger";
 import { TTSLogic } from "../src/tts/piper-synthesizer";
+import { VOICES_BASE } from "../src/tts/voice-source";
 
 const wasmPaths = { onnxWasm: "/ort/", piperData: "/piper.data", piperWasm: "/piper.wasm" };
 const tts = (voiceId: string, extra: Record<string, unknown> = {}) =>
@@ -77,8 +78,8 @@ describe("TTSLogic.initialize and the stored voice", () => {
     expect(sessions.options).toHaveLength(1);
     expect(logic.isReady()).toBe(true);
     expect(store.ensureVoiceStored.mock.calls[0][0]).toEqual({
-      modelUrl: "https://voices.test/en/amy.onnx",
-      configUrl: "https://voices.test/en/amy.onnx.json",
+      modelUrl: `${VOICES_BASE}/en/amy.onnx`,
+      configUrl: `${VOICES_BASE}/en/amy.onnx.json`,
     });
   });
 

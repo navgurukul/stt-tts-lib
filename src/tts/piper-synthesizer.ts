@@ -26,7 +26,7 @@
 
 import { globalSingleton } from "../internal/global-singleton.js";
 import { logger } from "../internal/logger.js";
-import { TtsSession, HF_BASE, PATH_MAP, WASM_BASE } from "@realtimex/piper-tts-web";
+import { TtsSession, PATH_MAP, WASM_BASE } from "@realtimex/piper-tts-web";
 import { AudioPlayer, sharedAudioPlayer, type QueuedAudioKind } from "./audio-player";
 import { ensureWasmCached, type WasmPaths } from "./wasm-cache.js";
 import {
@@ -35,6 +35,7 @@ import {
   removeStoredVoice,
   type VoiceFiles,
 } from "./voice-store.js";
+import { VOICES_BASE } from "./voice-source.js";
 import { decodePcmWav } from "./wav.js";
 
 /** Voices downloaded again on this page because the stored copy would not load. */
@@ -236,7 +237,7 @@ export class TTSLogic {
       };
       const path = (PATH_MAP as Record<string, string | undefined>)[voiceId];
       const files: VoiceFiles | null = path
-        ? { modelUrl: `${HF_BASE}/${path}`, configUrl: `${HF_BASE}/${path}.json` }
+        ? { modelUrl: `${VOICES_BASE}/${path}`, configUrl: `${VOICES_BASE}/${path}.json` }
         : null;
       // false: this browser cannot store the voice, so the session fetches it.
       const stored = files ? await ensureVoiceStored(files, report) : false;
