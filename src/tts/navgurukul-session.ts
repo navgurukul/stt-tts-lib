@@ -36,19 +36,38 @@ async function download(url: string, what: string): Promise<Response> {
   return response;
 }
 
-/** The voice's espeak-ng data: about 1 MB, kept in the browser's cache. */
-async function loadSounds(url: string): Promise<ArrayBuffer> {
+async function keptSounds(url: string): Promise<ArrayBuffer | null> {
   try {
-    const cache = await caches.open(SOUNDS_CACHE);
-    const kept = await cache.match(url);
-    if (kept) return await kept.arrayBuffer();
-    const response = await download(url, "voice's pronunciation data");
-    await cache.put(url, response.clone()).catch(() => undefined);
-    return await response.arrayBuffer();
+    const kept = await (await caches.open(SOUNDS_CACHE)).match(url);
+    return kept ? await kept.arrayBuffer() : null;
   } catch (error) {
-    logger.debug("[TTS] The browser's cache could not be used:", error);
-    return (await download(url, "voice's pronunciation data")).arrayBuffer();
+    logger.debug("[TTS] The browser's cache could not be read:", error);
+    return null;
   }
+}
+
+/**
+ * The voice's espeak-ng data (about 1 MB, kept in the browser's cache), started.
+ * Data is kept only once it has started, and a kept copy that does not start is
+ * downloaded again: otherwise one bad download would break the voice for good.
+ */
+async function loadPhonemizer(url: string): Promise<Phonemizer> {
+  const kept = await keptSounds(url);
+  if (kept) {
+    try {
+      return await Phonemizer.create(kept);
+    } catch (error) {
+      logger.warn("[TTS] The stored pronunciation data could not be used. Downloading it again:", error);
+    }
+  }
+  const data = await (await download(url, "voice's pronunciation data")).arrayBuffer();
+  const phonemizer = await Phonemizer.create(data);
+  try {
+    await (await caches.open(SOUNDS_CACHE)).put(url, new Response(data));
+  } catch (error) {
+    logger.debug("[TTS] The pronunciation data could not be kept:", error);
+  }
+  return phonemizer;
 }
 
 async function loadModel(voice: NavgurukulVoice, onProgress?: VoiceProgress) {
@@ -97,7 +116,7 @@ export class NavgurukulSession {
     const module = await import("onnxruntime-web");
     const ort = ((module as unknown as { default?: Ort }).default ?? module) as Ort;
     ort.env.wasm.wasmPaths = onnxWasm;
-    const phonemizer = loadSounds(voice.soundsUrl).then((data) => Phonemizer.create(data));
+    const phonemizer = loadPhonemizer(voice.soundsUrl);
     // Waited for below, after the model: do not report it as unhandled before then.
     phonemizer.catch(() => undefined);
 

@@ -82,6 +82,7 @@ vi.mock("../src/tts/voice-store", async (original) => ({
 import { setSpeechLogLevel } from "../src/internal/logger";
 import { DEFAULT_VOICE_ID, navgurukulVoice } from "../src/tts/navgurukul-voices";
 import { openNavgurukulSession, tidyForVoice } from "../src/tts/navgurukul-session";
+import { handleChunk, SimpleQueue } from "../src/tts/piper";
 import { TTSLogic } from "../src/tts/piper-synthesizer";
 import { decodePcmWav } from "../src/tts/wav";
 
@@ -215,5 +216,61 @@ describe("a NavGurukul voice", () => {
     seen.failNext = "No graph was found in the protobuf";
     await openNavgurukulSession(voice(), "/ort/");
     expect(fetched.filter((url) => url.endsWith(".onnx"))).toHaveLength(2);
+  });
+
+  describe("its pronunciation data in the browser's cache", () => {
+    let kept: Map<string, Response>;
+    beforeEach(() => {
+      kept = new Map();
+      vi.stubGlobal("caches", {
+        open: async () => ({
+          match: async (url: string) => kept.get(url)?.clone(),
+          put: async (url: string, response: Response) => void kept.set(url, response),
+        }),
+      });
+      return () => vi.stubGlobal("caches", undefined);
+    });
+    const downloads = () => fetched.filter((url) => url.endsWith(".bin")).length;
+
+    it("is kept after the first start and used at the next", async () => {
+      const v = voice();
+      await openNavgurukulSession(v, "/ort/");
+      expect(new Uint8Array(await kept.get(v.soundsUrl)!.clone().arrayBuffer())).toEqual(sounds());
+      // The next visit: another model address, so that the page's session is not reused.
+      await openNavgurukulSession({ ...v, modelUrl: voice().modelUrl }, "/ort/");
+      expect(downloads()).toBe(1);
+    });
+
+    it("is downloaded again, and replaced, when the kept copy is damaged", async () => {
+      const v = voice();
+      kept.set(v.soundsUrl, new Response("<html>Please sign in</html>"));
+      await openNavgurukulSession(v, "/ort/");
+      expect(downloads()).toBe(1);
+      expect(new Uint8Array(await kept.get(v.soundsUrl)!.arrayBuffer())).toEqual(sounds());
+    });
+
+    it("is not kept when what the server sent does not work", async () => {
+      const v = voice();
+      const normal = fetch;
+      vi.stubGlobal("fetch", async (url: string) =>
+        url.endsWith(".bin") ? new Response("<html>Please sign in</html>") : normal(url),
+      );
+      await expect(openNavgurukulSession(v, "/ort/")).rejects.toThrow();
+      expect(kept.size).toBe(0);
+      vi.stubGlobal("fetch", normal);
+      await expect(openNavgurukulSession(v, "/ort/")).resolves.toBeDefined();
+    });
+  });
+});
+
+describe("text that arrives in pieces", () => {
+  it("is spoken at each Hindi full stop, not only at the end", () => {
+    const queue = new SimpleQueue<string>();
+    const put = vi.spyOn(queue, "put");
+    const state = { buffer: "" };
+    handleChunk(state, "नमस्ते। आप कैसे", queue);
+    handleChunk(state, " हैं॥ मैं", queue);
+    expect(put.mock.calls.map(([sentence]) => sentence)).toEqual(["नमस्ते।", "आप कैसे हैं॥"]);
+    expect(state.buffer).toBe(" मैं");
   });
 });
