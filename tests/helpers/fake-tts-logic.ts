@@ -1,19 +1,23 @@
 /**
  * Stand-in for `TTSLogic`: no Piper, no download. A test can make the next
- * `initialize()` fail, or hold a `synthesize()` back until it says so.
+ * `initialize()` fail, or hold an `initialize()` or a `synthesize()` back
+ * until it says so.
  */
 export class FakeTTSLogic {
   static failNextInitialize = false;
   static spoken: string[] = [];
   static hold: Promise<void> | null = null;
+  static holdInitialize: Promise<void> | null = null;
 
   static reset(): void {
     FakeTTSLogic.failNextInitialize = false;
     FakeTTSLogic.spoken = [];
     FakeTTSLogic.hold = null;
+    FakeTTSLogic.holdInitialize = null;
   }
 
   async initialize(): Promise<void> {
+    await FakeTTSLogic.holdInitialize;
     if (FakeTTSLogic.failNextInitialize) {
       FakeTTSLogic.failNextInitialize = false;
       throw new Error("voice could not be loaded");

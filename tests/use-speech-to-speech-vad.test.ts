@@ -14,10 +14,14 @@ const detector = vi.hoisted(() => {
   class FakeMicVAD {
     static instances: FakeMicVAD[] = [];
     static failNextNew = false;
+    /** When set, loading the model waits for it. */
+    static hold: Promise<void> | null = null;
+    destroyed = false;
     listening = false;
     stream: unknown = null;
     constructor(readonly options: any) {}
     static async new(options: any) {
+      await FakeMicVAD.hold;
       if (FakeMicVAD.failNextNew) {
         FakeMicVAD.failNextNew = false;
         throw new Error("model could not be loaded");
@@ -35,6 +39,7 @@ const detector = vi.hoisted(() => {
       await this.options.pauseStream(this.stream);
     };
     destroy = async () => {
+      this.destroyed = true;
       if (this.listening) await this.pause();
     };
   }
@@ -105,6 +110,7 @@ beforeEach(() => {
   mic.prompt = null;
   detector.FakeMicVAD.instances = [];
   detector.FakeMicVAD.failNextNew = false;
+  detector.FakeMicVAD.hold = null;
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
     value: {
@@ -315,5 +321,121 @@ describe("useSpeechToSpeech with the voice detector", () => {
 
     expect(openTracks()).toBe(0);
     expect(speechRuntime.stt).toBeNull();
+  });
+});
+
+describe("useSpeechToSpeech, torn down while initialize() is loading", () => {
+  function gate() {
+    let open!: () => void;
+    const closed = new Promise<void>((resolve) => (open = resolve));
+    return { closed, open };
+  }
+  const recognisers = () => FakeSpeechRecognition.instances.length;
+
+  /** Starts `initialize()` and stops it while that part is loading. */
+  async function loading(part: "voice" | "detector") {
+    const { closed, open } = gate();
+    if (part === "voice") FakeTTSLogic.holdInitialize = closed;
+    else detector.FakeMicVAD.hold = closed;
+    const hook = renderHook(() => useSpeechToSpeech());
+    let initialized!: Promise<void>;
+    act(() => {
+      initialized = hook.current.initialize(config);
+    });
+    await settle();
+    expect(hook.current.initializing).toBe(true);
+    return { hook, initialized, open };
+  }
+
+  it.each(["voice", "detector"] as const)(
+    "destroy() while the %s loads: not ready, and nothing is left behind",
+    async (part) => {
+      const { hook, initialized, open } = await loading(part);
+      const before = recognisers();
+
+      act(() => hook.current.destroy());
+      expect(hook.current.initializing).toBe(false);
+      await act(async () => {
+        open();
+        await initialized;
+      });
+      await settle();
+
+      expect(hook.current.ready).toBe(false);
+      expect(hook.current.initializing).toBe(false);
+      expect(recognisers()).toBe(before);
+      expect(speechRuntime.stt).toBeNull();
+      expect(speechRuntime.vad).toBeNull();
+      expect(detector.FakeMicVAD.instances.every((d) => d.destroyed)).toBe(true);
+      await expect(hook.current.startConversation()).rejects.toThrow("not ready");
+      hook.unmount();
+    },
+  );
+
+  it.each(["voice", "detector"] as const)(
+    "unmounting while the %s loads leaves nothing behind",
+    async (part) => {
+      const { hook, initialized, open } = await loading(part);
+
+      hook.unmount();
+      await act(async () => {
+        open();
+        await initialized;
+      });
+      await settle();
+
+      expect(speechRuntime.stt).toBeNull();
+      expect(speechRuntime.vad).toBeNull();
+      expect(detector.FakeMicVAD.instances.every((d) => d.destroyed)).toBe(true);
+    },
+  );
+
+  it.each(["voice", "detector"] as const)(
+    "destroy() and a new initialize() while the %s loads: only the new one counts",
+    async (part) => {
+      const { hook, initialized, open } = await loading(part);
+      act(() => hook.current.destroy());
+
+      // The new one finishes first.
+      FakeTTSLogic.holdInitialize = null;
+      detector.FakeMicVAD.hold = null;
+      await act(() => hook.current.initialize(config));
+      expect(hook.current.ready).toBe(true);
+      const current = { stt: speechRuntime.stt, vad: speechRuntime.vad };
+      const kept = lastDetector();
+
+      await act(async () => {
+        open();
+        await initialized;
+      });
+      await settle();
+
+      expect(hook.current.ready).toBe(true);
+      expect(speechRuntime.stt).toBe(current.stt);
+      expect(speechRuntime.vad).toBe(current.vad);
+      expect(kept.destroyed).toBe(false);
+      expect(
+        detector.FakeMicVAD.instances.filter((d) => !d.destroyed),
+      ).toEqual([kept]);
+      await act(() => hook.current.startConversation());
+      await act(async () => {
+        expect(await hook.current.startTranscription()).toBe(true);
+      });
+      hook.unmount();
+    },
+  );
+
+  it("a load that fails after destroy() is not reported", async () => {
+    const { hook, initialized, open } = await loading("detector");
+    detector.FakeMicVAD.failNextNew = true;
+
+    act(() => hook.current.destroy());
+    await act(async () => {
+      open();
+      await expect(initialized).resolves.toBeUndefined();
+    });
+
+    expect(hook.current.ready).toBe(false);
+    hook.unmount();
   });
 });
