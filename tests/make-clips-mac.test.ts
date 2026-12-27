@@ -52,8 +52,12 @@ beforeEach(() => {
   delete process.env.STUB_SECONDS;
 });
 
-afterEach(() => {
+afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
+  // makeClips blocks while it runs. Without a pause between tests the worker
+  // cannot read vitest's answers, and after a minute vitest gives up on it
+  // (Timeout calling "onTaskUpdate") although every test passed.
+  await new Promise((resolve) => setImmediate(resolve));
 });
 
 describe("bench clips on macOS: the list", () => {
@@ -72,7 +76,7 @@ describe("bench clips on macOS: the list", () => {
 const SLOW = 60_000;
 
 describe("bench clips on macOS: making them", { timeout: SLOW }, () => {
-  it("writes every clip for both voices, and the assistant's for one", () => {
+  it("writes every clip for both voices and the assistant's for one, with the right call to say and no word timings", () => {
     const result = makeClips({ out: path.join(dir, "clips"), say, log: quiet });
     expect(result).toEqual({ made: 50, missing: [] });
     const entries = meta();
@@ -83,15 +87,11 @@ describe("bench clips on macOS: making them", { timeout: SLOW }, () => {
       expect(fs.existsSync(path.join(dir, "clips", entry.file))).toBe(true);
       expect(entry.id).toBe(entry.file.replace(".wav", ""));
     }
-  });
 
-  it("leaves word timings out, so the bench spreads the words itself", () => {
-    makeClips({ out: path.join(dir, "clips"), say, log: quiet });
-    expect(meta().every((entry) => !("words" in entry))).toBe(true);
-  });
+    // Leaves word timings out, so the bench spreads the words itself.
+    expect(entries.every((entry) => !("words" in entry))).toBe(true);
 
-  it("asks say for a 16 kHz, 16-bit WAV in the chosen voice, the text as one argument", () => {
-    makeClips({ out: path.join(dir, "clips"), say, log: quiet });
+    // Asks say for a 16 kHz, 16-bit WAV in the chosen voice, the text as one argument.
     const call = calls().find((args) => args.includes("Wait, I have a question about that."))!;
     expect(call.slice(0, 2)).toEqual(["-v", "Daniel"]);
     expect(call).toContain("--file-format=WAVE");
@@ -189,7 +189,7 @@ describe("bench clips on macOS: making them", { timeout: SLOW }, () => {
   });
 });
 
-describe("bench clips on macOS: reading what say gives back", () => {
+describe("bench clips on macOS: reading what say gives back", { timeout: SLOW }, () => {
   it("reads a WAV header past the chunk say puts before the sound", () => {
     makeClips({ out: path.join(dir, "clips"), say, voices: { f: "Samantha" }, log: quiet });
     const info = wavInfo(fs.readFileSync(path.join(dir, "clips", "t5_f.wav")));
