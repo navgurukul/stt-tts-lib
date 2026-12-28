@@ -12,6 +12,7 @@
  */
 
 import { logger } from "../internal/logger.js";
+import { downloadFile } from "./download.js";
 
 const FOLDER = "piper";
 
@@ -120,39 +121,6 @@ export async function removeStoredVoice(files: VoiceFiles): Promise<void> {
   }
 }
 
-async function fetchAll(
-  url: string,
-  what: string,
-  onProgress?: VoiceProgress,
-  checkLength = false,
-): Promise<Blob> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Could not download the ${what}: the server answered ${response.status}`);
-  }
-  const total = Number(response.headers.get("Content-Length") ?? 0) || 0;
-  const reader = response.body?.getReader();
-  if (!reader) {
-    const blob = await response.blob();
-    onProgress?.(blob.size, total);
-    return blob;
-  }
-  const chunks: BlobPart[] = [];
-  let loaded = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    loaded += value.length;
-    onProgress?.(loaded, total);
-  }
-  // Only where asked: a compressed answer reports its compressed length.
-  if (checkLength && total > 0 && loaded < total) {
-    throw new Error(`Could not download the ${what}: got ${loaded} of ${total} bytes`);
-  }
-  return new Blob(chunks);
-}
-
 async function save(dir: FileSystemDirectoryHandle, name: string, blob: Blob): Promise<void> {
   const handle = await dir.getFileHandle(name, { create: true });
   const writable = await handle.createWritable();
@@ -201,11 +169,11 @@ async function downloadAndStore(files: VoiceFiles, onProgress?: VoiceProgress): 
   }
   if (!(await canWrite(dir))) return false;
 
-  const config = await fetchAll(files.configUrl, "voice config");
+  const config = await downloadFile(files.configUrl, "voice config");
   if (!(await isJson(config))) {
     throw new Error("Could not download the voice config: what the server sent is not JSON");
   }
-  const model = await fetchAll(files.modelUrl, "voice model", onProgress, true);
+  const model = await downloadFile(files.modelUrl, "voice model", { onProgress, checkLength: true });
   if (model.size < MIN_MODEL_BYTES) {
     throw new Error(
       `Could not download the voice model: what the server sent is ${model.size} bytes, too small to be a model`,

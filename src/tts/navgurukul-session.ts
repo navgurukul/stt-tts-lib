@@ -5,6 +5,7 @@
 
 import { globalSingleton } from "../internal/global-singleton.js";
 import { logger } from "../internal/logger.js";
+import { downloadFile } from "./download.js";
 import type { NavgurukulVoice } from "./navgurukul-voices.js";
 import { Phonemizer } from "./phonemizer.js";
 import {
@@ -27,14 +28,6 @@ type Ort = typeof import("onnxruntime-web");
 type OrtSession = import("onnxruntime-web").InferenceSession;
 
 const SOUNDS_CACHE = "stt-tts-lib-voice-sounds-v1";
-
-async function download(url: string, what: string): Promise<Response> {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Could not download the ${what}: the server answered ${response.status}`);
-  }
-  return response;
-}
 
 async function keptSounds(url: string): Promise<ArrayBuffer | null> {
   try {
@@ -60,7 +53,7 @@ async function loadPhonemizer(url: string): Promise<Phonemizer> {
       logger.warn("[TTS] The stored pronunciation data could not be used. Downloading it again:", error);
     }
   }
-  const data = await (await download(url, "voice's pronunciation data")).arrayBuffer();
+  const data = await (await downloadFile(url, "voice's pronunciation data")).arrayBuffer();
   const phonemizer = await Phonemizer.create(data);
   try {
     await (await caches.open(SOUNDS_CACHE)).put(url, new Response(data));
@@ -76,8 +69,8 @@ async function loadModel(voice: NavgurukulVoice, onProgress?: VoiceProgress) {
     if (kept) return { ...kept, stored: true };
   }
   const [model, config] = await Promise.all([
-    download(voice.modelUrl, "voice model").then((r) => r.arrayBuffer()),
-    download(voice.configUrl, "voice config").then((r) => r.text()),
+    downloadFile(voice.modelUrl, "voice model").then((r) => r.arrayBuffer()),
+    downloadFile(voice.configUrl, "voice config").then((r) => r.text()),
   ]);
   return { model, config, stored: false };
 }
