@@ -26,6 +26,48 @@ export function requireClips() {
 }
 
 /**
+ * Returns a function that runs an expression in the page behind this debugging socket; a promise is
+ * waited for. It throws what the page throws, and also when Chrome itself cannot answer, for example
+ * because the page was replaced by another while the expression ran.
+ */
+export function pageEvaluator(ws) {
+  let seq = 0;
+  const waiting = new Map();
+  ws.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); }
+  };
+  return (expression) =>
+    new Promise((resolve, reject) => {
+      const id = ++seq;
+      waiting.set(id, (d) => {
+        const problem = d.result?.exceptionDetails;
+        if (d.error) reject(new Error(`Chrome could not run this in the page: ${d.error.message}`));
+        else if (problem) reject(new Error(problem.exception?.description ?? problem.text));
+        else resolve(d.result?.result?.value);
+      });
+      ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
+    });
+}
+
+/**
+ * Chrome lists the page under its address while it is still opening it. A question asked then can be
+ * lost with the empty page it was asked in, so ask only for this until the page itself answers.
+ */
+export async function untilPageIsOpen(evaluate, origin, { tries = 100, waitMs = 100 } = {}) {
+  let last = "it is still opening";
+  for (let i = 0; i < tries; i++) {
+    try {
+      if (await evaluate(`location.origin === ${JSON.stringify(origin)} && document.readyState !== "loading"`)) return;
+    } catch (error) {
+      last = String(error?.message ?? error);
+    }
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  throw new Error(`The bench page did not open in Chrome: ${last}`);
+}
+
+/**
  * @param page        path of the page on the server, for example "/" or "/room.html"
  * @param query       URLSearchParams for the page
  * @param profile     name of a throwaway Chrome profile in the temp folder
@@ -143,22 +185,12 @@ export async function openPage({ page, query, profile, chromeArgs }) {
     await close();
     throw error;
   }
-  let seq = 0;
-  const waiting = new Map();
-  ws.onmessage = (m) => {
-    const d = JSON.parse(m.data);
-    if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); }
-  };
-  /** Runs an expression in the page; a promise is waited for. Throws what the page throws. */
-  const evaluate = (expression) =>
-    new Promise((resolve, reject) => {
-      const id = ++seq;
-      waiting.set(id, (d) => {
-        const problem = d.result?.exceptionDetails;
-        if (problem) reject(new Error(problem.exception?.description ?? problem.text));
-        else resolve(d.result?.result?.value);
-      });
-      ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
-    });
+  const evaluate = pageEvaluator(ws);
+  try {
+    await untilPageIsOpen(evaluate, origin);
+  } catch (error) {
+    await close();
+    throw error;
+  }
   return { evaluate, close };
 }
