@@ -195,16 +195,16 @@ export class TTSLogic {
 
       // --- Step 1: resolve WASM paths (custom, cached, or CDN) ----------
       let wasmPaths: { onnxWasm: string; piperData: string; piperWasm: string };
-      const own = this.config.wasmPaths;
-      const onnxWasm = own?.onnxWasm ?? (await matchingOnnxWasmBase());
+      const appPaths = this.config.wasmPaths;
+      const onnxWasm = appPaths?.onnxWasm ?? (await matchingOnnxWasmBase());
 
-      if (own?.piperData && own.piperWasm) {
+      if (appPaths?.piperData && appPaths.piperWasm) {
         // Consumer provided explicit paths (e.g. self-hosted from public/)
         logger.info("📦 Using custom WASM paths");
         wasmPaths = {
           onnxWasm,
-          piperData: own.piperData,
-          piperWasm: own.piperWasm,
+          piperData: appPaths.piperData,
+          piperWasm: appPaths.piperWasm,
         };
       } else {
         // An app may serve only ONNX Runtime itself. The phonemizer files it
@@ -216,8 +216,8 @@ export class TTSLogic {
         }
         wasmPaths = {
           onnxWasm,
-          piperData: own?.piperData ?? defaults.piperData,
-          piperWasm: own?.piperWasm ?? defaults.piperWasm,
+          piperData: appPaths?.piperData ?? defaults.piperData,
+          piperWasm: appPaths?.piperWasm ?? defaults.piperWasm,
         };
       }
 
