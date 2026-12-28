@@ -4,6 +4,7 @@
  */
 
 import { TTSLogic } from "../tts/piper-synthesizer.js";
+import { DEFAULT_VOICE_ID, navgurukulVoice } from "../tts/navgurukul-voices.js";
 import { ensureWasmCached, type WasmPaths } from "../tts/wasm-cache.js";
 import { cancelPendingSpeech, speechRuntime } from "./runtime.js";
 import { trackSynthesis } from "./synthesis-state.js";
@@ -16,7 +17,7 @@ import type {
 
 function splitIntoSentences(text: string): string[] {
   return text
-    .split(/(?<=[.!?;])\s+/)
+    .split(/(?<=[.!?;।॥])\s+/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
 }
@@ -54,7 +55,11 @@ export async function initializeTextToSpeech(
 
   // Self-hosted phonemizer files are passed to Piper as they are, so there is
   // nothing to pre-cache for them. The CDN files go through the Cache API.
-  if (config.enableWasmCache !== false && !hasOwnPhonemizer(config.wasmPaths)) {
+  if (
+    config.enableWasmCache !== false &&
+    !hasOwnPhonemizer(config.wasmPaths) &&
+    !navgurukulVoice(config.voiceId || DEFAULT_VOICE_ID)
+  ) {
     await ensureWasmCached();
   }
 
@@ -81,7 +86,9 @@ export async function prefetchTextToSpeechAssets(
     voiceId?: string;
   } = {},
 ): Promise<void> {
-  if (hasOwnPhonemizer(config.wasmPaths)) {
+  if (config.voiceId && navgurukulVoice(config.voiceId)) {
+    // Uses none of the Piper package's WASM files.
+  } else if (hasOwnPhonemizer(config.wasmPaths)) {
     // Piper loads self-hosted files straight from these URLs, so warm the
     // browser's HTTP cache rather than holding unused blob copies in memory.
     const urls = [config.wasmPaths.piperData, config.wasmPaths.piperWasm];
