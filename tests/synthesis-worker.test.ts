@@ -337,6 +337,25 @@ describe("the page's side", () => {
     await expect(opening).rejects.toThrow("Voice ID 'nobody' not found");
   });
 
+  it("names the headers when the script does not load on a cross-origin isolated page", async () => {
+    const failed = (message: string) => {
+      const worker = new SilentWorker();
+      const opening = new SynthesisWorkerClient(asWorker(worker)).open({ voiceId: "amy" });
+      worker.fail(message);
+      return opening.then(
+        () => "opened",
+        (error: Error) => error.message,
+      );
+    };
+    expect(await failed("")).not.toContain("COEP");
+    (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated = true;
+    expect(await failed("")).toContain("the same COOP and COEP headers");
+    // The browser gave a reason: that one, and no guess.
+    expect(await failed("Unexpected token")).toBe(
+      "The speech worker did not start: Unexpected token",
+    );
+  });
+
   it("fails everything, now and later, when the worker's script does not start", async () => {
     const worker = new SilentWorker();
     const onDead = vi.fn();

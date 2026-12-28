@@ -878,7 +878,7 @@ The same option works in the `tts` part of `useSpeechToSpeech`'s `initialize()`,
 - The worker runs the same code as the page would: the voice is stored in the browser, downloaded once, and `onDownloadProgress` is called as before.
 - If the worker cannot start (your function throws, the script does not load, the voice does not load there), `initialize()` fails with the reason. The library does not fall back to the page's thread by itself; catch the error and initialize again without the option if you want that.
 - Addresses in `wasmPaths` are made absolute on the page before they go to the worker.
-- The page must be cross-origin isolated, as for the rest of the library, and the worker's file must be served with the same COOP and COEP headers as the page. Without them the voice runs on one thread in the worker and speech comes later; the library logs a warning when it sees that.
+- The page must be cross-origin isolated, as for the rest of the library, and the worker's file must be served with the same COOP and COEP headers as the page. Without them Chrome does not start the worker on such a page, and `initialize()` fails.
 - In Vite, keep `worker: { format: "es" }` in your config (see [Vite Configuration](#vite-configuration-required)): the worker loads parts of itself on demand.
 - A worker that does not answer within 30 seconds of being made counts as not started, and `initialize()` fails. An error inside the worker after it has started is logged and nothing more, as the same error on the page would be.
 - It frees the page, it does not stop the sentence being made: after a Stop that sentence is still finished in the worker, and its sound is thrown away, as on the page today.

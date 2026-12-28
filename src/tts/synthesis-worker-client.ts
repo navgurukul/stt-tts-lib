@@ -80,8 +80,17 @@ export class SynthesisWorkerClient {
     // (the Piper package's loader can throw inside a callback and carry on).
     worker.addEventListener("error", (event: ErrorEvent) => {
       const what = event.message || "its script could not be loaded, or it threw";
-      if (this.up) logger.error("[TTS] An error in the speech worker:", what);
-      else this.die(new Error(`The speech worker did not start: ${what}`));
+      if (this.up) {
+        logger.error("[TTS] An error in the speech worker:", what);
+        return;
+      }
+      // Chrome says nothing about why. Missing headers look like a missing file.
+      const isolated = (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated;
+      const hint =
+        !event.message && isolated
+          ? ". This page is cross-origin isolated: the worker's file needs the same COOP and COEP headers"
+          : "";
+      this.die(new Error(`The speech worker did not start: ${what}${hint}`));
     });
     worker.addEventListener("messageerror", () => {
       const what = "it sent a message that could not be read";
