@@ -22,6 +22,7 @@ import {
   toSpeechToSpeechInitConfig,
   type StsInitForm,
 } from "./lib/stsForm";
+import { makeSpeechWorker } from "./lib/speechWorker";
 import { wasmConfigFromForm, type WasmFormConfig } from "./lib/wasmPaths";
 import { explainStartFailure } from "./lib/micHelp";
 import "./styles/app.css";
@@ -180,7 +181,7 @@ function DemoApp() {
         sts.destroy();
         const mode = form.sttMode ?? "vad";
         setActiveSttMode(mode);
-        await sts.initialize(toSpeechToSpeechInitConfig(form));
+        await sts.initialize(toSpeechToSpeechInitConfig(form, makeSpeechWorker));
         setManualAwaitingResume(false);
         setStsStatus(
           mode === "manual"

@@ -77,14 +77,33 @@ describe("demo: try it on and off", () => {
 
   it("says in one line what a conversation was started with", () => {
     expect(describeTryForm(undefined)).toBe(
-      "listen ahead: library default, shared microphone: library default, echo guard: library default",
+      "listen ahead: library default, shared microphone: library default, echo guard: library default, voice made in a worker: library default",
     );
     expect(
       describeTryForm({
         listenAhead: "always",
         sharedMicrophone: "off",
         echoGuard: "on",
+        speechWorker: "on",
       }),
-    ).toBe("listen ahead: always, shared microphone: off, echo guard: on");
+    ).toBe(
+      "listen ahead: always, shared microphone: off, echo guard: on, voice made in a worker: on",
+    );
+  });
+
+  it("makes the voice in a worker only when the form says on", () => {
+    const makeSpeechWorker = () => ({}) as Worker;
+    const on = toSpeechToSpeechInitConfig(
+      form({ ...defaultTryForm, speechWorker: "on" }),
+      makeSpeechWorker,
+    );
+    expect(on.tts.synthesisWorker).toBe(makeSpeechWorker);
+    for (const choice of ["default", "off"] as const) {
+      const config = toSpeechToSpeechInitConfig(
+        form({ ...defaultTryForm, speechWorker: choice }),
+        makeSpeechWorker,
+      );
+      expect("synthesisWorker" in config.tts).toBe(false);
+    }
   });
 });

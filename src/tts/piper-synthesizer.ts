@@ -25,7 +25,7 @@
  */
 
 import { globalSingleton } from "../internal/global-singleton.js";
-import { logger } from "../internal/logger.js";
+import { getSpeechLogLevel, logger } from "../internal/logger.js";
 import { TtsSession, HF_BASE, PATH_MAP, WASM_BASE } from "@realtimex/piper-tts-web";
 import { AudioPlayer, sharedAudioPlayer, type QueuedAudioKind } from "./audio-player";
 import { ensureWasmCached, type WasmPaths } from "./wasm-cache.js";
@@ -38,6 +38,7 @@ import {
 import { decodePcmWav } from "./wav.js";
 import { openNavgurukulSession, type NavgurukulSession } from "./navgurukul-session.js";
 import { DEFAULT_VOICE_ID, navgurukulVoice } from "./navgurukul-voices.js";
+import { sharedSynthesisWorker, type WorkerVoice } from "./synthesis-worker-client.js";
 
 /** Voices downloaded again on this page because the stored copy would not load. */
 const redownloadedVoices = new Set<string>();
@@ -74,6 +75,20 @@ export interface PiperSynthesizerConfig {
    * Use it to show a progress bar: voice models are tens of megabytes.
    */
   onDownloadProgress?: (progress: VoiceDownloadProgress) => void;
+  /**
+   * Make the voice in a worker, so the page stays free while a sentence is
+   * made. Off unless given. Give a function that makes a worker from the
+   * package's `speech-to-speech/tts-worker` entry, for example in Vite:
+   *
+   *     import SpeechWorker from "speech-to-speech/tts-worker?worker";
+   *     new TTSLogic({ synthesisWorker: () => new SpeechWorker() });
+   *
+   * The page has one such worker, made by the first function given; every
+   * voice loaded with this option shares it. With it, no voice model is
+   * loaded on the page. If the worker cannot start, `initialize()` fails:
+   * the library does not fall back to the page's own thread by itself.
+   */
+  synthesisWorker?: () => Worker;
 }
 
 export interface VoiceDownloadProgress {
@@ -130,6 +145,10 @@ export class TTSLogic {
   private useSharedPlayer: boolean;
   private warmUp: boolean = true;
   private ttsSession: TtsSession | NavgurukulSession | null = null;
+  /** The voice in the speech worker, when `synthesisWorker` is given. */
+  private workerVoice: WorkerVoice | null = null;
+  /** Goes up at every dispose(): a voice that was loading then is not kept. */
+  private disposals = 0;
 
   constructor(config: PiperSynthesizerConfig = {}) {
     this.config = {
@@ -174,8 +193,10 @@ export class TTSLogic {
       throw new Error("Voice not loaded. Call initialize() first.");
     }
     try {
-      // Use TtsSession.predict directly to avoid ready check (warmup runs before ready=true)
-      if (this.ttsSession) {
+      // Not through synthesize(): warmup runs before ready=true.
+      if (this.workerVoice) {
+        await this.workerVoice.predict(text);
+      } else if (this.ttsSession) {
         await this.ttsSession.predict(text);
       } else {
         throw new Error("TtsSession not created yet");
@@ -193,6 +214,8 @@ export class TTSLogic {
   async initialize(): Promise<void> {
     if (this.ready) return;
 
+    const disposalsAtStart = this.disposals;
+    const inWorker = Boolean(this.config.synthesisWorker);
     try {
       const voiceId = this.config.voiceId!;
       logger.info("📍 Loading Piper voice:", voiceId);
@@ -208,6 +231,31 @@ export class TTSLogic {
           logger.warn("[TTS] onDownloadProgress handler threw:", error);
         }
       };
+
+      if (this.config.synthesisWorker) {
+        // The worker loads the voice and warms it up, with this same class.
+        // Nothing of it is loaded on the page.
+        const workerVoice = await sharedSynthesisWorker(this.config.synthesisWorker).open(
+          {
+            voiceId,
+            wasmPaths: this.config.wasmPaths,
+            enableWasmCache: this.config.enableWasmCache,
+            warmUp: this.config.warmUp,
+            logLevel: getSpeechLogLevel(),
+          },
+          report,
+        );
+        if (this.disposals !== disposalsAtStart) {
+          // dispose() ran while the voice was loading: do not come back to life.
+          await workerVoice.dispose();
+          throw new Error("it was disposed of while its voice was loading");
+        }
+        this.workerVoice = workerVoice;
+        this.voiceLoaded = true;
+        this.ready = true;
+        logger.info("✓ Piper synthesizer initialized in the speech worker");
+        return;
+      }
 
       // --- Step 1: resolve WASM paths (custom, cached, or CDN) ----------
       let wasmPaths: { onnxWasm: string; piperData: string; piperWasm: string };
@@ -307,8 +355,13 @@ export class TTSLogic {
       if (this.ttsSession && (TtsSession._instance as unknown) === this.ttsSession) {
         TtsSession._instance = null;
       }
-      this.ttsSession = null;
-      this.voiceLoaded = false;
+      // A worker voice that loaded after a dispose() is not this object's
+      // any more: a later initialize() may already have its own.
+      if (!inWorker || this.disposals === disposalsAtStart) {
+        this.ttsSession = null;
+        this.workerVoice = null;
+        this.voiceLoaded = false;
+      }
       throw new Error(`Failed to initialize Piper synthesizer: ${error}`);
     }
   }
@@ -354,7 +407,7 @@ export class TTSLogic {
       // Use TtsSession directly — WASM paths were already resolved during
       // initialize() so Emscripten reads from blob: URLs / local paths
       // instead of re-downloading from the CDN.
-      const wavBlob: Blob = await this.ttsSession!.predict(trimmed);
+      const wavBlob: Blob = await this.predict(trimmed);
 
       // Convert Blob to Float32Array for direct playback. Piper returns
       // plain PCM WAV, so read it directly; only fall back to the browser's
@@ -373,6 +426,14 @@ export class TTSLogic {
     } catch (error) {
       throw new Error(`Synthesis failed: ${error}`);
     }
+  }
+
+  /** One sentence as a WAV file, from the worker or from the page's own session. */
+  private async predict(text: string): Promise<Blob> {
+    if (this.workerVoice) {
+      return new Blob([await this.workerVoice.predict(text)], { type: "audio/x-wav" });
+    }
+    return this.ttsSession!.predict(text);
   }
 
   private async decodeWithAudioContext(
@@ -405,7 +466,7 @@ export class TTSLogic {
       throw new Error("No text provided for synthesis");
     }
 
-    return this.ttsSession!.predict(trimmed);
+    return this.predict(trimmed);
   }
 
   /**
@@ -437,6 +498,11 @@ export class TTSLogic {
     this.ready = false;
     this.voiceLoaded = false;
     this.ttsSession = null;
+    this.disposals++;
+    const workerVoice = this.workerVoice;
+    this.workerVoice = null;
+    // The worker lets go of this voice; the worker itself stays for the page.
+    await workerVoice?.dispose();
     // Note: TtsSession is a singleton in the upstream library so it
     // persists across instances.  We null out our reference to allow GC
     // but the global singleton will remain until the page is reloaded.

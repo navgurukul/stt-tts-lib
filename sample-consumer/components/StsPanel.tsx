@@ -400,6 +400,30 @@ export function StsPanel({
               quiet voice may not interrupt it.
             </p>
           </div>
+          <div>
+            <label htmlFor="try-speech-worker">
+              Make the voice in a worker (<code>tts.synthesisWorker</code>)
+            </label>
+            <select
+              id="try-speech-worker"
+              disabled={fieldDisabled}
+              value={tryOut.speechWorker}
+              onChange={(e) =>
+                setTryOut((t) => ({
+                  ...t,
+                  speechWorker: e.target.value as StsTryForm["speechWorker"],
+                }))
+              }
+            >
+              <option value="default">Library default (off)</option>
+              <option value="off">Off</option>
+              <option value="on">On</option>
+            </select>
+            <p className="hint">
+              Off: while a sentence is being made the page waits, and so
+              does a click on Stop. On: the page stays free.
+            </p>
+          </div>
         </div>
       </div>
 
