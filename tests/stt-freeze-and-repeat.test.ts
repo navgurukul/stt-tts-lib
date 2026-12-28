@@ -95,6 +95,27 @@ describe("STTLogic freeze guard (Windows, Linux, Android)", () => {
     expect(recycles()).toBe(1);
     expect(stt.getFullTranscript()).toBe("one two three");
   });
+
+  it("guards the session it opened too, once that one is 20 seconds old", async () => {
+    const { stt, recognition, recycles } = createStt();
+    stt.start();
+    recognition.emitStart();
+    await vi.advanceTimersByTimeAsync(21_000);
+    recognition.emitResults([{ text: "one", final: true }]);
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(recycles()).toBe(1);
+    await nextSessionOpens(recognition);
+
+    // The second session now goes the way the first one did.
+    await vi.advanceTimersByTimeAsync(21_000);
+    recognition.emitResults([{ text: "two", final: true }]);
+    await vi.advanceTimersByTimeAsync(2_100);
+
+    expect(recycles()).toBe(2);
+    await nextSessionOpens(recognition);
+    recognition.emitResults([{ text: "three", final: true }]);
+    expect(stt.getFullTranscript()).toBe("one two three");
+  });
 });
 
 describe("STTLogic and a line said again after the browser restarted", () => {
@@ -125,6 +146,27 @@ describe("STTLogic and a line said again after the browser restarted", () => {
 
     expect(stt.getFullTranscript()).toBe("please open the door for me");
   });
+
+  // 1.5 seconds between the last result and the end of the session is where
+  // "still speaking" turns into "had gone quiet".
+  it.each([
+    { quietMs: 1_499, heard: "the cat sat down", what: "removes" },
+    { quietMs: 1_500, heard: "the cat sat down the cat sat down", what: "keeps" },
+  ])(
+    "$what a repeated line when the session ended $quietMs ms after the last result",
+    async ({ quietMs, heard }) => {
+      const { stt, recognition } = createStt();
+      stt.start();
+      recognition.emitStart();
+      recognition.emitResults([{ text: "the cat sat down", final: true }]);
+
+      await vi.advanceTimersByTimeAsync(quietMs);
+      await nextSessionOpens(recognition);
+      recognition.emitResults([{ text: "the cat sat down", final: true }]);
+
+      expect(stt.getFullTranscript()).toBe(heard);
+    },
+  );
 
   it("still removes it when words were in flight as the session ended", async () => {
     const { stt, recognition } = createStt();
