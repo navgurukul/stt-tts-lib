@@ -247,7 +247,12 @@ export interface SpeechToTextControls {
 }
 
 export interface TextToSpeechInitConfig {
-  voiceId: string;
+  /**
+   * Default: `"hi_IN-navgurukul-medium"`, NavGurukul's voice for Hindi,
+   * English and mixed sentences. Any voice of the Piper package works too,
+   * for example `"en_US-hfc_female-medium"`.
+   */
+  voiceId?: string;
   wasmPaths?: WasmPaths;
   enableWasmCache?: boolean;
   /**
@@ -262,7 +267,7 @@ export interface TextToSpeechInitConfig {
 
 export interface TextToSpeechControls {
   speak: (text: string) => Promise<void>;
-  /** Enqueue multiple sentences (split on `.!?;`) for lower latency. */
+  /** Enqueue multiple sentences (split on `.!?;` and the Hindi `।`) for lower latency. */
   speakSentences: (text: string, signal?: AbortSignal) => Promise<void>;
   stopSpeaking: () => void;
   isReady: () => boolean;
