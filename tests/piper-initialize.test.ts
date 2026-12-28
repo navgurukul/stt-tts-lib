@@ -13,6 +13,7 @@ const store = vi.hoisted(() => ({
 vi.mock("@realtimex/piper-tts-web", () => {
   class TtsSession {
     static _instance: TtsSession | null = null;
+    static WASM_LOCATIONS = { onnxWasm: "cdn/ort/", piperData: "cdn/p.data", piperWasm: "cdn/p.wasm" };
     waitReady: Promise<void>;
     constructor(options: Record<string, unknown>) {
       sessions.options.push(options);
@@ -32,6 +33,12 @@ vi.mock("@realtimex/piper-tts-web", () => {
     PATH_MAP: { amy: "en/amy.onnx", bea: "en/bea.onnx", cal: "en/cal.onnx", dee: "en/dee.onnx" },
   };
 });
+
+const ensureWasmCached = vi.hoisted(() => vi.fn());
+vi.mock("../src/tts/wasm-cache", async (original) => ({
+  ...(await original<typeof import("../src/tts/wasm-cache")>()),
+  ensureWasmCached,
+}));
 
 vi.mock("../src/tts/voice-store", async (original) => ({
   ...(await original<typeof import("../src/tts/voice-store")>()),
@@ -54,6 +61,7 @@ beforeEach(() => {
   events.length = 0;
   sessions.failures = [];
   sessions.options = [];
+  ensureWasmCached.mockReset().mockResolvedValue({ piperData: "blob:data", piperWasm: "blob:wasm" });
   store.ensureVoiceStored.mockReset().mockImplementation(async () => {
     events.push("stored");
     return true;
@@ -130,5 +138,34 @@ describe("TTSLogic.initialize and the stored voice", () => {
     store.ensureVoiceStored.mockRejectedValue(new Error("Could not download the voice model: the server answered 429"));
     await expect(tts("amy").initialize()).rejects.toThrow(/server answered 429/);
     expect(sessions.options).toHaveLength(0);
+  });
+});
+
+describe("TTSLogic.initialize and the app's own WASM files", () => {
+  const pathsUsed = async (extra: Record<string, unknown>) => {
+    await tts("amy", extra).initialize();
+    return sessions.options[0].wasmPaths;
+  };
+
+  it("takes only ONNX Runtime from the app, and the phonemizer from the browser's cache", async () => {
+    expect(await pathsUsed({ wasmPaths: { onnxWasm: "/ort/" } })).toEqual({
+      onnxWasm: "/ort/",
+      piperData: "blob:data",
+      piperWasm: "blob:wasm",
+    });
+  });
+
+  it("takes the phonemizer from the CDN when the cache is off", async () => {
+    expect(await pathsUsed({ wasmPaths: { onnxWasm: "/ort/" }, enableWasmCache: false })).toEqual({
+      onnxWasm: "/ort/",
+      piperData: "cdn/p.data",
+      piperWasm: "cdn/p.wasm",
+    });
+    expect(ensureWasmCached).not.toHaveBeenCalled();
+  });
+
+  it("uses all three of the app's files as given, and downloads no others", async () => {
+    expect(await pathsUsed({})).toEqual(wasmPaths);
+    expect(ensureWasmCached).not.toHaveBeenCalled();
   });
 });

@@ -34,9 +34,13 @@ const CACHE_NAME = "stt-tts-lib-piper-wasm-v1";
 const DEFAULT_CDN_BASE =
   "https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize";
 
+/** Files an app serves itself. Each one left out comes from its default place. */
 export interface WasmPaths {
-  piperData: string;
-  piperWasm: string;
+  /** Address of piper_phonemize.data */
+  piperData?: string;
+  /** Address of piper_phonemize.wasm */
+  piperWasm?: string;
+  /** Folder with ONNX Runtime's files, for example "/ort/" */
   onnxWasm?: string;
 }
 
