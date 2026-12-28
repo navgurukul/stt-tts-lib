@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
 import { parsePositiveInt } from "../lib/parsePositiveInt";
+import { DEFAULT_DEMO_VOICE } from "../lib/voices";
+import { VoicePicker } from "./VoicePicker";
 import type { WasmFormConfig } from "../lib/wasmPaths";
 import {
   defaultTryForm,
@@ -135,7 +137,7 @@ export function StsPanel({
 }) {
   const [aiStartsIntro, setAiStartsIntro] = useState(true);
   const [manualSttMode, setManualSttMode] = useState(false);
-  const [voiceId, setVoiceId] = useState("en_US-hfc_female-medium");
+  const [voiceId, setVoiceId] = useState(DEFAULT_DEMO_VOICE);
   const [apiEndpoint, setApiEndpoint] = useState(NVIDIA_CHAT_COMPLETIONS_URL);
   const [apiKey, setApiKey] = useState(defaultNvidiaApiKey);
   const [model, setModel] = useState(DEFAULT_NVIDIA_CHAT_MODEL);
@@ -246,12 +248,7 @@ export function StsPanel({
         NVIDIA Integrate (dev/preview). Optional <code>/llm/*</code> → port 8787.
       </p>
 
-      <label>Voice ID:</label>
-      <input
-        disabled={fieldDisabled}
-        value={voiceId}
-        onChange={(e) => setVoiceId(e.target.value)}
-      />
+      <VoicePicker voiceId={voiceId} disabled={fieldDisabled} onChange={setVoiceId} />
 
       <div className="config-panel">
         <h3>⚙️ Listening &amp; filler settings</h3>

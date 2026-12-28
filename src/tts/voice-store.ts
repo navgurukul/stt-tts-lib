@@ -85,6 +85,22 @@ export async function storedVoiceState(files: VoiceFiles): Promise<StoredVoiceSt
   return "complete";
 }
 
+/** The stored voice's files, or `null` when they are not both there. */
+export async function readStoredVoice(
+  files: VoiceFiles,
+): Promise<{ model: ArrayBuffer; config: string } | null> {
+  const top = await root();
+  if (!top) return null;
+  try {
+    const dir = await top.getDirectoryHandle(FOLDER);
+    const model = await read(dir, fileName(files.modelUrl));
+    const config = await read(dir, fileName(files.configUrl));
+    return model && config ? { model: await model.arrayBuffer(), config: await config.text() } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Removes both files. A file that is not there, or cannot be removed, is left. */
 export async function removeStoredVoice(files: VoiceFiles): Promise<void> {
   const top = await root();
