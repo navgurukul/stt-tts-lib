@@ -43,16 +43,34 @@ function onOff(choice: TryChoice | undefined): boolean | undefined {
   return undefined;
 }
 
+/**
+ * The choices that count in this mode. The first three only exist in VAD
+ * mode; the voice can be made in a worker in both.
+ */
+export function tryFormForMode(
+  tryOut: StsTryForm,
+  mode: "vad" | "manual",
+): StsTryForm {
+  return mode === "manual"
+    ? { ...defaultTryForm, speechWorker: tryOut.speechWorker }
+    : tryOut;
+}
+
 /** One line for the log: what this conversation was started with. */
-export function describeTryForm(tryOut: StsTryForm | undefined): string {
+export function describeTryForm(
+  tryOut: StsTryForm | undefined,
+  mode: "vad" | "manual" = "vad",
+): string {
   const t = tryOut ?? defaultTryForm;
   const say = (choice: string) =>
     choice === "default" ? "library default" : choice;
+  const worker = `voice made in a worker: ${say(t.speechWorker ?? "default")}`;
+  if (mode === "manual") return worker;
   return (
     `listen ahead: ${say(t.listenAhead)}, ` +
     `shared microphone: ${say(t.sharedMicrophone)}, ` +
     `echo guard: ${say(t.echoGuard)}, ` +
-    `voice made in a worker: ${say(t.speechWorker ?? "default")}`
+    worker
   );
 }
 

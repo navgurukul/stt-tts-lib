@@ -5,6 +5,7 @@ import { VoicePicker } from "./VoicePicker";
 import type { WasmFormConfig } from "../lib/wasmPaths";
 import {
   defaultTryForm,
+  tryFormForMode,
   type StsInitForm,
   type StsTryForm,
 } from "../lib/stsForm";
@@ -160,8 +161,7 @@ export function StsPanel({
       model,
       sttMode: manualSttMode ? "manual" : "vad",
       wasm,
-      // These three only exist in VAD mode.
-      tryOut: manualSttMode ? defaultTryForm : tryOut,
+      tryOut: tryFormForMode(tryOut, manualSttMode ? "manual" : "vad"),
       heuristics: {
         shortFillerWords: shortFiller,
         longFillerWords: longFiller,
@@ -317,7 +317,7 @@ export function StsPanel({
           other setting and do the same again. The log says which settings a
           conversation started with.
           “Library default” is what an app gets when it sets nothing.
-          {manualSttMode ? " Not used in manual STT mode." : ""}
+          {manualSttMode ? " In manual STT mode only the worker setting is used." : ""}
         </p>
         <div className="config-grid">
           <div>

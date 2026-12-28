@@ -116,9 +116,10 @@ function StsOnlyDemo() {
     async (form: StsInitForm) => {
       setStatusLine("Initializing...");
       log("🚀 initialize() on useSpeechToSpeech…", "info");
-      if ((form.sttMode ?? "vad") === "vad") {
-        log(`🧪 Started with ${describeTryForm(form.tryOut)}`, "info");
-      }
+      log(
+        `🧪 Started with ${describeTryForm(form.tryOut, form.sttMode)}`,
+        "info",
+      );
       llmRef.current = {
         apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
         apiKey: form.apiKey,

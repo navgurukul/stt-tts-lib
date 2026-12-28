@@ -3,6 +3,7 @@ import {
   defaultTryForm,
   describeTryForm,
   toSpeechToSpeechInitConfig,
+  tryFormForMode,
   type StsInitForm,
 } from "../sample-consumer/lib/stsForm";
 
@@ -105,5 +106,28 @@ describe("demo: try it on and off", () => {
       );
       expect("synthesisWorker" in config.tts).toBe(false);
     }
+  });
+
+  it("keeps the worker choice in manual mode, and only that one", () => {
+    const chosen = {
+      listenAhead: "always",
+      sharedMicrophone: "off",
+      echoGuard: "off",
+      speechWorker: "on",
+    } as const;
+    expect(tryFormForMode(chosen, "vad")).toEqual(chosen);
+    const manual = tryFormForMode(chosen, "manual");
+    expect(manual).toEqual({ ...defaultTryForm, speechWorker: "on" });
+
+    const makeSpeechWorker = () => ({}) as Worker;
+    const config = toSpeechToSpeechInitConfig(
+      { ...form(manual), sttMode: "manual" },
+      makeSpeechWorker,
+    );
+    expect(config.tts.synthesisWorker).toBe(makeSpeechWorker);
+    expect("listenAhead" in config.stt).toBe(false);
+    expect(describeTryForm(manual, "manual")).toBe(
+      "voice made in a worker: on",
+    );
   });
 });

@@ -167,9 +167,10 @@ function DemoApp() {
       setStsStatus("Initializing...");
       log("🚀 Initializing Speech-to-Speech...", "info");
       log("Loading VAD model (ORT + Silero)…", "info");
-      if ((form.sttMode ?? "vad") === "vad") {
-        log(`🧪 Started with ${describeTryForm(form.tryOut)}`, "info");
-      }
+      log(
+        `🧪 Started with ${describeTryForm(form.tryOut, form.sttMode)}`,
+        "info",
+      );
 
       llmRef.current = {
         apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
