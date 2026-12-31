@@ -362,7 +362,11 @@ export class TTSLogic {
         this.workerVoice = null;
         this.voiceLoaded = false;
       }
-      throw new Error(`Failed to initialize Piper synthesizer: ${error}`);
+      const prefix = "Failed to initialize Piper synthesizer: ";
+      const reason = String(error);
+      // The worker runs this same class, so its error already starts this way.
+      const said = `Error: ${prefix}`;
+      throw new Error(prefix + (reason.startsWith(said) ? reason.slice(said.length) : reason));
     }
   }
 

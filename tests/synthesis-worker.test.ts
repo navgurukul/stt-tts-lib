@@ -560,6 +560,18 @@ describe("TTSLogic with synthesisWorker", () => {
     expect((await tts.synthesize("hi")).audio).toHaveLength(200);
   });
 
+  it("gives the same error as the page: its first words are not said twice", async () => {
+    // The voice in the worker is a TTSLogic too, so its error already has them.
+    const worker = new HostedWorker();
+    worker.failInit = new Error(
+      "Failed to initialize Piper synthesizer: Error: the server answered 404",
+    );
+    const error = await logic(worker).initialize().catch((e: Error) => e);
+    expect((error as Error).message).toBe(
+      "Failed to initialize Piper synthesizer: Error: the server answered 404",
+    );
+  });
+
   it("fails initialize() when the worker's script does not load", async () => {
     const worker = new SilentWorker();
     const starting = logic(worker).initialize();
