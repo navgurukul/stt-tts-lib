@@ -34,6 +34,14 @@ const CACHE_NAME = "stt-tts-lib-piper-wasm-v1";
 const DEFAULT_CDN_BASE =
   "https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize";
 
+// The published contents of the two default files (SHA-256, as in the npm
+// package @diffusionstudio/piper-wasm@1.0.0). A new version needs new values.
+// Files from any other address are the app's own and are not checked.
+const DEFAULT_FILE_INTEGRITY = new Map([
+  [`${DEFAULT_CDN_BASE}.data`, "sha256-KfECXrI6W1wZLNFKbvvORQlAL/JlQFBy7m99Ggm3j4w="],
+  [`${DEFAULT_CDN_BASE}.wasm`, "sha256-t3fNEHqR0rzGoepG8sJqZip0BzlP6EWJGYrqqD3XqdY="],
+]);
+
 export interface WasmPaths {
   piperData: string;
   piperWasm: string;
@@ -66,6 +74,20 @@ function isCacheAvailable(): boolean {
   return typeof caches !== "undefined";
 }
 
+/** fetch(), which fails when a default file is not the published one. */
+function fetchChecked(url: string): Promise<Response> {
+  const integrity = DEFAULT_FILE_INTEGRITY.get(url);
+  return integrity ? fetch(url, { integrity }) : fetch(url);
+}
+
+/** Whether a stored copy is the published file. True for files we do not pin. */
+async function isPublishedFile(url: string, stored: Response): Promise<boolean> {
+  const integrity = DEFAULT_FILE_INTEGRITY.get(url);
+  if (!integrity) return true;
+  const digest = await crypto.subtle.digest("SHA-256", await stored.arrayBuffer());
+  return `sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}` === integrity;
+}
+
 /**
  * Fetch a single asset, cache it, and return a Blob URL.
  */
@@ -76,12 +98,17 @@ async function fetchAndCache(
   // Check if already in the cache
   const existing = await cache.match(url);
   if (existing) {
-    const blob = await existing.blob();
-    return URL.createObjectURL(blob);
+    // Copies stored by earlier versions were never checked.
+    if (await isPublishedFile(url, existing.clone())) {
+      const blob = await existing.blob();
+      return URL.createObjectURL(blob);
+    }
+    logger.warn(`[wasm-cache] The stored copy of ${url} is damaged. Downloading it again.`);
+    await cache.delete(url);
   }
 
   // Fetch from network
-  const response = await fetch(url);
+  const response = await fetchChecked(url);
   if (!response.ok) {
     throw new Error(`Failed to fetch ${url}: ${response.status}`);
   }
@@ -153,9 +180,15 @@ async function assertLoadable(url: string): Promise<void> {
 
   let response: Response;
   try {
-    response = await fetch(url);
+    // For a default file this waits for the whole download, to check it. The
+    // browser gives the same error for a wrong file and for no network.
+    response = await fetchChecked(url);
   } catch (error) {
-    throw fail(String(error));
+    throw fail(
+      DEFAULT_FILE_INTEGRITY.has(url)
+        ? `${error} (no connection, or the contents are not the published file)`
+        : String(error),
+    );
   }
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
