@@ -105,3 +105,33 @@ export function decodePcmWav(buffer: ArrayBuffer): DecodedWav | null {
 
   return { audio, sampleRate, duration: frames / sampleRate };
 }
+
+/** One 16-bit mono WAV file from pieces of sound in the range -1..1. */
+export function encodePcmWav(parts: Float32Array[], sampleRate: number): Blob {
+  const samples = parts.reduce((sum, part) => sum + part.length, 0);
+  const view = new DataView(new ArrayBuffer(44 + samples * 2));
+  const tag = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+  };
+  tag(0, "RIFF");
+  view.setUint32(4, 36 + samples * 2, true);
+  tag(8, "WAVE");
+  tag(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, WAVE_FORMAT_PCM, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  tag(36, "data");
+  view.setUint32(40, samples * 2, true);
+  let offset = 44;
+  for (const part of parts) {
+    for (const sample of part) {
+      view.setInt16(offset, Math.max(-1, Math.min(1, sample)) * 0x7fff, true);
+      offset += 2;
+    }
+  }
+  return new Blob([view.buffer as ArrayBuffer], { type: "audio/x-wav" });
+}

@@ -256,7 +256,7 @@ and provide explicit paths:
 import { TTSLogic } from 'stt-tts-lib';
 
 const tts = new TTSLogic({
-  voiceId: 'en_US-hfc_female-medium',
+  voiceId: 'hi_IN-navgurukul-medium',
   enableWasmCache: true,
   wasmPaths: {
     piperData: '/piper-wasm/piper_phonemize.data',

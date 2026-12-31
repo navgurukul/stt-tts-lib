@@ -131,7 +131,7 @@ const tts = useTextToSpeech();
 
 useEffect(() => {
   void tts.initialize({
-    voiceId: "en_US-hfc_female-medium",
+    voiceId: "hi_IN-navgurukul-medium",
     autoPlay: true,
     enableWasmCache: true,
   });
@@ -226,7 +226,7 @@ await sts.initialize({
     },
   },
   tts: {
-    voiceId: "en_US-hfc_female-medium",
+    voiceId: "hi_IN-navgurukul-medium",
     autoPlay: true,
     enableWasmCache: true,
   },
@@ -453,7 +453,7 @@ const stt = createSpeechToTextControls({
 });
 stt.startTranscription(); // later: stt.stopTranscription()
 
-await initializeTextToSpeech({ voiceId: "en_US-hfc_female-medium" });
+await initializeTextToSpeech({ voiceId: "hi_IN-navgurukul-medium" });
 const tts = createTextToSpeechControls();
 await tts.speakSentences("Hello. How can I help?");
 ```
@@ -721,7 +721,7 @@ export default function SpeechComponent() {
   useEffect(() => {
     setMounted(true);
     void tts.initialize({
-      voiceId: "en_US-hfc_female-medium",
+      voiceId: "hi_IN-navgurukul-medium",
       autoPlay: true,
     });
   }, [tts.initialize]);
@@ -850,7 +850,7 @@ The first use of a voice downloads its model (tens of megabytes). Pass `onDownlo
 
 ```ts
 await tts.initialize({
-  voiceId: "en_US-hfc_female-medium",
+  voiceId: "hi_IN-navgurukul-medium",
   onDownloadProgress: ({ percent }) => setProgress(percent ?? 0),
 });
 ```
@@ -944,6 +944,7 @@ The `onLog` handlers are not affected and still receive every message.
 | ONNX Runtime WASM, VAD model (speech-to-speech) | Your own app (`/ort/`, `/vad/` via the Vite plugin) | Already self-hosted.                                                              |
 | ONNX Runtime WASM (Piper TTS)  | jsDelivr CDN, for the `onnxruntime-web` version you installed | Pass `wasmPaths.onnxWasm`, for example `"/ort/"` when you use the Vite plugin.       |
 | Piper phonemizer (WASM + data) | jsDelivr CDN, then kept in the browser Cache API | Pass `wasmPaths` with your own URLs.                                                          |
+| NavGurukul's voice (model and pronunciation data) | GitHub Pages, then kept in browser storage | Not configurable yet. |
 | Piper voice models             | Hugging Face, then kept in browser storage (OPFS) | Not configurable yet: the download location is fixed in `@realtimex/piper-tts-web`.           |
 
 So a first run needs the network for the phonemizer (unless self-hosted) and for the voice; later runs work from the browser's stored copies.
@@ -1069,14 +1070,14 @@ Prefetch WASM (and optionally the voice model) before the user triggers speech:
 import { prefetchTextToSpeechAssets, useTextToSpeech } from "speech-to-speech";
 
 // At app load, outside any component: fetch the files ahead of time.
-void prefetchTextToSpeechAssets({ voiceId: "en_US-hfc_female-medium" });
+void prefetchTextToSpeechAssets({ voiceId: "hi_IN-navgurukul-medium" });
 
 // Later, in a component. The hook's own `initialize` must run before
 // `speak`; with the files already fetched it is quick.
 function Greeting() {
   const tts = useTextToSpeech();
   const greet = async () => {
-    await tts.initialize({ voiceId: "en_US-hfc_female-medium" });
+    await tts.initialize({ voiceId: "hi_IN-navgurukul-medium" });
     await tts.speak("Hello");
   };
   return <button onClick={greet}>Greet</button>;
@@ -1147,10 +1148,11 @@ player.setPlayingChangeCallback((isPlaying) => {
 
 ## Available Piper Voices
 
-Voice models are downloaded automatically from CDN on first use (~20-80MB per voice). WASM files (~9MB) are cached automatically and reused across all voices.
+Voice models are downloaded automatically on first use (~20-80MB per voice). The Piper package's WASM files (~9MB) are cached automatically and reused across its voices.
 
 | Voice ID                  | Language     | Description                    |
 | ------------------------- | ------------ | ------------------------------ |
+| `hi_IN-navgurukul-medium` (default) | Hindi, English and both in one sentence | NavGurukul's own voice, Indian accent, 33 MB |
 | `en_US-hfc_female-medium` | English (US) | Female, medium quality         |
 | `en_US-lessac-medium`     | English (US) | Neutral, medium quality        |
 | `en_US-lessac-low`        | English (US) | Neutral, low quality (smaller) |
@@ -1160,6 +1162,15 @@ Voice models are downloaded automatically from CDN on first use (~20-80MB per vo
 | `fr_FR-upmc-medium`       | French       | French voice                   |
 
 See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete list.
+
+### NavGurukul's voice
+
+`hi_IN-navgurukul-medium` is used when an app gives no `voiceId`. To keep another voice, name it, as before.
+
+- Write Hindi in Devanagari ("आप कैसे हैं?"). Hindi in English letters ("aap kaise hain") is read as English.
+- Write numbers and signs as words where it matters: "25%" and "3 × 4" are not yet read well in Hindi sentences.
+- It brings its own pronunciation data (1 MB) and does not use the Piper package's WASM files, so `wasmPaths.piperData` and `wasmPaths.piperWasm` have no effect on it. `wasmPaths.onnxWasm` does.
+- It is a first version, chosen by speech-recogniser scores (it heard 98% of the words). People have not rated it yet.
 
 ## Browser Compatibility
 
@@ -1180,7 +1191,7 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 
 | Issue                   | Solution                                                                                                                                                      |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "Voice not found"       | Check voice ID spelling. Use `en_US-hfc_female-medium` for testing.                                                                                           |
+| "Voice not found"       | Check voice ID spelling. Use `hi_IN-navgurukul-medium` for testing.                                                                                           |
 | Slow first synthesis    | Normal - voice model (~20MB) and WASM files (~9MB) download on first use. Subsequent calls use cached assets.                                                 |
 | Repeated WASM downloads | Ensure `enableWasmCache: true` (default). Check browser Cache API support.                                                                                    |
 | No audio output         | Ensure browser supports Web Audio API. Check volume and audio permissions.                                                                                    |
@@ -1259,10 +1270,13 @@ Working on this repo with Claude Code: `.claude/settings.json` sets the model to
 
 ### v1.1.0 (not published yet)
 
+**New voice, and a new default.** `hi_IN-navgurukul-medium` reads Hindi, English and mixed sentences with an Indian accent. `useTextToSpeech`, `useSpeechToSpeech` and `TTSLogic` use it when no `voiceId` is given (`voiceId` is now optional). Apps that name a voice keep it. See [NavGurukul's voice](#navgurukuls-voice).
+
 **Upgrading from 1.0.10.** This is a minor version, not a patch, because some defaults change:
 
 | What changes | What to do |
 | --- | --- |
+| `TTSLogic` without a `voiceId` speaks with NavGurukul's voice, not `en_US-hfc_female-medium`. | `voiceId: "en_US-hfc_female-medium"` for the old voice. |
 | `sampleRate` in synthesis results is the voice's own rate (22050 for most voices), not the output device's (often 44100 or 48000). | If you play or save the audio yourself, read `result.sampleRate`; do not assume a fixed rate. Audio sent through the library's player needs no change. |
 | Repeated words are kept ("no no no" stays "no no no"). | Nothing, unless you relied on the old collapsing: `transcriptDedupe: "aggressive"`. |
 | A denied or missing microphone, an unsupported language, or repeated browser failures stop listening and call `onError`. Before, the library restarted silently for ever. | Handle `onError` and show the user why listening stopped. |
