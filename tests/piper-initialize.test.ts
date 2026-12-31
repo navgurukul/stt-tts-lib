@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const events: string[] = [];
 const sessions = vi.hoisted(() => ({
@@ -49,8 +49,12 @@ const NO_GRAPH = new Error(
   "TTS Session initialization failed: Error: Can't create a session. ERROR_CODE: 2, ERROR_MESSAGE: No graph was found in the protobuf.",
 );
 
+const fetchMock = vi.fn<(url: string) => Promise<Response>>();
+
 beforeEach(() => {
   setSpeechLogLevel("silent");
+  fetchMock.mockReset().mockImplementation(async () => new Response("file"));
+  vi.stubGlobal("fetch", fetchMock);
   events.length = 0;
   sessions.failures = [];
   sessions.options = [];
@@ -61,6 +65,10 @@ beforeEach(() => {
   store.removeStoredVoice.mockReset().mockImplementation(async () => {
     events.push("removed");
   });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("TTSLogic.initialize and the stored voice", () => {
@@ -130,5 +138,64 @@ describe("TTSLogic.initialize and the stored voice", () => {
     store.ensureVoiceStored.mockRejectedValue(new Error("Could not download the voice model: the server answered 429"));
     await expect(tts("amy").initialize()).rejects.toThrow(/server answered 429/);
     expect(sessions.options).toHaveLength(0);
+  });
+});
+
+// The Piper package never settles predict() when one of these files cannot be
+// loaded, so initialize() (which warms the voice up) used to wait for ever.
+describe("TTSLogic.initialize and the phonemizer files", () => {
+  const answer = (broken: string, response: () => Response | Promise<Response>) =>
+    fetchMock.mockImplementation(async (url) => (url === broken ? response() : new Response("file")));
+
+  for (const [name, broken] of [["data", "/piper.data"], ["wasm", "/piper.wasm"]] as const) {
+    it(`rejects when the ${name} file is not there, before the voice is downloaded`, async () => {
+      answer(broken, () => new Response("", { status: 404 }));
+      const logic = tts("amy");
+      await expect(logic.initialize()).rejects.toThrow(`${broken}: the server answered 404`);
+      expect(logic.isReady()).toBe(false);
+      expect(store.ensureVoiceStored).not.toHaveBeenCalled();
+      expect(sessions.options).toHaveLength(0);
+    });
+  }
+
+  it("rejects when the network fails, and starts on a later attempt", async () => {
+    answer("/piper.data", () => Promise.reject(new TypeError("Failed to fetch")));
+    const logic = tts("amy");
+    await expect(logic.initialize()).rejects.toThrow(/piper\.data: .*Failed to fetch/);
+    fetchMock.mockImplementation(async () => new Response("file"));
+    await logic.initialize();
+    expect(logic.isReady()).toBe(true);
+  });
+
+  it("rejects when an app answers a missing file with its own page", async () => {
+    answer(
+      "/piper.wasm",
+      () => new Response("\n<!doctype html><html></html>", { headers: { "Content-Type": "text/html" } }),
+    );
+    await expect(tts("amy").initialize()).rejects.toThrow(/piper\.wasm: .*web page/);
+  });
+
+  it("accepts a real file that a server labels as a page", async () => {
+    answer("/piper.data", () => new Response("\0data", { headers: { "Content-Type": "text/html" } }));
+    const logic = tts("amy");
+    await logic.initialize();
+    expect(logic.isReady()).toBe(true);
+  });
+
+  it("rejects when caching failed and the CDN cannot be reached either", async () => {
+    vi.stubGlobal("caches", { open: async () => ({ match: async () => undefined }) });
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    await expect(tts("amy", { wasmPaths: undefined }).initialize()).rejects.toThrow(
+      /wasm\.test\/piper\.(data|wasm): .*Failed to fetch/,
+    );
+  });
+
+  it("asks for nothing more when the files are already in the browser", async () => {
+    vi.stubGlobal("caches", { open: async () => ({ match: async () => new Response("file") }) });
+    URL.createObjectURL = () => "blob:file"; // jsdom has none
+    const logic = tts("amy", { wasmPaths: undefined });
+    await logic.initialize();
+    expect(logic.isReady()).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
