@@ -1654,6 +1654,28 @@ describe('listening ahead: "always", a stop word the assistant has just said its
     expect(t.player.askedFor).toEqual([3000]);
   });
 
+  it("judges the word against the clips that had sounded when it was heard, not 300 ms later", async () => {
+    // The user says "stop"; before the 300 ms wait is over, the next clip
+    // of the reply starts, and it has the same word in it. The recogniser
+    // had the user's word before that clip made a sound.
+    const t = await speaking(["That is a good question."]);
+    t.hears("stop");
+    vi.advanceTimersByTime(100);
+    t.player.said = ["That is a good question.", "Please stop the tap."];
+    taken(t, "stop");
+  });
+
+  it("still leaves the word alone when the clip with it had sounded before the word was heard", async () => {
+    const t = await speaking(["Please stop the tap."]);
+    t.hears("stop");
+    vi.advanceTimersByTime(100);
+    // The 3 s are counted back from the report: a clip that leaves the
+    // player's list during the wait was still sounding lately enough for
+    // its echo to be what the recogniser wrote.
+    t.player.said = ["That is a good question."];
+    leftAlone(t);
+  });
+
   it("leaves it alone when the reply holds a word a recogniser writes the same way", async () => {
     const know = await speaking(["I know the answer."]);
     know.hears("no");
