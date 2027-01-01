@@ -163,7 +163,7 @@ const mic = {
   streams: [] as FakeStream[],
   calls: 0,
   /** The permission prompt: when set, the request waits for it. */
-  prompt: null as ReturnType<typeof gate> | null,
+  prompt: null as ReturnType<typeof gate<void>> | null,
   error: null as Error | null,
 };
 
