@@ -63,6 +63,10 @@ export function resetSpeechRuntime(): void {
     }
   }
   speechRuntime.stt = null;
+  // A voice in the speech worker stays there until it is let go of.
+  if (speechRuntime.ttsInit?.synthesisWorker) {
+    void speechRuntime.tts?.dispose().catch(() => undefined);
+  }
   speechRuntime.tts = null;
   speechRuntime.ttsReady = false;
   speechRuntime.vad?.destroy();

@@ -6,6 +6,8 @@ export default defineConfig({
     'core/index': 'src/core.ts',
     'stt/index': 'src/stt/index.ts',
     'tts/index': 'src/tts/index.ts',
+    // The speech worker's script (the `synthesisWorker` option).
+    'tts/worker': 'src/tts/synthesis-worker.ts',
     'vite/index': 'src/vite/index.ts',
     'react/index': 'src/consumer/react/index.ts',
   },

@@ -770,6 +770,9 @@ import { initializeTextToSpeech } from "speech-to-speech/core";
 
 // Vite dev/build plugin (vite.config.ts only — Node)
 import { speechAssetsPlugin } from "speech-to-speech/vite";
+
+// The speech worker's script, for the `synthesisWorker` option (Vite syntax)
+import SpeechWorker from "speech-to-speech/tts-worker?worker";
 ```
 
 Optional utilities (not hooks): `cleanTextForTTS` from `speech-to-speech/tts`.  
@@ -854,6 +857,34 @@ await tts.initialize({
   onDownloadProgress: ({ percent }) => setProgress(percent ?? 0),
 });
 ```
+
+### Making the voice in a worker — `synthesisWorker` (experimental)
+
+While the library makes a sentence, the page can do nothing else: the voice model runs on the page's own thread. A click on Stop, the recogniser's results and your own interface all wait until the sentence is done. On a Windows laptop a click waited 0.6 to 0.8 s (median) and up to 3.7 s while a reply was being made; on a Mac 0.14 to 0.2 s.
+
+`synthesisWorker` moves the voice into a worker, so the page stays free. It is off unless you give it. You give a function that makes the worker, because only your bundler can bundle a worker together with what it needs. The worker's script is the package's `speech-to-speech/tts-worker` entry. In Vite:
+
+```ts
+import SpeechWorker from "speech-to-speech/tts-worker?worker";
+
+await initializeTextToSpeech({
+  synthesisWorker: () => new SpeechWorker(),
+});
+```
+
+The same option works in the `tts` part of `useSpeechToSpeech`'s `initialize()`, in `prefetchTextToSpeechAssets()` and in `TTSLogic`.
+
+- The page has one speech worker, made by the first function it is given. Every voice loaded with the option shares it, and no voice model is loaded on the page.
+- The worker runs the same code as the page would: the voice is stored in the browser, downloaded once, and `onDownloadProgress` is called as before.
+- If the worker cannot start (your function throws, the script does not load, the voice does not load there), `initialize()` fails with the reason. The library does not fall back to the page's thread by itself; catch the error and initialize again without the option if you want that.
+- Addresses in `wasmPaths` are made absolute on the page before they go to the worker.
+- The page must be cross-origin isolated, as for the rest of the library, and the worker's file must be served with the same COOP and COEP headers as the page. Without them Chrome does not start the worker on such a page, and `initialize()` fails.
+- In Vite, keep `worker: { format: "es" }` in your config (see [Vite Configuration](#vite-configuration-required)): the worker loads parts of itself on demand.
+- A worker that does not answer within 30 seconds of being made counts as not started, and `initialize()` fails. An error inside the worker after it has started is logged and nothing more, as the same error on the page would be.
+- It frees the page, it does not stop the sentence being made: after a Stop that sentence is still finished in the worker, and its sound is thrown away, as on the page today.
+- Not covered: `FillerManager` used on its own without a `synthesize` function still loads its voice on the page (inside `useSpeechToSpeech` the fillers use the conversation's voice, so they go through the worker).
+
+Tried in Vite only. In another bundler, make the worker the way that bundler asks for and return it from the function.
 
 ### On-device recognition — `onDeviceRecognition`
 
@@ -1271,6 +1302,8 @@ Working on this repo with Claude Code: `.claude/settings.json` sets the model to
 ### v1.1.0 (not published yet)
 
 **New voice, and a new default.** `hi_IN-navgurukul-medium` reads Hindi, English and mixed sentences with an Indian accent. `useTextToSpeech`, `useSpeechToSpeech` and `TTSLogic` use it when no `voiceId` is given (`voiceId` is now optional). Apps that name a voice keep it. See [NavGurukul's voice](#navgurukuls-voice).
+
+**`synthesisWorker`** (experimental, off by default): make the voice in a worker so the page stays free while a sentence is made. See [Making the voice in a worker](#making-the-voice-in-a-worker--synthesisworker-experimental).
 
 **Upgrading from 1.0.10.** This is a minor version, not a patch, because some defaults change:
 

@@ -254,6 +254,19 @@ export interface TextToSpeechInitConfig {
    * Not called once the voice is stored in the browser.
    */
   onDownloadProgress?: (progress: VoiceDownloadProgress) => void;
+  /**
+   * Make the voice in a worker, so the page stays free while a sentence is
+   * made: a click on Stop, the recogniser and everything else the page does
+   * no longer wait for it. Off unless given. Give a function that makes a
+   * worker from the package's `speech-to-speech/tts-worker` entry. In Vite:
+   *
+   *     import SpeechWorker from "speech-to-speech/tts-worker?worker";
+   *     initializeTextToSpeech({ synthesisWorker: () => new SpeechWorker() });
+   *
+   * If the worker cannot start, `initializeTextToSpeech()` fails; the
+   * library does not fall back to the page's own thread by itself.
+   */
+  synthesisWorker?: () => Worker;
   autoPlay?: boolean;
   sampleRate?: number;
   volume?: number;

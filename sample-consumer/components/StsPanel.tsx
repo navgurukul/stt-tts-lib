@@ -5,6 +5,7 @@ import { VoicePicker } from "./VoicePicker";
 import type { WasmFormConfig } from "../lib/wasmPaths";
 import {
   defaultTryForm,
+  tryFormForMode,
   type StsInitForm,
   type StsTryForm,
 } from "../lib/stsForm";
@@ -160,8 +161,7 @@ export function StsPanel({
       model,
       sttMode: manualSttMode ? "manual" : "vad",
       wasm,
-      // These three only exist in VAD mode.
-      tryOut: manualSttMode ? defaultTryForm : tryOut,
+      tryOut: tryFormForMode(tryOut, manualSttMode ? "manual" : "vad"),
       heuristics: {
         shortFillerWords: shortFiller,
         longFillerWords: longFiller,
@@ -317,7 +317,7 @@ export function StsPanel({
           other setting and do the same again. The log says which settings a
           conversation started with.
           “Library default” is what an app gets when it sets nothing.
-          {manualSttMode ? " Not used in manual STT mode." : ""}
+          {manualSttMode ? " In manual STT mode only the worker setting is used." : ""}
         </p>
         <div className="config-grid">
           <div>
@@ -398,6 +398,30 @@ export function StsPanel({
             <p className="hint">
               Off: on loudspeakers the assistant can interrupt itself. On: a
               quiet voice may not interrupt it.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="try-speech-worker">
+              Make the voice in a worker (<code>tts.synthesisWorker</code>)
+            </label>
+            <select
+              id="try-speech-worker"
+              disabled={fieldDisabled}
+              value={tryOut.speechWorker}
+              onChange={(e) =>
+                setTryOut((t) => ({
+                  ...t,
+                  speechWorker: e.target.value as StsTryForm["speechWorker"],
+                }))
+              }
+            >
+              <option value="default">Library default (off)</option>
+              <option value="off">Off</option>
+              <option value="on">On</option>
+            </select>
+            <p className="hint">
+              Off: while a sentence is being made the page waits, and so
+              does a click on Stop. On: the page stays free.
             </p>
           </div>
         </div>

@@ -11,6 +11,7 @@ import {
   toSpeechToSpeechInitConfig,
   type StsInitForm,
 } from "./lib/stsForm";
+import { makeSpeechWorker } from "./lib/speechWorker";
 import { explainStartFailure } from "./lib/micHelp";
 import "./styles/app.css";
 
@@ -115,9 +116,10 @@ function StsOnlyDemo() {
     async (form: StsInitForm) => {
       setStatusLine("Initializing...");
       log("🚀 initialize() on useSpeechToSpeech…", "info");
-      if ((form.sttMode ?? "vad") === "vad") {
-        log(`🧪 Started with ${describeTryForm(form.tryOut)}`, "info");
-      }
+      log(
+        `🧪 Started with ${describeTryForm(form.tryOut, form.sttMode)}`,
+        "info",
+      );
       llmRef.current = {
         apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
         apiKey: form.apiKey,
@@ -126,7 +128,7 @@ function StsOnlyDemo() {
       try {
         const mode = form.sttMode ?? "vad";
         setActiveSttMode(mode);
-        await sts.initialize(toSpeechToSpeechInitConfig(form));
+        await sts.initialize(toSpeechToSpeechInitConfig(form, makeSpeechWorker));
         setManualAwaitingResume(false);
         setStatusLine(
           mode === "manual"

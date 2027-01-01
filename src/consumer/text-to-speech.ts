@@ -3,6 +3,7 @@
  * Copyright (C) 2026 Navgurukul
  */
 
+import { logger } from "../internal/logger.js";
 import { TTSLogic } from "../tts/piper-synthesizer.js";
 import { DEFAULT_VOICE_ID, navgurukulVoice } from "../tts/navgurukul-voices.js";
 import { ensureWasmCached } from "../tts/wasm-cache.js";
@@ -28,6 +29,9 @@ function splitIntoSentences(text: string): string[] {
 export async function initializeTextToSpeech(
   config: TextToSpeechInitConfig,
 ): Promise<void> {
+  // A voice in the speech worker stays there until it is let go of. One
+  // made on the page needs nothing: it goes when nothing refers to it.
+  const previous = speechRuntime.ttsInit?.synthesisWorker ? speechRuntime.tts : null;
   speechRuntime.ttsInit = config;
 
   const player = useSharedAudioPlayer();
@@ -48,9 +52,11 @@ export async function initializeTextToSpeech(
 
   // Self-hosted `wasmPaths` are passed to Piper as they are, so there is
   // nothing to pre-cache for them. The CDN files go through the Cache API.
+  // With `synthesisWorker` the worker fetches and keeps what it needs itself.
   if (
     config.enableWasmCache !== false &&
     !config.wasmPaths &&
+    !config.synthesisWorker &&
     !navgurukulVoice(config.voiceId || DEFAULT_VOICE_ID)
   ) {
     await ensureWasmCached();
@@ -59,12 +65,14 @@ export async function initializeTextToSpeech(
   if (speechRuntime.tts) {
     speechRuntime.tts = null;
   }
+  void previous?.dispose().catch(() => undefined);
 
   speechRuntime.tts = new TTSLogic({
     voiceId: config.voiceId,
     wasmPaths: config.wasmPaths,
     enableWasmCache: config.enableWasmCache,
     onDownloadProgress: config.onDownloadProgress,
+    synthesisWorker: config.synthesisWorker,
     sampleRate: config.sampleRate,
     useSharedAudioPlayer: true,
     warmUp: true,
@@ -75,7 +83,10 @@ export async function initializeTextToSpeech(
 }
 
 export async function prefetchTextToSpeechAssets(
-  config: Pick<TextToSpeechInitConfig, "wasmPaths" | "enableWasmCache"> & {
+  config: Pick<
+    TextToSpeechInitConfig,
+    "wasmPaths" | "enableWasmCache" | "synthesisWorker"
+  > & {
     voiceId?: string;
   } = {},
 ): Promise<void> {
@@ -96,7 +107,28 @@ export async function prefetchTextToSpeechAssets(
     await ensureWasmCached();
   }
 
-  if (config.voiceId) {
+  if (config.voiceId && config.synthesisWorker) {
+    // Loaded and warmed up where the speech will be made, with the same
+    // files the app will use; nothing of the voice is loaded on the page.
+    const tts = new TTSLogic({
+      voiceId: config.voiceId,
+      wasmPaths: config.wasmPaths,
+      enableWasmCache: config.enableWasmCache,
+      synthesisWorker: config.synthesisWorker,
+      warmUp: true,
+      useSharedAudioPlayer: false,
+    });
+    try {
+      await tts.initialize();
+      await tts.dispose();
+    } catch (error) {
+      // As without the worker: a failed prefetch is logged, not thrown.
+      logger.error(
+        `[speech-to-speech] TTS prefetch in the speech worker failed for "${config.voiceId}":`,
+        error,
+      );
+    }
+  } else if (config.voiceId) {
     const { prefetchTTSModel } = await import("../tts/piper-synthesizer.js");
     await prefetchTTSModel(config.voiceId);
   }

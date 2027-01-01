@@ -57,6 +57,16 @@
         "default": "./dist/tts/index.cjs"
       }
     },
+    "./tts-worker": {
+      "import": {
+        "types": "./dist/tts/worker.d.ts",
+        "default": "./dist/tts/worker.mjs"
+      },
+      "require": {
+        "types": "./dist/tts/worker.d.cts",
+        "default": "./dist/tts/worker.cjs"
+      }
+    },
     "./vite": {
       "import": {
         "types": "./dist/vite/index.d.ts",
