@@ -211,7 +211,16 @@ async function loadClips(): Promise<void> {
 }
 
 /** Everything said, by whom and when (page clock, ms). */
-const spoken: Array<{ text: string; start: number; end: number; who: "user" | "agent" }> = [];
+const spoken: Array<{
+  text: string;
+  start: number;
+  end: number;
+  who: "user" | "agent";
+  /** The assistant's words: the clip they came from. */
+  clipId?: string;
+  /** The stand-in recogniser wrote this word in a result. */
+  written?: boolean;
+}> = [];
 
 /**
  * Plays a clip into the microphone. Returns when its speech starts and ends.
@@ -270,7 +279,7 @@ AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode, w
       const base = now() - (offset ?? 0) * 1000;
       for (const w of clip.timed) {
         if (w.end > (offset ?? 0) * 1000) {
-          spoken.push({ text: w.text, start: base + w.start, end: base + w.end, who: "agent" });
+          spoken.push({ text: w.text, start: base + w.start, end: base + w.end, who: "agent", clipId: clip.id });
         }
       }
     }
@@ -329,7 +338,7 @@ class ScriptedRecognition {
   }
 
   /** Words captured by this session whose results would have arrived by `upTo`. */
-  private heard(upTo: number, flush = false): string[] {
+  private heard(upTo: number, flush = false): typeof spoken {
     const lag = flush ? 0 : (model.resultLagMs as number);
     return spoken
       .filter((w) => {
@@ -341,12 +350,11 @@ class ScriptedRecognition {
         if (captured / Math.max(1, w.end - w.start) < (model.minHeardFraction as number)) return false;
         return w.end + lag <= upTo;
       })
-      .sort((a, b) => a.start - b.start)
-      .map((w) => w.text);
+      .sort((a, b) => a.start - b.start);
   }
 
-  private emit(words: string[], finalise: boolean) {
-    const segment = words.slice(this.segmentFrom).join(" ");
+  private emit(words: typeof spoken, finalise: boolean) {
+    const segment = words.slice(this.segmentFrom).map((w) => w.text).join(" ");
     const results: Array<Record<string, unknown>> = this.finals.map((text) => result(text, true));
     if (segment) results.push(result(segment, finalise));
     if (finalise && segment) {
@@ -354,6 +362,7 @@ class ScriptedRecognition {
       this.segmentFrom = words.length;
     }
     if (results.length === 0) return;
+    for (const word of words) word.written = true;
     this.fire("result", {
       resultIndex: Math.max(0, results.length - 1),
       results: Object.assign(results, { item: (i: number) => results[i] }),
@@ -826,6 +835,9 @@ async function ownWord(): Promise<void> {
       rows.push({
         scenario: "own-word",
         clip: `"${word.text}" at ${db} dB`,
+        // From what the recogniser wrote, not from what reached the app: a
+        // word rightly ignored as echo never becomes a transcript.
+        ownWordWritten: spoken.some((s) => s.clipId === id && s.start >= from && s.written === true),
         selfPauses: session.pauses.filter((t) => t >= from).length,
         selfInterrupts: session.bargeIns.length,
         userTurnsInvented: session.finals.length,
@@ -896,8 +908,10 @@ function summarise() {
       : `${r.selfPauses} / ${r.selfInterrupts}`;
   }
   if (of("own-word").length > 0) {
-    // Only the tries in which the assistant was heard are counted.
-    const heardOwnWord = of("own-word").filter((r) => !r.error);
+    // Only the tries in which the recogniser wrote the word are counted: a
+    // word it never heard could not stop the assistant.
+    const audibleTries = of("own-word").filter((r) => !r.error);
+    const heardOwnWord = audibleTries.filter((r) => r.ownWordWritten === true);
     summary["the assistant's own stop word, heard by the recogniser: it stopped itself"] = share(
       heardOwnWord,
       (r) => (r.selfInterrupts as number) > 0,
@@ -906,7 +920,11 @@ function summarise() {
       heardOwnWord,
       (r) => (r.selfPauses as number) > 0,
     );
-    const unheard = of("own-word").length - heardOwnWord.length;
+    const unwritten = audibleTries.length - heardOwnWord.length;
+    if (unwritten > 0) {
+      summary["the assistant's own stop word: tries not counted, the recogniser did not hear the word"] = unwritten;
+    }
+    const unheard = of("own-word").length - audibleTries.length;
     if (unheard > 0) {
       summary["the assistant's own stop word: tries not counted, the assistant was never audible"] = unheard;
     }
