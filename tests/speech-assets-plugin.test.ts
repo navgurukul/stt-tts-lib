@@ -64,6 +64,11 @@ describe("speech assets middleware", () => {
     return { passedOn, status: status(), headers, body: await finished };
   }
 
+  it("lets a cross-origin isolated page start threads from the runtime's file", async () => {
+    const { headers } = await request("/ort/ort-wasm-simd-threaded.mjs");
+    expect(headers["cross-origin-embedder-policy"]).toBe("require-corp");
+  });
+
   it.each([
     ["/ort/ort-wasm-simd-threaded.mjs", "glue-v1"],
     // Vite asks for the runtime's JavaScript with "?import" appended.

@@ -39,6 +39,10 @@ function contentTypeFor(fileName: string): string {
 
 function setCorpHeaders(res: ServerResponse): void {
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  // On a cross-origin isolated page ONNX Runtime starts its threads from the
+  // .mjs file here. Chrome refuses a thread whose file lacks this header, and
+  // the runtime then waits for it for ever.
+  res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
   // These URLs carry no version, and the files behind them change whenever
   // onnxruntime-web or the VAD package is upgraded. A long cache lifetime left
   // the browser running the old runtime's JavaScript against the new one, and

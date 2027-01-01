@@ -57,7 +57,8 @@ export interface PiperSynthesizerConfig {
   /**
    * Custom paths for WASM files.  When provided the library will use these
    * URLs directly instead of the CDN, which is useful for self-hosting
-   * (e.g. from a `public/piper-wasm/` folder).
+   * (e.g. from a `public/piper-wasm/` folder).  Each path can be given on
+   * its own: `{ onnxWasm: "/ort/" }` leaves the phonemizer files on the CDN.
    *
    * If omitted the library automatically caches the CDN assets via the
    * Cache API so they are only downloaded once.
@@ -211,8 +212,8 @@ export class TTSLogic {
 
       // --- Step 1: resolve WASM paths (custom, cached, or CDN) ----------
       let wasmPaths: { onnxWasm: string; piperData: string; piperWasm: string };
-      const onnxWasm =
-        this.config.wasmPaths?.onnxWasm ?? (await matchingOnnxWasmBase());
+      const appPaths = this.config.wasmPaths;
+      const onnxWasm = appPaths?.onnxWasm ?? (await matchingOnnxWasmBase());
 
       const own = navgurukulVoice(voiceId);
       if (own) {
@@ -223,26 +224,27 @@ export class TTSLogic {
         return;
       }
 
-      if (this.config.wasmPaths) {
+      if (appPaths?.piperData && appPaths.piperWasm) {
         // Consumer provided explicit paths (e.g. self-hosted from public/)
         logger.info("📦 Using custom WASM paths");
         wasmPaths = {
           onnxWasm,
-          piperData: this.config.wasmPaths.piperData,
-          piperWasm: this.config.wasmPaths.piperWasm,
-        };
-      } else if (this.config.enableWasmCache !== false) {
-        // Use Cache API to persist CDN blobs as Blob URLs
-        logger.info("📦 Caching WASM assets via Cache API...");
-        const cached = await ensureWasmCached(WASM_BASE);
-        wasmPaths = {
-          onnxWasm,
-          piperData: cached.piperData,
-          piperWasm: cached.piperWasm,
+          piperData: appPaths.piperData,
+          piperWasm: appPaths.piperWasm,
         };
       } else {
-        // Fall back to default CDN URLs (original behaviour)
-        wasmPaths = { ...TtsSession.WASM_LOCATIONS, onnxWasm };
+        // An app may serve only ONNX Runtime itself. The phonemizer files it
+        // does not name come from the CDN, through the Cache API if allowed.
+        let defaults: { piperData: string; piperWasm: string } = TtsSession.WASM_LOCATIONS;
+        if (this.config.enableWasmCache !== false) {
+          logger.info("📦 Caching WASM assets via Cache API...");
+          defaults = await ensureWasmCached(WASM_BASE);
+        }
+        wasmPaths = {
+          onnxWasm,
+          piperData: appPaths?.piperData ?? defaults.piperData,
+          piperWasm: appPaths?.piperWasm ?? defaults.piperWasm,
+        };
       }
 
       // --- Step 2: download / cache the voice model --------------------
