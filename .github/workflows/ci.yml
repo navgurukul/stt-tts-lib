@@ -49,3 +49,6 @@ jobs:
 
       - name: Check built package
         run: npm run check:dist
+
+      - name: Load the packed package
+        run: npm run check:package
