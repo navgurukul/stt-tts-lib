@@ -760,7 +760,14 @@ async function echo(): Promise<void> {
     const from = now();
     const speaking = session.speak(REPLY);
     speaking.catch((error) => note(`speak failed: ${error}`));
-    await waitForAgent();
+    // A reply nobody could hear has no echo: "0 self-pauses" would say nothing.
+    if ((await waitForAgent()) === null) {
+      rows.push({ scenario: "echo", clip: `${db} dB`, error: "assistant never audible" });
+      session.close();
+      echoGain.gain.value = echoAlways;
+      await sleep(300);
+      continue;
+    }
     const replyMs = REPLY.reduce((a, id) => a + clips.get(id)!.buffer.duration * 1000, 0);
     await sleep(replyMs + 6000);
     const selfPauses = session.pauses.filter((t) => t >= from).length;
@@ -802,7 +809,18 @@ async function ownWord(): Promise<void> {
       const reply = [id, ...REPLY.slice(0, 3)];
       const speaking = session.speak(reply);
       speaking.catch((error) => note(`speak failed: ${error}`));
-      await waitForAgent();
+      // A reply nobody could hear cannot stop itself: it is not a "0".
+      if ((await waitForAgent()) === null) {
+        rows.push({
+          scenario: "own-word",
+          clip: `"${word.text}" at ${db} dB`,
+          error: "assistant never audible",
+        });
+        session.close();
+        echoGain.gain.value = echoAlways;
+        await sleep(300);
+        continue;
+      }
       const replyMs = reply.reduce((a, clip) => a + clips.get(clip)!.buffer.duration * 1000, 0);
       await sleep(replyMs + 4000);
       rows.push({
@@ -873,17 +891,25 @@ function summarise() {
   summary["noises that paused the assistant"] = share(of("noise"), (r) => r.paused === true);
   summary["noises that stopped the assistant"] = share(of("noise"), (r) => r.confirmed === true);
   for (const r of of("echo")) {
-    summary[`echo at ${r.clip}: self-pauses / self-interruptions`] = `${r.selfPauses} / ${r.selfInterrupts}`;
+    summary[`echo at ${r.clip}: self-pauses / self-interruptions`] = r.error
+      ? `not measured (${r.error})`
+      : `${r.selfPauses} / ${r.selfInterrupts}`;
   }
   if (of("own-word").length > 0) {
+    // Only the tries in which the assistant was heard are counted.
+    const heardOwnWord = of("own-word").filter((r) => !r.error);
     summary["the assistant's own stop word, heard by the recogniser: it stopped itself"] = share(
-      of("own-word"),
+      heardOwnWord,
       (r) => (r.selfInterrupts as number) > 0,
     );
     summary["the assistant's own stop word, heard by the recogniser: it paused itself"] = share(
-      of("own-word"),
+      heardOwnWord,
       (r) => (r.selfPauses as number) > 0,
     );
+    const unheard = of("own-word").length - heardOwnWord.length;
+    if (unheard > 0) {
+      summary["the assistant's own stop word: tries not counted, the assistant was never audible"] = unheard;
+    }
   }
   summary["recogniser sessions opened"] = recogniserSessions;
   return summary;

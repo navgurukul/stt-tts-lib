@@ -540,6 +540,8 @@ export function createSpeechToSpeechControls(
     at: number;
     /** `voiceEvidenceAt` as it stood then. */
     evidenceAt: number;
+    /** The words of the clips that had sounded lately, as the player had them then. */
+    assistantWords: string[];
   } | null = null;
   let interruptWordTimer: ReturnType<typeof setTimeout> | null = null;
   /** When a voice was last known to be at the microphone during a reply. */
@@ -1585,22 +1587,35 @@ export function createSpeechToSpeechControls(
   };
 
   /**
-   * Has a clip that sounded a moment ago this word in it? Known only for
+   * The words of the clips that sounded a moment ago. Known only for
    * audio that was queued with its words (`speak`, `speakSentences`, or
    * `enqueueAudioIntoPlayer` with its third argument), and only where the
    * player keeps track of them.
    */
-  const assistantSaidLately = (word: string): boolean => {
-    if (typeof player.getRecentlySpokenText !== "function") return false;
-    const texts = player.getRecentlySpokenText(INTERRUPT_WORD_OWN_WORDS_MS);
+  const assistantWordsLately = (): string[] => {
+    if (typeof player.getRecentlySpokenText !== "function") return [];
     // A player of the app's own: take nothing for granted about its answer.
-    if (!Array.isArray(texts)) return false;
-    return texts.some(
-      (text) =>
-        typeof text === "string" &&
-        spokenWords(text).some((spoken) => soundsLike(spoken, word)),
-    );
+    // This is asked from inside the recogniser's callback, so a player
+    // that throws must not take the recogniser's words down with it.
+    let texts: unknown;
+    try {
+      texts = player.getRecentlySpokenText(INTERRUPT_WORD_OWN_WORDS_MS);
+    } catch (error) {
+      log(
+        `[Stop word] the player could not say what it played lately (${error instanceof Error ? error.message : String(error)}) — the assistant's own words are not checked for this word`,
+        "warning",
+      );
+      return [];
+    }
+    if (!Array.isArray(texts)) return [];
+    return texts.filter((text): text is string => typeof text === "string");
   };
+
+  /** Has one of these clips this word in it, or one a recogniser writes the same way? */
+  const assistantSaid = (texts: string[], word: string): boolean =>
+    texts.some((text) =>
+      spokenWords(text).some((spoken) => soundsLike(spoken, word)),
+    );
 
   /**
    * The recogniser's words have changed (`lastWords` still holds the old
@@ -1644,6 +1659,9 @@ export function createSpeechToSpeechControls(
       base: utteranceBase,
       at: now,
       evidenceAt: voiceEvidenceAt,
+      // Read now, not when the wait is over: a clip that starts during the
+      // wait cannot be what the recogniser has already written.
+      assistantWords: assistantWordsLately(),
     };
     log(
       `[Stop word] "${heard}" heard while the assistant speaks — taken if nothing follows for ${INTERRUPT_WORD_SETTLE_MS} ms`,
@@ -1681,11 +1699,13 @@ export function createSpeechToSpeechControls(
     // the user's even if the assistant was saying the same one.
     if (
       voice === null &&
-      candidate.word.split(" ").some((word) => assistantSaidLately(word))
+      candidate.word
+        .split(" ")
+        .some((word) => assistantSaid(candidate.assistantWords, word))
     ) {
       interruptWord = null;
       log(
-        `[Stop word] "${candidate.word}" ignored — the assistant said it, or a word like it, in the last ${INTERRUPT_WORD_OWN_WORDS_MS} ms, and the echo guard cannot tell whose voice this was`,
+        `[Stop word] "${candidate.word}" ignored — the assistant said it, or a word like it, in the ${INTERRUPT_WORD_OWN_WORDS_MS} ms before the recogniser reported it, and the echo guard cannot tell whose voice this was`,
         "info",
       );
       return;
