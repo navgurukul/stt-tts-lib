@@ -970,6 +970,33 @@ describe("STTLogic and a session the browser does not close", () => {
   });
 });
 
+describe("STTLogic.msSinceLastResult", () => {
+  it("is null until the recogniser returns something, then counts up", () => {
+    const { stt, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    expect(stt.msSinceLastResult()).toBeNull();
+
+    recognition.emitResults([{ text: "hello", final: false }]);
+    expect(stt.msSinceLastResult()).toBe(0);
+    vi.advanceTimersByTime(400);
+    expect(stt.msSinceLastResult()).toBe(400);
+
+    recognition.emitResults([{ text: "hello there", final: false }]);
+    expect(stt.msSinceLastResult()).toBe(0);
+  });
+
+  it("starts again from null for the next session", () => {
+    const { stt, recognition } = createStt();
+    stt.start();
+    recognition.emitStart();
+    recognition.emitResults([{ text: "hello", final: true }]);
+    stt.stop();
+    stt.start();
+    expect(stt.msSinceLastResult()).toBeNull();
+  });
+});
+
 describe("STTLogic destroyed while it reopens a session the browser ended", () => {
   function createLogged() {
     const logs: string[] = [];

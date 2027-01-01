@@ -22,6 +22,7 @@ import {
   toSpeechToSpeechInitConfig,
   type StsInitForm,
 } from "./lib/stsForm";
+import { createTurnStats } from "./lib/turnStats";
 import { wasmConfigFromForm, type WasmFormConfig } from "./lib/wasmPaths";
 import { explainStartFailure } from "./lib/micHelp";
 import "./styles/app.css";
@@ -45,6 +46,7 @@ function DemoApp() {
   >(async () => {});
   const stsReadyRef = useRef<() => boolean>(() => false);
   const agentAbortRef = useRef<AbortController | null>(null);
+  const turnStatsRef = useRef(createTurnStats());
   const interviewGenRef = useRef(0);
 
   const [finalTranscript, setFinalTranscript] = useState("");
@@ -116,6 +118,7 @@ function DemoApp() {
       agentAbortRef.current?.abort();
       log("Barge-in — aborted the agent reply", "info");
     },
+    onTurnCheck: (event) => turnStatsRef.current.add(event),
     onError: (error) => {
       // Kept for startStsTranscription, which explains it to the user.
       startFailureRef.current = error;
@@ -310,6 +313,9 @@ function DemoApp() {
     setManualAwaitingResume(false);
     setStsStatus("Stopped");
     log("⏹️ Conversation stopped", "info");
+    const turnSummary = turnStatsRef.current.summary();
+    if (turnSummary) log(`📊 ${turnSummary}`, "info");
+    turnStatsRef.current.reset();
   }, [log, sts.stopConversation]);
 
   /** End the session, so the settings unlock and another one can be tried. */

@@ -72,7 +72,7 @@ describe("demo: try it on and off", () => {
     expect(config.echoGuard).toBe(false);
     expect("listenAhead" in config.stt).toBe(false);
     expect(config.bargeIn).toBe(true);
-    expect(config.stt.vad).toEqual({ minSpeechMs: 200, minSilenceMs: 1500 });
+    expect(config.stt.vad).toEqual({ endOfTurn: "silence", minSpeechMs: 200, minSilenceMs: 1500 });
   });
 
   it("says in one line what a conversation was started with", () => {
