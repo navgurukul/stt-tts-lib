@@ -4,6 +4,7 @@
  */
 
 import type { WasmPaths } from "../tts/wasm-cache.js";
+import type { VoiceFileAddresses } from "../tts/navgurukul-voices.js";
 import type { VoiceDownloadProgress } from "../tts/piper-synthesizer.js";
 import type { AudioPlayerConfig } from "../tts/audio-player.js";
 import type { VADControllerOptions } from "../stt/vad-controller.js";
@@ -247,6 +248,12 @@ export interface TextToSpeechInitConfig {
    * for example `"en_US-hfc_female-medium"`.
    */
   voiceId?: string;
+  /**
+   * NavGurukul's voices only: your own addresses for the voice's three files,
+   * for an app that serves them itself. Give all three. The browser keeps the
+   * files by address, so a new version needs new addresses.
+   */
+  voiceFiles?: VoiceFileAddresses;
   wasmPaths?: WasmPaths;
   enableWasmCache?: boolean;
   /**

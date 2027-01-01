@@ -7,11 +7,21 @@
  * navgurukul-session.ts runs it.
  */
 
-export interface NavgurukulVoice {
+import { logger } from "../internal/logger.js";
+
+/** Where an app serves its own copies of a NavGurukul voice's three files. */
+export interface VoiceFileAddresses {
+  /** The voice model, `.onnx`. */
   modelUrl: string;
+  /** The model's config, `.onnx.json`. */
   configUrl: string;
-  /** The voice's espeak-ng data, in one file. */
+  /** The voice's pronunciation data (espeak-ng's, in one file), `.sounds.bin`. */
   soundsUrl: string;
+}
+
+export interface NavgurukulVoice extends VoiceFileAddresses {
+  /** The addresses are the app's own: see `VoiceFiles.byAddress`. */
+  byAddress?: boolean;
 }
 
 const HOST = "https://navgurukul.github.io/hindi-english-voice";
@@ -32,6 +42,36 @@ const VOICES: Record<string, NavgurukulVoice> = {
   },
 };
 
-export function navgurukulVoice(voiceId: string): NavgurukulVoice | null {
-  return Object.prototype.hasOwnProperty.call(VOICES, voiceId) ? VOICES[voiceId] : null;
+/** The voice's files, from the app's own addresses when it gives them; `null` for a Piper voice. */
+export function navgurukulVoice(
+  voiceId: string,
+  voiceFiles?: VoiceFileAddresses,
+): NavgurukulVoice | null {
+  const voice = Object.prototype.hasOwnProperty.call(VOICES, voiceId) ? VOICES[voiceId] : null;
+  if (!voiceFiles) return voice;
+  if (!voice) {
+    logger.warn(`[TTS] voiceFiles has no effect on "${voiceId}": it is for NavGurukul's voices only`);
+    return null;
+  }
+  // All three or none: a model with another version's config speaks wrongly, without an error.
+  const address = (name: keyof VoiceFileAddresses) => {
+    if (!voiceFiles[name]) throw new Error(`voiceFiles.${name} is missing: give all three addresses`);
+    return absolute(voiceFiles[name]);
+  };
+  return {
+    modelUrl: address("modelUrl"),
+    configUrl: address("configUrl"),
+    soundsUrl: address("soundsUrl"),
+    byAddress: true,
+  };
+}
+
+/** "voice/a.onnx" is another file on another page of the site, so files are kept by the full address. */
+function absolute(url: string): string {
+  const base = typeof document === "undefined" ? globalThis.location?.href : document.baseURI;
+  try {
+    return new URL(url, base).href;
+  } catch {
+    return url;
+  }
 }

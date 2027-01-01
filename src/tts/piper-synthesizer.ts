@@ -37,7 +37,7 @@ import {
 } from "./voice-store.js";
 import { decodePcmWav } from "./wav.js";
 import { openNavgurukulSession, type NavgurukulSession } from "./navgurukul-session.js";
-import { DEFAULT_VOICE_ID, navgurukulVoice } from "./navgurukul-voices.js";
+import { DEFAULT_VOICE_ID, navgurukulVoice, type VoiceFileAddresses } from "./navgurukul-voices.js";
 
 /** Voices downloaded again on this page because the stored copy would not load. */
 const redownloadedVoices = new Set<string>();
@@ -49,6 +49,12 @@ export interface PiperSynthesizerConfig {
    * `"en_US-hfc_female-medium"`.
    */
   voiceId?: string;
+  /**
+   * NavGurukul's voices only: your own addresses for the voice's three files,
+   * for an app that serves them itself. Give all three. The browser keeps the
+   * files by address, so a new version needs new addresses.
+   */
+  voiceFiles?: VoiceFileAddresses;
   /** Sample rate (default: 22050) */
   sampleRate?: number;
   /** Use shared audio player singleton (default: true) */
@@ -214,7 +220,7 @@ export class TTSLogic {
       const onnxWasm =
         this.config.wasmPaths?.onnxWasm ?? (await matchingOnnxWasmBase());
 
-      const own = navgurukulVoice(voiceId);
+      const own = navgurukulVoice(voiceId, this.config.voiceFiles);
       if (own) {
         // NavGurukul's voices bring their own pronunciation data, so the
         // Piper package's 9 MB of it is not needed.
@@ -538,22 +544,29 @@ const _prefetchCache = globalSingleton(
 /**
  * Pre-warm a Piper TTS voice so the first `synthesize()` call in user code
  * has minimal latency. Safe to call multiple times — subsequent calls for
- * the same `voiceId` return the cached promise immediately.
+ * the same `voiceId` and `voiceFiles` return the cached promise immediately.
  *
  * @param voiceId - Voice ID to warm up (e.g. `"en_US-hfc_female-medium"`)
+ * @param voiceFiles - Your own addresses for the files of a NavGurukul voice
  * @returns `true` on success, `false` if warmup failed (error is logged)
  *
  * @example
  * // Call early in your app boot, before the user interacts
  * prefetchTTSModel("en_US-hfc_female-medium");
  */
-export function prefetchTTSModel(voiceId: string): Promise<boolean> {
+export function prefetchTTSModel(
+  voiceId: string,
+  voiceFiles?: VoiceFileAddresses,
+): Promise<boolean> {
   if (!voiceId) return Promise.resolve(false);
-  if (_prefetchCache.has(voiceId)) return _prefetchCache.get(voiceId)!;
+  const key = voiceFiles
+    ? [voiceId, voiceFiles.modelUrl, voiceFiles.configUrl, voiceFiles.soundsUrl].join("\n")
+    : voiceId;
+  if (_prefetchCache.has(key)) return _prefetchCache.get(key)!;
 
   const task = (async () => {
     try {
-      const tts = new TTSLogic({ voiceId, warmUp: true, useSharedAudioPlayer: false });
+      const tts = new TTSLogic({ voiceId, voiceFiles, warmUp: true, useSharedAudioPlayer: false });
       await tts.initialize();
       await tts.dispose();
       logger.info(`[speech-to-speech] TTS prefetch complete for "${voiceId}"`);
@@ -567,6 +580,6 @@ export function prefetchTTSModel(voiceId: string): Promise<boolean> {
     }
   })();
 
-  _prefetchCache.set(voiceId, task);
+  _prefetchCache.set(key, task);
   return task;
 }

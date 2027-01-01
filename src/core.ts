@@ -97,3 +97,4 @@ export type {
 
 export type { CompatibilityInfo } from "./stt/stt-logic.js";
 export type { WasmPaths } from "./tts/wasm-cache.js";
+export type { VoiceFileAddresses } from "./tts/navgurukul-voices.js";

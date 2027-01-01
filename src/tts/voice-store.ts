@@ -24,6 +24,12 @@ const MIN_MODEL_BYTES = 1024 * 1024;
 export interface VoiceFiles {
   modelUrl: string;
   configUrl: string;
+  /**
+   * Keep the files by their full addresses, not by file name only. For
+   * addresses an app gives: its file may have the name of one already stored
+   * and be another voice, or another version.
+   */
+  byAddress?: boolean;
 }
 
 export type VoiceProgress = (loaded: number, total: number) => void;
@@ -40,6 +46,35 @@ export type StoredVoiceState = "complete" | "missing" | "damaged" | "no-storage"
 function fileName(url: string): string {
   const parts = url.split("/");
   return parts[parts.length - 1];
+}
+
+/** A short name for a text (cyrb53, 53 bits). Not for secrets. */
+function hash(text: string): string {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+
+/** The names the two files are stored under. */
+function storedNames(files: VoiceFiles): { model: string; config: string } {
+  if (!files.byAddress) {
+    return { model: fileName(files.modelUrl), config: fileName(files.configUrl) };
+  }
+  // One name for the pair, so that a model is never read with another address's config.
+  const name = `app-${hash(`${files.modelUrl}\n${files.configUrl}`)}.onnx`;
+  return { model: name, config: `${name}.json` };
+}
+
+/** What tells one voice's download from another's, on this page and across tabs. */
+function downloadKey(files: VoiceFiles): string {
+  return files.byAddress ? storedNames(files).model : files.modelUrl;
 }
 
 async function root(): Promise<FileSystemDirectoryHandle | null> {
@@ -77,8 +112,9 @@ export async function storedVoiceState(files: VoiceFiles): Promise<StoredVoiceSt
   } catch {
     return "missing";
   }
-  const model = await read(dir, fileName(files.modelUrl));
-  const config = await read(dir, fileName(files.configUrl));
+  const names = storedNames(files);
+  const model = await read(dir, names.model);
+  const config = await read(dir, names.config);
   if (!model && !config) return "missing";
   if (!model || model.size < MIN_MODEL_BYTES) return "damaged";
   if (!config || config.size === 0 || !(await isJson(config))) return "damaged";
@@ -93,8 +129,9 @@ export async function readStoredVoice(
   if (!top) return null;
   try {
     const dir = await top.getDirectoryHandle(FOLDER);
-    const model = await read(dir, fileName(files.modelUrl));
-    const config = await read(dir, fileName(files.configUrl));
+    const names = storedNames(files);
+    const model = await read(dir, names.model);
+    const config = await read(dir, names.config);
     return model && config ? { model: await model.arrayBuffer(), config: await config.text() } : null;
   } catch {
     return null;
@@ -111,9 +148,9 @@ export async function removeStoredVoice(files: VoiceFiles): Promise<void> {
   } catch {
     return;
   }
-  for (const url of [files.modelUrl, files.configUrl]) {
+  for (const name of Object.values(storedNames(files))) {
     try {
-      await dir.removeEntry(fileName(url));
+      await dir.removeEntry(name);
     } catch {
       // not there, or held open by another tab
     }
@@ -178,8 +215,9 @@ async function save(dir: FileSystemDirectoryHandle, name: string, blob: Blob): P
  * private file system but not write to it from a page; asking first saves
  * downloading the model twice (once here, once by the session).
  */
-async function canWrite(dir: FileSystemDirectoryHandle): Promise<boolean> {
-  const probe = ".write-check";
+async function canWrite(dir: FileSystemDirectoryHandle, name: string): Promise<boolean> {
+  // A name of its own per voice: two voices starting together would remove each other's.
+  const probe = `.write-check-${name}`;
   try {
     const handle = await dir.getFileHandle(probe, { create: true });
     const able = typeof handle.createWritable === "function";
@@ -199,7 +237,7 @@ async function downloadAndStore(files: VoiceFiles, onProgress?: VoiceProgress): 
   } catch {
     return false;
   }
-  if (!(await canWrite(dir))) return false;
+  if (!(await canWrite(dir, storedNames(files).model))) return false;
 
   const config = await fetchAll(files.configUrl, "voice config");
   if (!(await isJson(config))) {
@@ -214,8 +252,9 @@ async function downloadAndStore(files: VoiceFiles, onProgress?: VoiceProgress): 
 
   try {
     // The model first: the pair counts as stored only once the config is there too.
-    await save(dir, fileName(files.modelUrl), model);
-    await save(dir, fileName(files.configUrl), config);
+    const names = storedNames(files);
+    await save(dir, names.model, model);
+    await save(dir, names.config, config);
     return true;
   } catch (error) {
     // Out of space, or storage refused. Leave nothing half-written behind:
@@ -255,7 +294,8 @@ export async function ensureVoiceStored(
   files: VoiceFiles,
   onProgress?: VoiceProgress,
 ): Promise<boolean> {
-  const running = downloads.get(files.modelUrl);
+  const key = downloadKey(files);
+  const running = downloads.get(key);
   if (running) {
     if (onProgress) running.listeners.add(onProgress);
     return running.promise;
@@ -266,7 +306,7 @@ export async function ensureVoiceStored(
   if (state === "no-storage") return false;
 
   // The check above gave way to other callers: one of them may have started.
-  const started = downloads.get(files.modelUrl);
+  const started = downloads.get(key);
   if (started) {
     if (onProgress) started.listeners.add(onProgress);
     return started.promise;
@@ -274,7 +314,7 @@ export async function ensureVoiceStored(
 
   const listeners = new Set<VoiceProgress>();
   if (onProgress) listeners.add(onProgress);
-  const promise = acrossTabs(files.modelUrl, async () => {
+  const promise = acrossTabs(key, async () => {
     // Another tab may have finished the download while this one waited.
     const now = await storedVoiceState(files);
     if (now === "complete") return true;
@@ -286,8 +326,8 @@ export async function ensureVoiceStored(
     return downloadAndStore(files, (loaded, total) => {
       for (const listener of listeners) listener(loaded, total);
     });
-  }).finally(() => downloads.delete(files.modelUrl));
-  downloads.set(files.modelUrl, { promise, listeners });
+  }).finally(() => downloads.delete(key));
+  downloads.set(key, { promise, listeners });
   return promise;
 }
 
