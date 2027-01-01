@@ -95,7 +95,7 @@ export async function playerWorker(
 }
 
 export function nextBoundaryIndex(text: string): number {
-  const idx = text.search(/[.!?,]/);
+  const idx = text.search(/[.!?,।॥]/);
   return idx >= 0 ? idx : -1;
 }
 
