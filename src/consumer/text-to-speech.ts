@@ -62,6 +62,7 @@ export async function initializeTextToSpeech(
 
   speechRuntime.tts = new TTSLogic({
     voiceId: config.voiceId,
+    voiceFiles: config.voiceFiles,
     wasmPaths: config.wasmPaths,
     enableWasmCache: config.enableWasmCache,
     onDownloadProgress: config.onDownloadProgress,
@@ -75,11 +76,13 @@ export async function initializeTextToSpeech(
 }
 
 export async function prefetchTextToSpeechAssets(
-  config: Pick<TextToSpeechInitConfig, "wasmPaths" | "enableWasmCache"> & {
+  config: Pick<TextToSpeechInitConfig, "wasmPaths" | "enableWasmCache" | "voiceFiles"> & {
     voiceId?: string;
   } = {},
 ): Promise<void> {
-  if (config.voiceId && navgurukulVoice(config.voiceId)) {
+  // voiceFiles without a voiceId are for the default voice, as in initializeTextToSpeech.
+  const voiceId = config.voiceId || (config.voiceFiles ? DEFAULT_VOICE_ID : undefined);
+  if (voiceId && navgurukulVoice(voiceId)) {
     // Uses none of the Piper package's WASM files.
   } else if (config.wasmPaths) {
     // Piper loads self-hosted files straight from these URLs, so warm the
@@ -96,9 +99,9 @@ export async function prefetchTextToSpeechAssets(
     await ensureWasmCached();
   }
 
-  if (config.voiceId) {
+  if (voiceId) {
     const { prefetchTTSModel } = await import("../tts/piper-synthesizer.js");
-    await prefetchTTSModel(config.voiceId);
+    await prefetchTTSModel(voiceId, config.voiceFiles);
   }
 }
 

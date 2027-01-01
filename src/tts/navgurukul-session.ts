@@ -189,16 +189,17 @@ const sessions = globalSingleton(
   () => new Map<string, Promise<NavgurukulSession>>(),
 );
 
-/** One session per voice for the whole page. A failed start is not kept. */
+/** One session per voice (its three files) for the whole page. A failed start is not kept. */
 export function openNavgurukulSession(
   voice: NavgurukulVoice,
   onnxWasm: string,
   onProgress?: VoiceProgress,
 ): Promise<NavgurukulSession> {
-  const running = sessions.get(voice.modelUrl);
+  const key = [voice.modelUrl, voice.configUrl, voice.soundsUrl].join("\n");
+  const running = sessions.get(key);
   if (running) return running;
   const started = NavgurukulSession.open(voice, onnxWasm, onProgress);
-  sessions.set(voice.modelUrl, started);
-  started.catch(() => sessions.delete(voice.modelUrl));
+  sessions.set(key, started);
+  started.catch(() => sessions.delete(key));
   return started;
 }

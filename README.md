@@ -944,7 +944,7 @@ The `onLog` handlers are not affected and still receive every message.
 | ONNX Runtime WASM, VAD model (speech-to-speech) | Your own app (`/ort/`, `/vad/` via the Vite plugin) | Already self-hosted.                                                              |
 | ONNX Runtime WASM (Piper TTS)  | jsDelivr CDN, for the `onnxruntime-web` version you installed | Pass `wasmPaths.onnxWasm`, for example `"/ort/"` when you use the Vite plugin.       |
 | Piper phonemizer (WASM + data) | jsDelivr CDN, then kept in the browser Cache API | Pass `wasmPaths` with your own URLs.                                                          |
-| NavGurukul's voice (model and pronunciation data) | GitHub Pages, then kept in browser storage | Not configurable yet. |
+| NavGurukul's voice (model and pronunciation data) | GitHub Pages, then kept in browser storage | Pass `voiceFiles` with your own URLs: see [Serving the voice yourself](#serving-the-voice-yourself). |
 | Piper voice models             | Hugging Face, then kept in browser storage (OPFS) | Not configurable yet: the download location is fixed in `@realtimex/piper-tts-web`.           |
 
 So a first run needs the network for the phonemizer (unless self-hosted) and for the voice; later runs work from the browser's stored copies.
@@ -1172,6 +1172,26 @@ See [Piper Voices](https://rhasspy.github.io/piper-samples/) for the complete li
 - It brings its own pronunciation data (1 MB) and does not use the Piper package's WASM files, so `wasmPaths.piperData` and `wasmPaths.piperWasm` have no effect on it. `wasmPaths.onnxWasm` does.
 - It is a first version, chosen by speech-recogniser scores (it heard 98% of the words). People have not rated it yet.
 
+#### Serving the voice yourself
+
+The voice's three files come from GitHub Pages. If a network blocks that, or your app must run from its own server, copy the files there and give their addresses, all three:
+
+```ts
+const voiceFiles = {
+  modelUrl: "/voice/hi_IN-navgurukul-medium-v1.onnx",
+  configUrl: "/voice/hi_IN-navgurukul-medium-v1.onnx.json",
+  soundsUrl: "/voice/hi_IN-navgurukul-medium-v1.sounds.bin",
+};
+void prefetchTextToSpeechAssets({ voiceFiles }); // optional
+await tts.initialize({ voiceFiles });
+```
+
+- Download them from `https://navgurukul.github.io/hindi-english-voice/v1/`, under the same names.
+- The browser keeps the files by address and does not ask the server again. A new version of a file needs a new address, and an address that changes on every visit (a signed URL) downloads 33 MB every time.
+- When the library's default voice is updated, your copies are not: copy the new files yourself, all three together.
+- ONNX Runtime's WASM is a separate file, from jsDelivr by default. To need no other server, serve it too (`wasmPaths.onnxWasm`).
+- `voiceFiles` has no effect on the Piper package's voices. A `FillerManager` without its own `synthesize` does not take it.
+
 ## Browser Compatibility
 
 | Feature                  | Chrome | Firefox | Safari | Edge |
@@ -1319,6 +1339,7 @@ Working on this repo with Claude Code: `.claude/settings.json` sets the model to
 - **Voice detection could fail after upgrading `onnxruntime-web`** ("no available backend found"): the Vite plugin told the browser to keep `/ort/` and `/vad/` files for a year, so the old runtime files stayed in use next to the new ones. The dev and preview server now sends them with `no-cache` and an `ETag`, so the browser checks on every load and downloads again only when a file has changed. A browser that already holds the old copies needs its site data cleared once. This covers `vite` and `vite preview` only: in production the copied `/ort/` and `/vad/` files are served by your own host, so do not give them a long cache lifetime there unless their URL changes with each release.
 - Checked with `onnxruntime-web` 1.23.2 and 1.31.1 (the version a fresh install brings in December 2026): TTS and voice detection start and run on both.
 - **`onDownloadProgress`** in the TTS config for the first-time voice download.
+- **`voiceFiles`** in the TTS config: an app can serve NavGurukul's voice itself. See [Serving the voice yourself](#serving-the-voice-yourself).
 - TTS audio is read straight from Piper's WAV output instead of creating an `AudioContext` per sentence. `sampleRate` in synthesis results is now the voice's own rate (22050 for most voices) rather than the output device's.
 - WASM cache: results are kept per URL, a failed download is retried on the next call, and self-hosted `wasmPaths` are no longer copied into memory.
 - Packaging: `onnxruntime-web` is declared as the peer dependency it always was (the old `@onnxruntime/web` / `@onnxruntime/node` entries named packages that do not exist); CommonJS consumers get their own type declarations.

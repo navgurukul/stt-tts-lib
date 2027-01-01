@@ -289,3 +289,58 @@ describe("looksLikeDamagedVoice", () => {
     expect(looksLikeDamagedVoice(new Error("Failed to fetch https://x/amy.onnx.json after 3 attempts"))).toBe(false);
   });
 });
+
+describe("files at an app's own addresses", () => {
+  const own = {
+    modelUrl: "https://school.test/voice/amy.onnx",
+    configUrl: "https://school.test/voice/amy.onnx.json",
+    byAddress: true,
+  };
+
+  it("are downloaded even when a file of the same name is stored, and both are kept", async () => {
+    const storage = installFakeStorage();
+    storage.put("amy.onnx", MODEL);
+    storage.put("amy.onnx.json", CONFIG);
+    const calls = installFakeServer();
+    expect(await ensureVoiceStored(own)).toBe(true);
+    expect(calls).toEqual([own.configUrl, own.modelUrl]);
+    expect(await storedVoiceState(own)).toBe("complete");
+    expect(await storedVoiceState(files)).toBe("complete");
+    expect(storage.store.size).toBe(4);
+  });
+
+  it("are not downloaded again at the same addresses", async () => {
+    installFakeStorage();
+    const calls = installFakeServer();
+    await ensureVoiceStored(own);
+    await ensureVoiceStored({ ...own });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("are another voice when only the config's address, or only a query, differs", async () => {
+    installFakeStorage();
+    installFakeServer();
+    await ensureVoiceStored(own);
+    expect(await storedVoiceState({ ...own, configUrl: "https://school.test/v2/amy.onnx.json" })).toBe("missing");
+    expect(await storedVoiceState({ ...own, modelUrl: `${own.modelUrl}?v=2` })).toBe("missing");
+  });
+
+  it("share one download only with the same pair", async () => {
+    installFakeStorage();
+    const calls = installFakeServer();
+    const other = { ...own, configUrl: "https://school.test/v2/amy.onnx.json" };
+    await Promise.all([ensureVoiceStored(own), ensureVoiceStored(own), ensureVoiceStored(other)]);
+    expect(calls.filter((url) => url === own.configUrl)).toHaveLength(1);
+    expect(calls).toContain(other.configUrl);
+  });
+
+  it("are removed without touching the other copy", async () => {
+    const storage = installFakeStorage();
+    storage.put("amy.onnx", MODEL);
+    storage.put("amy.onnx.json", CONFIG);
+    installFakeServer();
+    await ensureVoiceStored(own);
+    await removeStoredVoice(own);
+    expect([...storage.store.keys()]).toEqual(["amy.onnx", "amy.onnx.json"]);
+  });
+});

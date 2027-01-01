@@ -85,6 +85,7 @@ export {
   clearWasmCache,
 } from "./wasm-cache";
 export type { WasmPaths, WasmCacheResult } from "./wasm-cache";
+export type { VoiceFileAddresses } from "./navgurukul-voices";
 
 export {
   FillerManager,

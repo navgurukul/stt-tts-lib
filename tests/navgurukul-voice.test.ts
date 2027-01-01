@@ -79,6 +79,7 @@ vi.mock("../src/tts/voice-store", async (original) => ({
   removeStoredVoice: vi.fn(async () => {}),
 }));
 
+import { prefetchTextToSpeechAssets } from "../src/consumer/text-to-speech";
 import { setSpeechLogLevel } from "../src/internal/logger";
 import { DEFAULT_VOICE_ID, navgurukulVoice } from "../src/tts/navgurukul-voices";
 import { openNavgurukulSession, tidyForVoice } from "../src/tts/navgurukul-session";
@@ -260,6 +261,67 @@ describe("a NavGurukul voice", () => {
       vi.stubGlobal("fetch", normal);
       await expect(openNavgurukulSession(v, "/ort/")).resolves.toBeDefined();
     });
+  });
+});
+
+describe("voiceFiles: an app's own addresses", () => {
+  const start = (voiceFiles: ReturnType<typeof voice>, voiceId?: string) =>
+    new TTSLogic({ voiceId, voiceFiles, warmUp: false, useSharedAudioPlayer: false }).initialize();
+  const all = (v: ReturnType<typeof voice>) => [v.modelUrl, v.configUrl, v.soundsUrl].sort();
+
+  it("are the only ones the voice is fetched from", async () => {
+    const v = voice();
+    await start(v);
+    expect([...fetched].sort()).toEqual(all(v));
+  });
+
+  it.each(["modelUrl", "configUrl", "soundsUrl"] as const)(
+    "start another session when only %s changes",
+    async (name) => {
+      const v = voice();
+      await start(v);
+      await start({ ...v });
+      expect(seen.models).toBe(1);
+      const changed = { ...v, [name]: voice()[name] };
+      await start(changed);
+      expect(seen.models).toBe(2);
+      expect(fetched).toContain(changed[name]);
+    },
+  );
+
+  it("are read from the page's own address when they are relative", async () => {
+    const n = ++count;
+    await start({ modelUrl: `/v/${n}.onnx`, configUrl: `/v/${n}.onnx.json`, soundsUrl: `/v/${n}.sounds.bin` });
+    expect(fetched).toContain(new URL(`/v/${n}.onnx`, document.baseURI).href);
+  });
+
+  it("are used by the pre-fetch, with or without a voice id, and the start after it fetches nothing", async () => {
+    for (const voiceId of [undefined, DEFAULT_VOICE_ID]) {
+      const v = voice();
+      fetched = [];
+      await prefetchTextToSpeechAssets({ voiceId, voiceFiles: v });
+      expect([...fetched].sort()).toEqual(all(v));
+      await start(v);
+      expect(fetched).toHaveLength(3);
+    }
+  });
+
+  it("must be all three", async () => {
+    await expect(start({ ...voice(), soundsUrl: "" })).rejects.toThrow(/voiceFiles\.soundsUrl is missing/);
+    expect(fetched).toEqual([]);
+  });
+
+  it("leave a Piper voice as it is", async () => {
+    const v = voice();
+    await new TTSLogic({
+      voiceId: "amy",
+      voiceFiles: v,
+      warmUp: false,
+      useSharedAudioPlayer: false,
+      wasmPaths: { onnxWasm: "/ort/", piperData: "/p.data", piperWasm: "/p.wasm" },
+    }).initialize();
+    expect(seen.piperVoices).toEqual(["amy"]);
+    expect(fetched).toEqual([]);
   });
 });
 
