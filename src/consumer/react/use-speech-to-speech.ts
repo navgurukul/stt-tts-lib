@@ -90,7 +90,7 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
         ttsRef.current = null;
 
         player.configure({
-          autoPlay: config.tts.autoPlay ?? true,
+          autoPlay: config.tts.autoPlay,
           sampleRate: config.tts.sampleRate,
           volume: config.tts.volume,
         });

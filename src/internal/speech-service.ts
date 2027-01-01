@@ -174,7 +174,7 @@ export function createSpeechService(): SpeechService {
     },
 
     async initializeTTS(options: SpeechServiceTTSOptions = {}): Promise<void> {
-      const { voiceId, autoPlay = true, ttsConfig } = options;
+      const { voiceId, autoPlay, ttsConfig } = options;
 
       sharedAudioPlayer.configure({ autoPlay });
 

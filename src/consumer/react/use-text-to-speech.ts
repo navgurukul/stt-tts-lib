@@ -25,7 +25,7 @@ export function useTextToSpeech() {
       setInitializing(true);
       try {
         player.configure({
-          autoPlay: config.autoPlay ?? true,
+          autoPlay: config.autoPlay,
           sampleRate: config.sampleRate,
           volume: config.volume,
         });
