@@ -32,6 +32,7 @@ export type {
   VADControllerOptions,
   VadAssetPaths,
   VadFailure,
+  VadShortSound,
 } from "./vad-controller.js";
 
 export { STTLogic } from "./stt-logic.js";

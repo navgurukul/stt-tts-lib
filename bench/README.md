@@ -173,10 +173,36 @@ So `--robot` is a real check of parts 1 and 2 and of the page itself, and it is 
 
 One more thing these runs showed. In a first try at part 1, other sound was in the room for about a minute (the loudness readings show it before and after the phrase): Chrome wrote nothing in those five tries in a row, and all five missed. The four tries before and the one after were clean and were delivered. Read the `levels` of a run that misses in a block before you read it as the library's fault.
 
+### Keeping the sound of a run (`--save-audio`)
+
+```bash
+npm run bench:voice -- --yes --label=k7-mac --save-audio --only=3,7 --stt='{"listenAhead":"always"}'
+```
+
+Off unless you type it. With it, the page keeps two kinds of sound for each try, as the voice detector got them (16 kHz, after the browser's echo cancellation), and the runner writes them as WAV files into `bench/results/audio-<label>/`:
+
+- `…-whole.wav`: from the cue to 2.5 s after it.
+- `…-sound1.wav` and so on: each short sound the library cut out after the cue (`VADController.onShortSound`), with 0.3 s from before it. These are the very pieces a model for stop words would be given.
+
+It is there to answer one question: when one stop word does not stop the assistant, is the word still in the sound the library gets? If it is, something that listens to that sound can catch it. If the browser has taken it out, nothing in the library can.
+
+Your voice is personal data and this repository is public. So:
+
+- The page says in red, for the whole run, that sound is being saved and where.
+- The files stay on your machine. The tool sends nothing anywhere. `bench/results/` is ignored by git; never commit a file from it.
+- Other people in the room may be on the files. Listen to them before you send any to anybody.
+- If you are asked for them: they go to one private folder that the project's owner keeps for the maintainers. Never an issue, a pull request, the wiki or a chat channel. You can say no, and you can ask for them to be deleted later.
+- Use a label that is a code, not your name.
+- The result file (`voice-<label>.json`) holds the names of the files and none of their sound.
+
+Part 7 is a control for part 3 and runs only when you name it (`--only=7`): the same three words, with the assistant silent. If Chrome writes them there and not over the assistant, it is speaking over the assistant that loses them, not their being short.
+
+Every try's timeline notes each short sound at the microphone (`short-sound 288 ms`), saved or not. Under "no reaction" the scorecard says in how many tries one came after the cue: the detector's model heard something, and the library did nothing with it.
+
 Before you run it:
 
 - Use Google Chrome, on the machine and with the microphone and loudspeakers (or headset) you want to know about. Give the run a label that says who and what: it goes into the file names and the scorecard.
-- It opens the microphone, and what the microphone hears goes to the browser's speech service for the length of the run, as in any use of the library. That is why it wants `--yes`. No sound is recorded or saved.
+- It opens the microphone, and what the microphone hears goes to the browser's speech service for the length of the run, as in any use of the library. That is why it wants `--yes`. No sound is recorded or saved, unless you type `--save-audio`: see "Keeping the sound of a run" above.
 - The first run downloads the assistant's voice and needs the internet.
 - Keep the Chrome window in front and the room quiet. Chrome's automatic gain control may move the system's microphone volume while it runs: note the value first and put it back afterwards.
 

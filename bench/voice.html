@@ -16,15 +16,18 @@
       #setup label, #setup button { display: block; margin: 12px 0; font-size: 18px; }
       #setup button { padding: 10px 24px; }
       pre { font: 13px/1.35 ui-monospace, Consolas, monospace; white-space: pre-wrap; opacity: 0.85; }
+      #saving { color: #fff; background: #b00020; padding: 8px 12px; border-radius: 6px; font-size: 16px; }
       [hidden] { display: none; }
     </style>
   </head>
   <body>
     <h1>Voice check</h1>
+    <p id="saving" hidden></p>
     <div id="setup">
       <p>
         You will be told what to say and when, for about 14 minutes. This page uses your microphone, and what it hears
-        goes to the browser's speech service, as in any use of the library. No sound is recorded or saved.
+        goes to the browser's speech service, as in any use of the library.
+        <span id="sound-note">No sound is recorded or saved.</span>
       </p>
       <p>Sit as you would when using the app. Keep this window in front and the room quiet.</p>
       <label>
