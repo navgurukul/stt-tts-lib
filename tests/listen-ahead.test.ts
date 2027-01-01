@@ -1572,6 +1572,21 @@ describe('listening ahead: "always", one stop word that the VAD does not report'
     expect(t.finals).toEqual(["stop"]);
   });
 
+  it("says so when the VAD calls a sound over the reply too short, and leaves the reply playing", async () => {
+    const t = await speaking();
+    t.mic.soundStart();
+    t.mic.misfire();
+    expect(t.player.pauses).toBe(0);
+    expect(t.logs.filter((line) => line.includes("too short for the voice detector"))).toHaveLength(1);
+  });
+
+  it("does not say so for a short sound while nothing is playing", async () => {
+    const t = await setup({ listenAhead: "always" });
+    t.mic.soundStart();
+    t.mic.misfire();
+    expect(t.logs.join("\n")).not.toContain("too short for the voice detector");
+  });
+
   it("judges a word as a new utterance after the transcript was cleared", async () => {
     const t = await speaking();
     t.hears("and the answer is");
