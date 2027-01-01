@@ -44,9 +44,14 @@ export interface QueuedAudio {
    * while the user is speaking. Everything else is the assistant's reply.
    */
   kind?: QueuedAudioKind;
+  /** The words spoken in this clip, where whoever queued it said so. */
+  text?: string;
 }
 
 export type QueuedAudioKind = "filler";
+
+/** How many clips' words are remembered after they have sounded. */
+const SOUNDED_TEXTS_KEPT = 12;
 
 export type AudioPlayerStatusCallback = (status: string) => void;
 export type PlayingStateCallback = (playing: boolean) => void;
@@ -142,6 +147,11 @@ export class AudioPlayer {
   /** Clip currently in `play()`, so a pause can put the unplayed tail back. */
   private activeClip: QueuedAudio | null = null;
   private activeClipStartedAt = 0;
+  /**
+   * The words of the clips that have sounded lately, oldest first.
+   * `until` is when a clip stopped sounding; null while it sounds.
+   */
+  private sounded: Array<{ text: string; until: number | null }> = [];
 
   // Queue-related properties
   private audioQueue: QueuedAudio[] = [];
@@ -328,6 +338,7 @@ export class AudioPlayer {
     audioData: Float32Array,
     sampleRate?: number,
     kind?: QueuedAudioKind,
+    text?: string,
   ): void {
     const rate =
       typeof sampleRate === "number" && Number.isFinite(sampleRate)
@@ -338,6 +349,7 @@ export class AudioPlayer {
       sampleRate: rate,
     };
     if (kind) audio.kind = kind;
+    if (typeof text === "string" && text.trim()) audio.text = text;
     this.audioQueue.push(audio);
     this.notifyQueueChange();
     this.log(
@@ -409,7 +421,12 @@ export class AudioPlayer {
         if (audio) {
           this.notifyQueueChange();
           this.setPlayingState(true);
-          await this.play(audio.audioData, audio.sampleRate, audio.kind);
+          await this.play(
+            audio.audioData,
+            audio.sampleRate,
+            audio.kind,
+            audio.text,
+          );
         }
       }
     } catch (error) {
@@ -428,6 +445,7 @@ export class AudioPlayer {
     audioData: Float32Array,
     sampleRate: number,
     kind?: QueuedAudioKind,
+    text?: string,
   ): Promise<void> {
     const ctx = this.getAudioContext();
 
@@ -453,6 +471,7 @@ export class AudioPlayer {
       }
       this.currentSource = null;
       this.activeClip = null;
+      this.endSounding();
     }
 
     const audioBuffer = ctx.createBuffer(1, audioData.length, rate);
@@ -469,17 +488,49 @@ export class AudioPlayer {
 
     this.activeClip = { audioData, sampleRate: rate };
     if (kind) this.activeClip.kind = kind;
+    if (text) this.activeClip.text = text;
     this.activeClipStartedAt = ctx.currentTime;
     this.currentSource = source;
+    const sounding = text ? this.noteSounding(text) : null;
     source.start(0);
 
     return new Promise<void>((resolve) => {
       source.onended = () => {
         this.currentSource = null;
         this.activeClip = null;
+        if (sounding && sounding.until === null) sounding.until = Date.now();
         resolve();
       };
     });
+  }
+
+  /** A clip with known words starts to sound. */
+  private noteSounding(text: string): { text: string; until: number | null } {
+    this.endSounding();
+    const entry = { text, until: null as number | null };
+    this.sounded.push(entry);
+    if (this.sounded.length > SOUNDED_TEXTS_KEPT) this.sounded.shift();
+    return entry;
+  }
+
+  /** Whatever was sounding has stopped: paused, stopped or replaced. */
+  private endSounding(): void {
+    const now = Date.now();
+    for (const entry of this.sounded) {
+      if (entry.until === null) entry.until = now;
+    }
+  }
+
+  /**
+   * The words of the clips that are sounding now or stopped sounding within
+   * the last `withinMs`, oldest first. Only clips that were queued with
+   * their words are known. A clip that was paused part-way counts whole.
+   */
+  getRecentlySpokenText(withinMs: number): string[] {
+    const since = Date.now() - (Number.isFinite(withinMs) ? withinMs : 0);
+    return this.sounded
+      .filter((entry) => entry.until === null || entry.until >= since)
+      .map((entry) => entry.text);
   }
 
   /**
@@ -503,11 +554,14 @@ export class AudioPlayer {
           sampleRate: clip.sampleRate,
         };
         if (clip.kind) tail.kind = clip.kind;
+        // The whole clip's words: where in them the pause fell is not known.
+        if (clip.text) tail.text = clip.text;
         this.audioQueue.unshift(tail);
         this.notifyQueueChange();
       }
     }
     this.activeClip = null;
+    this.endSounding();
     if (this.currentSource) {
       try {
         this.currentSource.stop();
@@ -528,6 +582,7 @@ export class AudioPlayer {
   stop(): void {
     this.queuePlaybackHalted = true;
     this.activeClip = null;
+    this.endSounding();
     if (this.currentSource) {
       try {
         this.currentSource.stop();
@@ -774,7 +829,14 @@ export const sharedAudioPlayer = {
     audioData: Float32Array,
     sampleRate?: number,
     kind?: QueuedAudioKind,
-  ) => AudioPlayer.getInstance().addAudioIntoQueue(audioData, sampleRate, kind),
+    text?: string,
+  ) =>
+    AudioPlayer.getInstance().addAudioIntoQueue(
+      audioData,
+      sampleRate,
+      kind,
+      text,
+    ),
 
   /** Play audio directly */
   play: (audioData: Float32Array, sampleRate: number) =>
@@ -819,6 +881,10 @@ export const sharedAudioPlayer = {
   /** Queued clips of the assistant's reply (fillers not counted) */
   getAgentQueueSize: () => AudioPlayer.getInstance().getAgentQueueSize(),
   getOutputLevel: () => AudioPlayer.getInstance().getOutputLevel(),
+
+  /** Words of the clips sounding now or within the last `withinMs` */
+  getRecentlySpokenText: (withinMs: number) =>
+    AudioPlayer.getInstance().getRecentlySpokenText(withinMs),
 
   /** Wait for completion */
   waitForQueueCompletion: () =>

@@ -240,8 +240,11 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
       stsRef.current?.setConversationHistory(turns),
     appendConversationTurn: (turn: SpeechConversationTurn) =>
       stsRef.current?.appendConversationTurn(turn),
-    enqueueAudioIntoPlayer: (audio: Float32Array, sampleRate?: number) =>
-      stsRef.current?.enqueueAudioIntoPlayer(audio, sampleRate),
+    enqueueAudioIntoPlayer: (
+      audio: Float32Array,
+      sampleRate?: number,
+      text?: string,
+    ) => stsRef.current?.enqueueAudioIntoPlayer(audio, sampleRate, text),
     startSpeaking: () => stsRef.current?.startSpeaking(),
     stopSpeaking: () => stsRef.current?.stopSpeaking(),
     resumeSpeaking: () => stsRef.current?.resumeSpeaking(),

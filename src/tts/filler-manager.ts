@@ -476,6 +476,7 @@ export class FillerManager {
           result.audio,
           result.sampleRate,
           "filler",
+          fillerText,
         );
       } else if (this.ttsLogic) {
         // Use internal TTSLogic's synthesizeAndAddToQueue

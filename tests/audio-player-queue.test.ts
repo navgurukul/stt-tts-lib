@@ -25,13 +25,19 @@ class FakeAudioContext {
     const data = new Float32Array(length);
     return { getChannelData: () => data };
   };
-  createBufferSource = () => ({
-    buffer: null,
-    onended: null as null | (() => void),
-    connect() {},
-    start() {},
-    stop() {},
-  });
+  /** Every clip started on this context, oldest first. */
+  sources: Array<{ onended: null | (() => void) }> = [];
+  createBufferSource = () => {
+    const source = {
+      buffer: null,
+      onended: null as null | (() => void),
+      connect() {},
+      start() {},
+      stop() {},
+    };
+    this.sources.push(source);
+    return source;
+  };
   createGain = () => ({ gain: { value: 1 }, connect() {} });
 }
 
@@ -52,6 +58,82 @@ describe("AudioPlayer: pausing in the middle of a clip", () => {
     expect(player.getAgentQueueSize()).toBe(1);
     player.discardAgentAudio();
     expect(player.getQueueSize()).toBe(1);
+  });
+});
+
+describe("AudioPlayer: the words of what it has just played", () => {
+  const playing = async (text?: string) => {
+    (window as unknown as Record<string, unknown>).AudioContext = FakeAudioContext;
+    const player = new AudioPlayer({ autoPlay: true, sampleRate: 22050 });
+    player.addAudioIntoQueue(new Float32Array(22050), 22050, undefined, text);
+    await vi.waitFor(() => expect(player.isAudioPlaying()).toBe(true));
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    return {
+      player,
+      ctx: FakeAudioContext.current!,
+      later: (ms: number) => {
+        clock += ms;
+      },
+    };
+  };
+
+  it("knows the words of the clip that is sounding, however long it is asked for", async () => {
+    const t = await playing("No.");
+    expect(t.player.getRecentlySpokenText(3000)).toEqual(["No."]);
+    t.later(10_000);
+    expect(t.player.getRecentlySpokenText(0)).toEqual(["No."]);
+    vi.restoreAllMocks();
+  });
+
+  it("knows them for the time asked after the clip has played to its end", async () => {
+    const t = await playing("No.");
+    t.later(900);
+    t.ctx.sources[0].onended?.();
+    t.later(3000);
+    expect(t.player.getRecentlySpokenText(3000)).toEqual(["No."]);
+    t.later(1);
+    expect(t.player.getRecentlySpokenText(3000)).toEqual([]);
+    vi.restoreAllMocks();
+  });
+
+  it("counts a pause and a stop as the end of the sound", async () => {
+    const paused = await playing("No.");
+    paused.later(400);
+    paused.player.pauseKeepingPosition();
+    paused.later(3001);
+    expect(paused.player.getRecentlySpokenText(3000)).toEqual([]);
+
+    vi.restoreAllMocks();
+    const stopped = await playing("Wait.");
+    stopped.later(400);
+    stopped.player.stop();
+    stopped.later(2000);
+    expect(stopped.player.getRecentlySpokenText(3000)).toEqual(["Wait."]);
+    stopped.later(1001);
+    expect(stopped.player.getRecentlySpokenText(3000)).toEqual([]);
+    vi.restoreAllMocks();
+  });
+
+  it("keeps the words on the rest of a clip that was paused part-way", async () => {
+    const t = await playing("No, that is not right.");
+    t.ctx.currentTime = 0.4;
+    t.player.pauseKeepingPosition();
+    t.ctx.sources[0].onended?.(); // the browser reports the stopped clip
+    t.later(5000);
+    expect(t.player.getRecentlySpokenText(3000)).toEqual([]);
+    vi.restoreAllMocks();
+    await vi.waitFor(() => {
+      t.player.resume();
+      expect(t.player.isAudioPlaying()).toBe(true);
+    });
+    expect(t.player.getRecentlySpokenText(0)).toEqual(["No, that is not right."]);
+  });
+
+  it("knows nothing of a clip queued without its words", async () => {
+    const t = await playing();
+    expect(t.player.getRecentlySpokenText(3000)).toEqual([]);
+    vi.restoreAllMocks();
   });
 });
 
