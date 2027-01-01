@@ -747,8 +747,8 @@ export class ResetSTTLogic {
   }
 
   /**
-   * Listening ends, or fails, while an utterance is open: no final result
-   * will close it, so its end is reported now.
+   * Report the end of the open utterance, if there is one: its final result
+   * came, or listening ends or fails and no final result will close it.
    */
   private endOpenSpeech(): void {
     if (!this.speechOpen) return;
@@ -974,15 +974,9 @@ export class ResetSTTLogic {
           this.onUserSpeechStart?.();
         } catch {}
       }
-      if (lastIsFinal && !this.lastWasFinal) {
-        this.speechOpen = false;
-        if (this.manageInternalSpeechState) {
-          internalSpeechState.setSpeaking(false);
-        }
-        try {
-          this.onUserSpeechEnd?.();
-        } catch {}
-      }
+      // Only a start that was reported gets an end: a short word can come
+      // back final at once, with nothing before it.
+      if (lastIsFinal) this.endOpenSpeech();
       this.lastWasFinal = lastIsFinal;
 
       // --- 4. Filler manager (partials only) ------------------------------
