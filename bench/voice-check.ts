@@ -218,9 +218,44 @@ export function voiceThreshold(echoDb: number | null, voiceDb: number | null): n
   return 10 ** (Math.max(voiceDb - 12, echoDb + 6) / 20);
 }
 
-/** Readings a breath apart are one saying; a single reading is a click. */
+/**
+ * The assistant alone at the microphone during the tries, in dB: for each try the loudness before the cue while the
+ * assistant was audible, and of those the median. Readings are `[time from the cue, loudspeaker, microphone]`.
+ * null when no try has such readings.
+ */
+export function echoInTries(tries: number[][][], audible: number): number | null {
+  const each: number[] = [];
+  for (const readings of tries) {
+    const alone = readings.filter((r) => r[0] < 0 && r[1] > audible);
+    if (!alone.length) continue;
+    const loudness = Math.sqrt(alone.reduce((sum, r) => sum + r[2] * r[2], 0) / alone.length);
+    each.push(20 * Math.log10(Math.max(loudness, 1e-6)));
+  }
+  const middle = median(each);
+  return middle === null ? null : Math.round(middle * 10) / 10;
+}
+
+/** The sound check and the tries may differ by this much before it is worth a line. A choice, not a measurement. */
+const SOUND_CHECK_OFF_DB = 6;
+
+/**
+ * A line for a run whose sound check heard the assistant louder than the tries did, when that reading set the limit
+ * for the tester's voice (`voiceThreshold`). The limit is then too high, and soft words and other sound are missed.
+ *
+ * Seen on 1 January 2027: -23 dB in the sound check, about -80 dB in the tries. The tester's word was counted as not
+ * said in 8 of 18 tries, and other sound before the cue was reported in 2 tries of the 4 that had it.
+ */
+export function soundCheckNote(info: Pick<RunInfo, "echoDb" | "voiceDb" | "echoInTriesDb">): string {
+  const { echoDb, voiceDb, echoInTriesDb } = info;
+  if (echoDb === null || voiceDb === null || echoInTriesDb === null || echoInTriesDb === undefined) return "";
+  const setTheLimit = echoDb + 6 > voiceDb - 12;
+  if (!setTheLimit || echoDb - echoInTriesDb < SOUND_CHECK_OFF_DB) return "";
+  return `The sound check heard the assistant at ${echoDb} dB, the tries at ${echoInTriesDb} dB (median). The limit for the tester's voice was set too high: do not rely on the lines about saying it again and other sound`;
+}
+
 /** Part of the library's log line for a sound the voice detector gave up on while a reply played. */
 export const TOO_SHORT_LOG = "too short for the voice detector";
+/** Readings a breath apart are one saying; a single reading is a click. */
 const SAYING_GAP_MS = 300;
 const SAYING_MIN_READINGS = 2;
 
@@ -687,6 +722,8 @@ export interface RunInfo {
   /** dB at the microphone, as the library gets it: the assistant alone, and the tester alone. null when not measured. */
   echoDb: number | null;
   voiceDb: number | null;
+  /** The assistant alone again, as the tries heard it (`echoInTries`). Missing in older result files. */
+  echoInTriesDb?: number | null;
   /** Set when a computer voice said the phrases in place of a person (`--robot`): the name of that voice. */
   saidBy?: string;
   /** The commit the run was made on, as the runner read it from git; "+changes" when files were changed and not committed. */
@@ -713,6 +750,7 @@ export function toText(info: RunInfo, lines: Line[]): string {
     `${info.browser}; sound from ${info.output}; microphone ${info.microphone}`,
     `settings: ${settingsLine(info)}`,
     levelsLine(info),
+    ...(soundCheckNote(info) ? [`${soundCheckNote(info)}.`] : []),
     ...(info.saidBy ? [saidByLine(info)] : []),
     "",
   ];
@@ -733,6 +771,7 @@ export function toMarkdown(info: RunInfo, lines: Line[]): string {
     `${info.when}. ${info.browser}. Sound from ${info.output}; microphone: ${info.microphone}.`,
     `Settings: ${settingsLine(info)}.`,
     `${levelsLine(info)}.`,
+    ...(soundCheckNote(info) ? [`**${soundCheckNote(info)}.**`] : []),
     ...(info.saidBy ? [`**${saidByLine(info)}.**`] : []),
     "",
     "| | Result | Proposed bar | |",

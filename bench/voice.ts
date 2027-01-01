@@ -27,6 +27,7 @@ import {
   stepsOf,
   STOP_QUESTION,
   voiceThreshold,
+  echoInTries,
   toMarkdown,
   toText,
   windowMs,
@@ -498,6 +499,7 @@ async function run(): Promise<void> {
     sts: JSON.stringify(settings.sts),
     echoDb: checked.echoDb,
     voiceDb: checked.voiceDb,
+    echoInTriesDb: withMeters ? echoInTries(allRows.map((r) => r.levels), AUDIBLE) : null,
     ...(robot ? { saidBy: robot } : {}),
     ...(query.get("code") ? { code: query.get("code") as string } : {}),
   };

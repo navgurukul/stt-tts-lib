@@ -14,6 +14,8 @@ import {
   TOO_SHORT_LOG,
   toText,
   voiceThreshold,
+  echoInTries,
+  soundCheckNote,
   wordsOf,
   type Row,
   type RunInfo,
@@ -257,6 +259,26 @@ describe("voice check: how often the tester spoke", () => {
     expect(voiceThreshold(-20, -14)).toBeCloseTo(10 ** (-14 / 20), 6);
     expect(voiceThreshold(null, -14)).toBeNull();
     expect(voiceThreshold(-40, null)).toBeNull();
+  });
+
+  it("measures the assistant alone in the tries: before the cue, while it is audible, the middle try", () => {
+    const quietTry = [[-1000, 0, 0.5], [-500, 0.1, 0.001], [-480, 0.1, 0.001], [600, 0.1, 0.3]]; // -60 dB; the 0.5 and the 0.3 do not count
+    const loudTry = [[-500, 0.1, 0.1]]; // -20 dB
+    expect(echoInTries([quietTry, loudTry, quietTry], 0.004)).toBe(-60);
+    expect(echoInTries([[[-500, 0, 0.1], [600, 0.1, 0.1]]], 0.004)).toBeNull();
+    expect(echoInTries([], 0.004)).toBeNull();
+  });
+
+  it("says so when the sound check set the limit for the tester's voice too high", () => {
+    // 1 January 2027: -23 dB in the sound check, about -80 dB in the tries.
+    expect(soundCheckNote({ echoDb: -23, voiceDb: -17.5, echoInTriesDb: -80 })).toContain("at -23 dB, the tries at -80 dB");
+    // The two agree.
+    expect(soundCheckNote({ echoDb: -23, voiceDb: -17.5, echoInTriesDb: -25 })).toBe("");
+    // They differ, but the limit came from the tester's own voice: nothing is missed.
+    expect(soundCheckNote({ echoDb: -56, voiceDb: -18, echoInTriesDb: -80 })).toBe("");
+    // Not measured, or an older result file.
+    expect(soundCheckNote({ echoDb: null, voiceDb: -18, echoInTriesDb: -80 })).toBe("");
+    expect(soundCheckNote({ echoDb: -23, voiceDb: -17.5 })).toBe("");
   });
 
   it("counts a word said, and said again a second later, as two", () => {
@@ -558,6 +580,9 @@ describe("voice check: the scorecard", () => {
     const info = { label: "x", when: "w", browser: "b", output: "o", microphone: "m", language: "en-US", stt: "{}", sts: "{}", echoDb: null, voiceDb: null };
     expect(toText({ ...info, code: "1c682ae+changes" }, [])).toContain("settings: stt defaults, sts defaults, language en-US, code 1c682ae+changes");
     expect(toText(info, [])).toContain("language en-US\n");
+    const off = { ...info, echoDb: -23, voiceDb: -17.5, echoInTriesDb: -80 };
+    for (const report of [toText(off, []), toMarkdown(off, [])]) expect(report).toContain("The sound check heard the assistant at -23 dB");
+    expect(toText(info, [])).not.toContain("The sound check heard");
   });
 
   it("breaks the misses down and reports agreement and times", () => {
