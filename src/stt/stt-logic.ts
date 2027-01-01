@@ -2028,6 +2028,15 @@ export class ResetSTTLogic {
     this.finishStop("asked");
     // Whoever received that transcript may have started listening again.
     if (this.isListening) return;
+    // Or destroyed this object. Its listeners are gone, so a session opened
+    // now would hold the browser's one recogniser and report nothing.
+    if (this.destroyed) {
+      this.onLog(
+        "Not started: this recogniser was destroyed. Create a new one to listen again",
+        "warning",
+      );
+      return;
+    }
 
     try {
       this.isListening = true;
