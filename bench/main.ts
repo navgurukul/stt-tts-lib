@@ -479,6 +479,18 @@ async function openConversation(vad?: Record<string, unknown>): Promise<Session>
     onLog: (message) => {
       if (params.get("log")) note(message);
     },
+    onStopWordModel: (event) => {
+      if (event.type === "state") {
+        if (event.state !== "loading") modelSettled?.();
+        return;
+      }
+      hearings.push({
+        words: event.words.join(" "),
+        stop: event.stopWord !== null,
+        stops: event.acted || event.why.startsWith("listening only"),
+      });
+      note(`stop-word model: "${event.words.join(" ")}" ${event.acted ? "stopped the reply" : `(${event.why})`}`);
+    },
   }, { player });
   const tts = createTextToSpeechControls({ player });
   session.speak = (ids) =>
@@ -491,7 +503,10 @@ async function openConversation(vad?: Record<string, unknown>): Promise<Session>
       note(`close failed: ${error}`);
     }
   };
+  // With the stop-word model on (--sts), a try waits until the model is ready or has failed.
+  const settled = new Promise<void>((resolve) => (modelSettled = resolve));
   await controls.startConversation();
+  if (modelOn) await Promise.race([settled, sleep(120_000)]);
   await controls.startTranscription();
   await sleep(700); // let the detector settle on the noise floor
   return session;
@@ -514,6 +529,24 @@ async function waitForAgent(timeoutMs = 4000): Promise<number | null> {
 
 type Row = Record<string, string | number | boolean | null>;
 const rows: Row[] = [];
+
+// The stop-word model, when --sts turns it on: what it made of each short sound. A row takes what was heard
+// since the row before it, which is its own try.
+const modelOn = Boolean((stsOverrides as { stopWordModel?: unknown }).stopWordModel);
+const hearings: Array<{ words: string; stop: boolean; stops: boolean }> = [];
+let modelSettled: (() => void) | null = null;
+if (modelOn) {
+  const push = rows.push.bind(rows);
+  rows.push = (...added: Row[]) => {
+    for (const row of added) {
+      row.modelHeard = hearings.map((h) => h.words || "-").join(" | ");
+      row.modelLoneStops = hearings.filter((h) => h.stop).length;
+      row.modelStops = hearings.filter((h) => h.stops).length;
+    }
+    hearings.length = 0;
+    return push(...added);
+  };
+}
 const wanted = (name: string) => only.length === 0 || only.includes(name);
 const clipIds = (kind: string) =>
   [...clips.values()].filter((c) => c.kind === kind && voices.includes(c.voice)).map((c) => c.id);
@@ -778,6 +811,52 @@ async function echo(): Promise<void> {
   }
 }
 
+/**
+ * The assistant's reply begins with a stop word of its own ("No. The water
+ * cycle…"), and the recogniser hears the loudspeaker. The first moments of
+ * a reply are where the echo guard has learnt least. Does the assistant
+ * take its own word for the user's and stop itself?
+ */
+async function ownWord(): Promise<void> {
+  const hearsBefore = model.hearsAssistant;
+  model.hearsAssistant = true;
+  // The stop words in the assistant's voice, whichever voices the run uses.
+  const ids = [...new Set(clipIds("stop").map((stop) => stop.replace(/_[^_]+$/, "_f")))];
+  try {
+  for (const db of DBS) {
+    for (const id of ids) {
+      const word = clips.get(id);
+      // One word only: two interrupt by the other path.
+      if (!word || word.timed.length !== 1) continue;
+      agentClipByText.set(word.text, word);
+      echoGain.gain.value = Math.pow(10, db / 20);
+      const session = await openConversation();
+      const from = now();
+      const reply = [id, ...REPLY.slice(0, 3)];
+      const speaking = session.speak(reply);
+      speaking.catch((error) => note(`speak failed: ${error}`));
+      await waitForAgent();
+      const replyMs = reply.reduce((a, clip) => a + clips.get(clip)!.buffer.duration * 1000, 0);
+      await sleep(replyMs + 4000);
+      rows.push({
+        scenario: "own-word",
+        clip: `"${word.text}" at ${db} dB`,
+        selfPauses: session.pauses.filter((t) => t >= from).length,
+        selfInterrupts: session.bargeIns.length,
+        userTurnsInvented: session.finals.length,
+        heard: session.finals.map((f) => f.text).join(" | "),
+      });
+      session.close();
+      echoGain.gain.value = echoAlways;
+      await sleep(300);
+    }
+  }
+  } finally {
+    model.hearsAssistant = hearsBefore;
+    echoGain.gain.value = echoAlways;
+  }
+}
+
 function summarise() {
   const of = (scenario: string) => rows.filter((r) => r.scenario === scenario);
   const share = (list: Row[], test: (r: Row) => boolean) =>
@@ -814,6 +893,11 @@ function summarise() {
   }
   const good = (r: Row) => r.confirmed === true && r.resumed === false;
   summary["one-word interruptions that stopped the assistant"] = share(of("stop-word"), good);
+  // The recogniser's word came after the VAD had let the reply carry on.
+  summary["one-word interruptions that stopped it only after it had carried on"] = share(
+    of("stop-word"),
+    (r) => r.confirmed === true && r.resumed === true,
+  );
   summary["sentence interruptions that stopped the assistant"] = share(of("interrupt"), good);
   summary["assistant quiet, median ms after the user starts"] = median(
     [...of("stop-word"), ...of("interrupt")].map((r) => Number(r.quietAfterMs ?? NaN)),
@@ -823,6 +907,26 @@ function summarise() {
   summary["noises that stopped the assistant"] = share(of("noise"), (r) => r.confirmed === true);
   for (const r of of("echo")) {
     summary[`echo at ${r.clip}: self-pauses / self-interruptions`] = `${r.selfPauses} / ${r.selfInterrupts}`;
+  }
+  if (of("own-word").length > 0) {
+    summary["the assistant's own stop word, heard by the recogniser: it stopped itself"] = share(
+      of("own-word"),
+      (r) => (r.selfInterrupts as number) > 0,
+    );
+    summary["the assistant's own stop word, heard by the recogniser: it paused itself"] = share(
+      of("own-word"),
+      (r) => (r.selfPauses as number) > 0,
+    );
+  }
+  if (modelOn) {
+    // Outside stop-word, and interrupt where a sentence begins with a stop word, nobody says a stop word over the
+    // assistant: a reply stopped there is a false stop.
+    for (const scenario of [...new Set(rows.map((r) => String(r.scenario)))]) {
+      const list = of(scenario).filter((r) => !r.error);
+      if (list.length === 0) continue;
+      summary[`stop-word model, ${scenario}: tries in which it heard a lone stop word`] = share(list, (r) => Number(r.modelLoneStops) > 0);
+      summary[`stop-word model, ${scenario}: tries in which it stopped the reply`] = share(list, (r) => Number(r.modelStops) > 0);
+    }
   }
   summary["recogniser sessions opened"] = recogniserSessions;
   return summary;
@@ -842,6 +946,7 @@ async function run() {
   if (wanted("backchannel")) for (const id of clipIds("backchannel")) await overAssistant("backchannel", id, () => say(id));
   if (wanted("noise")) for (const name of Object.keys(noises)) await overAssistant("noise", name, () => playSound(noises[name]));
   if (wanted("echo")) await echo();
+  if (wanted("own-word")) await ownWord();
   return {
     model,
     stt: sttOverrides,

@@ -10,6 +10,16 @@ import {
   type RealTimeVADOptions,
 } from "@ricky0123/vad-web";
 import * as ort from "onnxruntime-web/wasm";
+import { ShortSoundWatcher, type ShortSound } from "./short-sound.js";
+
+/** A short sound at the microphone, cut out by the controller itself. See `onShortSound`. */
+export interface VadShortSound extends ShortSound {
+  /**
+   * The voice detector had called this sound speech (a voice start) before
+   * it ended. false: it was, or will be, one the detector calls too short.
+   */
+  confirmed: boolean;
+}
 
 export type VadAssetPaths = {
   /** Directory containing vad worklet/assets (trailing slash recommended). */
@@ -162,6 +172,15 @@ export class VADController {
   private reopenedAt: number[] = [];
   /** The last second of microphone frames: when, how loud, speech or not. */
   private recentFrames: Array<{ at: number; ms: number; rms: number; speech: boolean }> = [];
+  /**
+   * The last 2.5 s of microphone sound and the short sounds in it. Made
+   * when somebody first asks for either, so that nothing is kept for an
+   * app that does not.
+   */
+  private soundWatcher: ShortSoundWatcher | null = null;
+  /** When the detector last called a sound speech. */
+  private voiceStartedAt = 0;
+  private shortSoundListeners = new Set<(sound: VadShortSound) => void>();
   private voiceStartListeners = new Set<() => void>();
   private voiceStopListeners = new Set<() => void>();
   private voiceMisfireListeners = new Set<() => void>();
@@ -221,17 +240,19 @@ export class VADController {
         if (!live()) return;
         this.lastAliveAt = Date.now();
         this.framesSinceRecovery = true;
-        this.noteFrame(
-          frame,
-          (probabilities?.isSpeech ?? 0) >= (speechThreshold ?? 0.3),
-        );
+        const speech =
+          (probabilities?.isSpeech ?? 0) >= (speechThreshold ?? 0.3);
+        this.noteFrame(frame, speech);
+        this.watchForShortSound(frame, speech);
       },
       onSpeechStart: () => {
         // Early hint only — STT gating uses onSpeechRealStart (validated speech).
         if (live()) this.emitSoundStart();
       },
       onSpeechRealStart: () => {
-        if (live()) this.emitVoiceStart();
+        if (!live()) return;
+        this.voiceStartedAt = Date.now();
+        this.emitVoiceStart();
       },
       onSpeechEnd: () => {
         if (live()) this.emitVoiceStop();
@@ -463,6 +484,60 @@ export class VADController {
     }
   }
 
+  private watchForShortSound(
+    frame: Float32Array | undefined,
+    speech: boolean,
+  ): void {
+    if (!this.soundWatcher || !frame) return;
+    const sound = this.soundWatcher.push(frame, speech, Date.now());
+    if (!sound) return;
+    const event: VadShortSound = {
+      ...sound,
+      confirmed: this.voiceStartedAt >= sound.startedAt,
+    };
+    for (const listener of this.shortSoundListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        logger.error("Error in short sound listener:", error);
+      }
+    }
+  }
+
+  /**
+   * A short sound ended: between 0.1 and 1.5 s that the detector's frames
+   * called speech, followed by a quarter of a second of quiet. It comes
+   * with its audio (16 kHz, with 0.3 s from before it), about 0.3 s after
+   * the sound ends and well before the detector rules on it. A word such
+   * as "stop" is one; so is a cough, and so is the assistant's own voice
+   * where the echo canceller lets it through. Telling them apart is for
+   * the listener.
+   *
+   * Listening starts the keeping of the last 2.5 s of microphone sound.
+   * It is forgotten on `stop()`. While the microphone stays open but
+   * should not be heard, call `forgetRecentSound()`.
+   */
+  public onShortSound(listener: (sound: VadShortSound) => void): () => void {
+    this.soundWatcher ??= new ShortSoundWatcher();
+    this.shortSoundListeners.add(listener);
+    return () => this.shortSoundListeners.delete(listener);
+  }
+
+  /**
+   * The last `ms` of microphone sound as the detector got it (16 kHz, at
+   * most 2.5 s), or less when less has arrived. Empty until the first
+   * call, which starts the keeping; see `onShortSound`.
+   */
+  public getRecentSound(ms = 2500): Float32Array {
+    this.soundWatcher ??= new ShortSoundWatcher();
+    return this.soundWatcher.recent(ms);
+  }
+
+  /** Drop the sound kept so far, and any short sound still open. */
+  public forgetRecentSound(): void {
+    this.soundWatcher?.clear();
+  }
+
   /**
    * How loud the microphone has been over the last `windowMs` (RMS, full
    * scale 1). `null` when no frames arrived in that time: the microphone
@@ -504,6 +579,7 @@ export class VADController {
     this.wantRunning = false;
     this.running = false;
     this.recentFrames = [];
+    this.soundWatcher?.clear();
     this.stopWatchdog();
     // A start or a recovery in flight pauses itself once the microphone is
     // open. Pausing here would race with it and could leave the mic on.
@@ -521,6 +597,8 @@ export class VADController {
     this.session = null;
     this.sessionReady = null;
     if (session) this.releaseDetector(session);
+    this.soundWatcher = null;
+    this.shortSoundListeners.clear();
     this.voiceStartListeners.clear();
     this.voiceStopListeners.clear();
     this.voiceMisfireListeners.clear();

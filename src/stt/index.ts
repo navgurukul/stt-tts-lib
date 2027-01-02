@@ -32,7 +32,20 @@ export type {
   VADControllerOptions,
   VadAssetPaths,
   VadFailure,
+  VadShortSound,
 } from "./vad-controller.js";
+
+export {
+  createTinyasrStopWordModel,
+  loneStopWord,
+  STOP_WORD_MODEL_WORDS,
+  STOP_WORD_MODEL_WORDS_HI,
+} from "./stop-word-model.js";
+export type {
+  StopWordModel,
+  StopWordModelLanguage,
+  TinyasrStopWordModelOptions,
+} from "./stop-word-model.js";
 
 export { STTLogic } from "./stt-logic.js";
 export type {

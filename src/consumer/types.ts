@@ -19,6 +19,10 @@ import type {
   OnDeviceRecognitionStatus,
 } from "../stt/recognition-capabilities.js";
 import type { TranscriptDedupeMode } from "../stt/transcript-merge.js";
+import type {
+  StopWordModel,
+  StopWordModelLanguage,
+} from "../stt/stop-word-model.js";
 
 export type {
   ListeningReadyInfo,
@@ -383,6 +387,25 @@ export interface SpeechToSpeechInitConfig {
    */
   interruptWords?: string[];
   /**
+   * An experiment, off unless set. `vad` mode with `bargeIn`: a small
+   * speech model in the page listens to each short sound at the
+   * microphone for "stop", "wait" or "no", the words Chrome's recogniser
+   * seldom writes when they are said alone over the assistant's voice.
+   *
+   * When the voice detector has paused the reply for a sound, and the
+   * model hears nothing but a stop word in it, the reply is stopped at
+   * once (`onBargeIn`), without waiting for the recogniser. A sound the
+   * detector did not pause the reply for is only reported. With
+   * `quietMoment`, a lone stop word heard while no reply is in progress
+   * is the user's turn when the recogniser writes nothing for it.
+   *
+   * Turning it on downloads the model (32 to 35 MB) and its engine (1 MB),
+   * once; the browser keeps them. Nothing is fetched while it is off.
+   * English, or Hindi with `language: "hi"` and the Hindi model file. See
+   * `onStopWordModel` for what it reports.
+   */
+  stopWordModel?: false | StopWordModelConfig;
+  /**
    * `vad` mode: do not let the assistant's own voice, heard back through
    * the loudspeaker, count as the user speaking.
    *
@@ -400,6 +423,93 @@ export interface SpeechToSpeechInitConfig {
    */
   echoGuard?: boolean | { marginDb?: number };
 }
+
+export interface StopWordModelConfig {
+  /**
+   * Where the model file is: TinyASR's `en.tzf.gz`, or `hi-mr-ur.tzf.gz`
+   * for Hindi. The page must be allowed to fetch it (same origin, or CORS
+   * headers). The library has no address of its own: host the file, or name
+   * a public copy.
+   */
+  modelUrl: string;
+  /**
+   * Where the engine that runs it is: TinyASR's `tinyasr-relaxed.wasm` (or
+   * `tinyasr.wasm` for browsers without relaxed SIMD), of the version the
+   * model file is for. It is code: name a copy that cannot change under you.
+   */
+  engineUrl: string;
+  /**
+   * The language the model writes: `"en"` listens for stop, wait and no,
+   * `"hi"` for रुको, रुकिए, रुक, बस and नहीं, and the English three. The Hindi
+   * side has been tried with computer voices only.
+   * @default "en"
+   */
+  language?: StopWordModelLanguage;
+  /**
+   * false: listening only. Everything it hears is reported, and it never
+   * stops a reply.
+   * @default true
+   */
+  act?: boolean;
+  /**
+   * An experiment inside the experiment, off unless set. true: a lone stop
+   * word the model hears while no reply is in progress becomes the user's
+   * turn when the recogniser writes no words for it. Chrome's recogniser
+   * often writes nothing for one short word, also in a quiet moment, and
+   * the word is then lost. The recogniser's own words, when it has any,
+   * are still what the app gets. With `act: false` it is only reported.
+   * @default false
+   */
+  quietMoment?: boolean;
+  /**
+   * A model of the app's own, or a stand-in for tests, in place of the
+   * built-in one; the addresses are then not used. `load()` is called when a
+   * conversation starts (again after a failure), `destroy()` when the
+   * conversation's controls are destroyed: give each set of controls a
+   * model of its own.
+   */
+  model?: StopWordModel;
+}
+
+/** What the stop-word model reports. See `SpeechToSpeechHandlers.onStopWordModel`. */
+export type StopWordModelEvent =
+  | {
+      type: "state";
+      /** `loading`: being fetched or started. `ready`: listening. `failed`: not available; the conversation goes on without it. */
+      state: "loading" | "ready" | "failed";
+      /** `ready`: how long loading took, in ms. */
+      ms?: number;
+      /** `failed`: why. */
+      message?: string;
+    }
+  | {
+      type: "heard";
+      /** The words the model made of the sound, in small letters. Empty: no word. */
+      words: string[];
+      /** The stop word, when the sound was nothing else ("stop", "no no"); otherwise null. */
+      stopWord: string | null;
+      /** How long the model took, in ms. */
+      ms: number;
+      /** How long the sound was, in ms. */
+      soundMs: number;
+      /** The reply was stopped because of this. */
+      acted: boolean;
+      /**
+       * `quietMoment`: no reply was in progress, and the word was taken for
+       * the user's turn. It is that turn's text unless the recogniser writes
+       * words for it.
+       */
+      asTurn: boolean;
+      /**
+       * How long the microphone had been quiet before the sound began, in
+       * ms. null: not known. A word less than 700 ms after other sound is
+       * not taken in a quiet moment: it is as likely a piece of somebody's
+       * running talk as a word said on its own.
+       */
+      quietBeforeMs: number | null;
+      /** Why it was, or was not, acted on: a sentence for a log. */
+      why: string;
+    };
 
 /** Second argument to `useSpeechToSpeech`. */
 export interface SpeechToSpeechUseOptions {
@@ -428,6 +538,12 @@ export interface SpeechToSpeechHandlers {
    * with the interrupting utterance.
    */
   onBargeIn?: () => void;
+  /**
+   * `stopWordModel` only: the model's state (loading, ready, failed) and
+   * every short sound it has listened to, with what it heard and whether
+   * the reply was stopped for it.
+   */
+  onStopWordModel?: (event: StopWordModelEvent) => void;
   /** Web Speech hold changed. Speech over playback lifts the hold. */
   onMicrophonePauseChange?: (paused: boolean) => void;
   /**
@@ -492,7 +608,16 @@ export interface SpeechToSpeechControls {
   /** Append a turn after the consumer processes an LLM reply (SDK-managed history only). */
   appendConversationTurn: (turn: SpeechConversationTurn) => void;
   /** Agent TTS: prefer `useTextToSpeech({ player }).speak()` with the same `player`. */
-  enqueueAudioIntoPlayer: (audio: Float32Array, sampleRate?: number) => void;
+  /**
+   * `text`: the words spoken in this audio, if you know them. They are used
+   * for one thing: a lone stop word that the assistant has just said itself
+   * is not taken for the user's where the echo guard cannot tell.
+   */
+  enqueueAudioIntoPlayer: (
+    audio: Float32Array,
+    sampleRate?: number,
+    text?: string,
+  ) => void;
   /** Resume queue drain after {@link stopSpeaking}. */
   startSpeaking: () => void;
   /** Pause playback; keeps queued audio. */
@@ -522,7 +647,8 @@ export interface SpeechAudioState {
 
 export interface SharedAudioPlayer {
   configure: (config: SharedAudioPlayerConfig) => void;
-  enqueue: (audio: Float32Array, sampleRate?: number) => void;
+  /** `text`: the words spoken in this audio, if they are known. */
+  enqueue: (audio: Float32Array, sampleRate?: number, text?: string) => void;
   playAudiosFromQueue: () => void;
   stop: () => void;
   /** Pause the sounding clip and keep its unplayed tail at the front of the queue. */
@@ -549,6 +675,13 @@ export interface SharedAudioPlayer {
    * is then off.
    */
   getOutputLevel?: () => number;
+  /**
+   * The words of the clips that are sounding now or stopped sounding within
+   * the last `withinMs`, for clips queued with their words. Optional: a
+   * player of your own may leave it out, and the assistant's own words are
+   * then not known.
+   */
+  getRecentlySpokenText?: (withinMs: number) => string[];
   waitUntilIdle: () => Promise<void>;
   setVolume: (volume: number) => void;
   setStatusCallback: (cb: (status: string) => void) => void;

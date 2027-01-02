@@ -183,6 +183,8 @@ One hook owns **neural VAD**, **Web Speech** (per utterance), **Piper TTS**, **s
 
 **`smartBargeIn`** (default `true`, requires `bargeIn`): pause agent audio and open the mic. When the user stops, **two or more words** in any language (or one of stop / wait / no / hey / hold / pause, the Hindi रुको / रुकिए / बस / नहीं, or a word from **`interruptWords`**) **confirms** the interrupt: **`onBargeIn`** fires (abort your in-flight agent LLM), **every queued clip of the reply is removed**, including sentences synthesised while the user was interrupting (fillers for the new turn are kept), then **`onFinalTranscript`** carries that utterance. Shorter noise **resumes** agent playback from the paused position and drops the barge transcript. **`smartBargeIn: false`**: clear the whole queue as soon as speech starts (instant barge).
 
+**The assistant's own words are not an interruption.** Where Web Speech hears the loudspeaker, the words it writes during a pause can be the assistant's own. If the two or more words heard are nothing but words that follow one another in what the assistant said in the last 8 seconds, they are taken for its echo and the reply carries on. One word of the user's among them, or the words in another order, and it is an interruption as before. A longer word may be one letter out ("vapor" for "vapour"). What this costs: a user who says only a run of the assistant's last words ("the oceans?") does not interrupt it. A single stop word is not covered by this rule; for that see "A single stop word in this mode" under `listenAhead`. It needs the audio to have been queued with its words: `speak` and `speakSentences` do that, and `enqueueAudioIntoPlayer(audio, sampleRate, text)` for audio of your own. Checked with unit tests and the conversation bench, not with a live microphone: how Chrome writes down an echo it half hears is not known, and a garbled echo will still pass for an interruption.
+
 **Speaking in a gap** (`vad` mode). If the user starts speaking while the assistant is between two sentences (nothing sounding, the next sentence still being synthesised) and more of the reply arrives before the user has finished, two or more words (or a stop word) count as an interruption: that audio is removed and **`onBargeIn`** fires. One ordinary word is more likely an answer ("yes", "five") than a murmur, so it stays a turn of its own and the reply is left alone.
 
 **After an interruption** `speak` and `speakSentences` queue nothing more from a reply that was still being synthesised, even without an abort signal. Audio your app queues itself with `enqueueAudioIntoPlayer`, and replies it starts later, are still yours to stop in **`onBargeIn`**.
@@ -511,7 +513,27 @@ With `listenAhead` Web Speech is already open while the conversation waits for t
 - After two minutes with no turn Web Speech is closed until the user next speaks.
 - If Web Speech fails while only waiting, nothing is reported at that moment: it is tried again when the user speaks. `onError` is called if it fails again then, or if that turn comes out empty.
 
-`listenAhead: "always"` also keeps Web Speech open while the assistant speaks, so that an answer given the moment the assistant finishes keeps its first word, and Web Speech is already listening when the user speaks over the assistant. With `sharedMicrophone` (below) Web Speech then listens to the echo-cancelled stream and did not write down the assistant's own words in a test with loudspeakers; without it, it did, and those words can be taken for the user's, so use headphones. It was meant to let a single word said over the assistant ("stop", "wait") interrupt it. In that test, with computer voices, none did, with any setting. Whether a person's voice does is not yet checked. A turn in this mode takes no words from before the sound the VAD noticed, because they may be the assistant's own: a first word the VAD missed is lost, as it was before.
+`listenAhead: "always"` also keeps Web Speech open while the assistant speaks, so that an answer given the moment the assistant finishes keeps its first word, and Web Speech is already listening when the user speaks over the assistant. With `sharedMicrophone` (below) Web Speech then listens to the echo-cancelled stream and did not write down the assistant's own words in a test with loudspeakers; without it, it did, and those words can be taken for the user's, so use headphones. A turn in this mode takes no words from before the sound the VAD noticed, because they may be the assistant's own: a first word the VAD missed is lost, as it was before.
+
+**A single stop word in this mode (draft; three live runs by one person, and it does not pass).** A spoken "stop" is about as long as the VAD's minimum. In one person's test on a Mac, with loudspeakers, Web Speech wrote "Stop" down every time, but the VAD either reported nothing, or paused the reply and let it carry on before the word arrived, and the word was lost. So with `listenAhead: "always"` a stop word is now taken from Web Speech alone. Runs with a person's voice (20 and 21 December 2026, one person, a Mac's own loudspeakers and microphone, Chrome 159) stopped the assistant 1 time in 12, twice. Read try by try, they say this: **a stop word said once over the assistant was written by Web Speech in none of 24 tries**, although it reached the microphone loudly. When the assistant did not stop, the tester said the word again, and only then did Web Speech write anything: the word twice ("stop stop", "no no"), or "top top". So on that machine nothing in this library can stop the assistant on one "stop" said once; what it can do is react when the word is said again, and that is handled below. **Corrected the same afternoon, with more runs:** asked to say the word once and wait, the same person had it written in 7 of 24 tries (3 of 12 on loudspeakers, 4 of 12 with headphones) and a second person in 2 of 12. So Web Speech writes a lone stop word in about one try in three or four, not never, and headphones do not help: it is the recogniser, not the echo. Said twice, the word got through in 14 of 18. The wiki page "Voice check" has every run; issue 21 is the plan to hear the word without Web Speech.
+
+- While a reply is playing, queued or being synthesised, a new utterance that is exactly one stop word (the built-in list, or `interruptWords`) pauses the reply once nothing has followed it for 0.3 seconds. The interruption is confirmed, as for any other, when Web Speech has reported nothing more for 0.8 seconds or the VAD ends the turn: `onBargeIn`, then `onFinalTranscript` with the word. If Web Speech changes the word meanwhile ("stop" becomes "shop"), the reply carries on. With `smartBargeIn: false` the reply stops at once and that cannot be undone.
+- A word Web Speech writes in a stop word's place counts as that stop word: "top" for "stop" (measured), "know" for "no", "weight" for "wait", "bus" for "bas" (expected, not measured). This holds in every mode, also for the one word heard while a reply is paused. The app still gets the word as Web Speech wrote it.
+- A stop word said again is taken the same way: up to three stop words and nothing else ("stop stop", "no no no", "no wait"), 0.3 seconds after the last of them. Before 21 December two words were left to the VAD, which in three of the measured tries had noticed nothing.
+- A new utterance means Web Speech had added no word for half a second before it. A stop word in the middle of a sentence, or followed by other words within 0.3 seconds, is left to the VAD as before. So are four or more stop words.
+- A pause that turns out not to be an interruption no longer restarts Web Speech in this mode, so a word the browser reports late still arrives, and is then taken as above. The reply has carried on for a moment by then.
+- Where the echo guard can compare levels, the word is believed only if something at the microphone was louder than the assistant's echo in the 2.2 seconds before Web Speech reported it, or the VAD had taken a sound for speech in that time. A sound that comes after the report does not count.
+- Where the echo guard cannot tell (a player without `getOutputLevel`, the guard turned off, or before it has heard the assistant for about half a second in this conversation), the assistant's own words decide. The player remembers the words of each clip it plays. A stop word that a clip of the last 3 seconds contains is taken for the assistant's own voice coming back from the loudspeaker, and ignored. So is one that a recogniser writes the same way ("know" for "no", "weight" for "wait", "stopped" for "stop", a Hindi word in the other script). `speak` and `speakSentences` hand the player their words. For audio your app makes itself, pass the words as the third argument: `enqueueAudioIntoPlayer(audio, sampleRate, "No, that is not right.")`.
+
+What this does not do, and what is not known:
+
+- **Another voice stops the assistant.** A stop word from someone else in the room, or from a television, is taken like the user's. Nothing here can tell the voices apart, and the VAD cannot be asked to: it did not notice the user's own "stop".
+- **The assistant's own words can still stop it in three cases**, all where Web Speech hears the loudspeaker (no `sharedMicrophone`, or a device without echo cancellation). One: the echo guard cannot tell and the audio was queued without its words (`enqueueAudioIntoPlayer` with two arguments, or a player of your own without `getRecentlySpokenText`). Two: the echo guard cannot tell and the recogniser writes the assistant's word as a stop word in a way the short list of sound-alikes does not cover. Three: the guard can tell, and a cough or other sound louder than the echo came in the 2.2 seconds before the assistant's own "No." was reported; the guard then believes a voice was there.
+- **The price of the own-words check:** while the echo guard cannot tell, your "no" is ignored if the assistant said "no" or "know" in the last 3 seconds. Once the guard has heard the assistant for about half a second, a voice louder than the echo is believed whatever the assistant was saying.
+- Two words reported late ("hold on", after the VAD has let the reply carry on) are still lost.
+- It needs Web Speech open. After a recogniser error while waiting, or two minutes with no turn, it is closed until the VAD next reports speech.
+- The 0.3, 2.2 and 3 seconds are reasoned, not measured. The log says when a word was heard, taken or ignored and why (`[Stop word] …`), which is what to read in a live test.
+- Checked with unit tests and the conversation bench only (`bench/README.md`). In the bench, with a person's recorded voice and words reported 1.8 seconds late, the assistant stopped for 4 of 5 stop words where it stopped for none before; the fifth is "hold on". With words reported after 0.3 seconds it stopped for 5 of 5 before and after. For the assistant's own words, the bench has a case where a reply begins with a stop word, nobody speaks, and the recogniser is set to hear the loudspeaker: with the echo guard off the assistant stopped itself 4 of 4 times without the own-words check and 0 of 4 with it. With the guard on, the stop word was ignored before and after. At a faint echo (-30 dB) the assistant still interrupted itself in 5 of 12 runs, before and after alike, by another path: the echo guard took the echo for a voice, the reply was paused, and the assistant's own next words confirmed an interruption. The own-words rule for interruptions (see `smartBargeIn`) ends that: 0 of 12, with the reply pausing once and carrying on in 4 of the 12. In the bench's worst case (the recogniser hears every word of the assistant, echo at -12 dB) noises that stopped the assistant fell from 4 of 5 to 1 of 5. The bench's recogniser is a model: how late Chrome really reports a word, and how often the VAD notices it, is for a person with a microphone to find out.
 
 **Privacy and cost.** With the browser's online recogniser, microphone audio now goes to its speech service whenever the conversation is waiting for the user, not only once speech has been detected. `manual` mode and `useSpeechToText` already work that way. Set `listenAhead: false` to open Web Speech only on detected speech, as before.
 
@@ -528,7 +550,7 @@ With `sharedMicrophone` (the default in `vad` mode on desktop) each Web Speech s
 - Chrome sometimes does not report the end of a session it was asked to stop (3 of 21 stops in one person's test on a Mac, Chrome 159; once it stayed that way for about a minute, and nothing was heard meanwhile). A session that has not ended 300 ms after the stop, once its results are no longer wanted, is aborted; if it has still not ended a second later, the recogniser object is replaced. The log says so both times. Checked with unit tests only: whether the abort makes Chrome end such a session has not been seen in a browser.
 - Off by default on Android and iOS, where it has not been tried.
 - `stt: { sharedMicrophone: false }` restores the old behaviour.
-- It does not by itself make a single word said over the assistant ("stop") interrupt it: in the same test none did, with or without `listenAhead: "always"`.
+- It does not by itself make a single word said over the assistant ("stop") interrupt it: in the same test none did, with or without `listenAhead: "always"`. For what `listenAhead: "always"` now does about that, see "A single stop word in this mode" above.
 - Measured on one Windows laptop with Chrome 159, a USB microphone and computer voices (`npm run bench:room`, see `bench/README.md`). Not yet checked with a person speaking, on other machines, or on a phone.
 
 Code that uses `STTLogic` directly can hand it a track of its own: `new STTLogic(onLog, onTranscript, { audioTrack: () => track })`. `useSpeechToText` has no VAD stream and is unchanged.
@@ -827,8 +849,92 @@ initialize({ stt, tts, echoGuard: false });           // off
 - The first time the assistant speaks, the guard needs about a tenth of a second of its voice before it has an opinion; until then speech is taken as the user's, as before.
 - Where there is an echo, a loud noise during a reply can pause the assistant for a moment (it carries on, as after any sound with no words). Without the guard the echo itself would do that all the time.
 - The guard finds a delay between loudspeaker and microphone of up to 0.8 s. With a slower loudspeaker (some wireless ones) it is of little use; turn it off there.
+- **Bluetooth headsets ([issue 30](https://github.com/navgurukul/stt-tts-lib/issues/30)):** a Bluetooth microphone can deliver its sound in bursts. When no frames come from the microphone for 150 ms the guard has to throw its levels away, and for the next 0.15 to 0.8 s it has nothing to compare with. It used to call speech in that time the assistant's own voice: on one such headset, on 23 December 2026, it ignored a tester's loud single word in 11 of 12 tries, each time with no frames arriving at that moment. Now it has no opinion there, and the speech is taken as the user's, as with the guard off; the log says so (`[Echo guard] Cannot tell after a gap in microphone frames`). The price: over a loudspeaker, an echo that the detector reports in that short time can pause the assistant for a moment. On the same headset with this change, on 24 December, it ignored none of 23 words.
+- **A loud word can look like a new delay.** The guard then used to learn "the echo" from the word itself, and ignore it. Now, if it had learnt from at least one second of the assistant speaking, it goes by that until it has 500 ms at the new delay. On the bench (computer voices, no echo cancellation, nobody speaking) this cost no measurable extra self-pauses: 113 in 180 replies, against 116 without it. It has not been tried with a person's voice.
+- The log line for speech the guard ignores (`[Echo guard] Speech no louder than the assistant's echo`) says what it went by: its reason, the microphone's level, the echo it expected, for how long the microphone had been louder, the delay in use, how much it had learnt, and whether frames from the microphone had been missing. The line for speech it takes back as the user's says the same.
 - It compares loudness, nothing else. It has been measured only on a simulated echo with no echo cancellation; how it behaves with a real room and the browser's echo cancellation is not yet known.
 - A player of your own needs `getOutputLevel()` for the guard to work, and `addPlayingChangeListener()` if your app also sets `setPlayingChangeCallback`; without them the guard is off.
+
+### A lone "stop" — `stopWordModel` (an experiment, off by default)
+
+Chrome's recogniser seldom writes one short word that is said over the assistant's voice. In the voice check of 22 December 2026 it wrote a lone stop word in 0 of 96 tries over the assistant (two people and a computer voice, Chrome 159 on laptops). So the voice detector pauses the reply, no word arrives, and the reply carries on.
+
+With `stopWordModel` a small speech model in the page is given every short sound at the microphone and writes down the words in it. What counts is a sound that is "stop", "wait" or "no" and nothing else, or with the Hindi model "रुको", "रुकिए", "बस" and the like.
+
+```ts
+initialize({
+  stt,
+  tts,
+  stopWordModel: {
+    modelUrl: "/models/en.tzf.gz",
+    engineUrl: "/models/tinyasr-relaxed.wasm",
+    // Hindi: modelUrl "/models/hi-mr-ur.tzf.gz" and language: "hi".
+  },
+});
+
+const sts = useSpeechToSpeech({
+  onStopWordModel: (event) => {
+    if (event.type === "state") console.log("model", event.state); // loading, ready, failed
+    else console.log(event.words, event.acted, event.why);         // every short sound it checked
+  },
+});
+```
+
+**What it does.** It acts in one case only: the voice detector has paused the reply for a sound, and the model hears nothing but a stop word in that sound ("stop", "no no"). Then the reply is stopped at once: `onBargeIn`, the queued reply is removed, and the turn goes on until the detector ends it. `onFinalTranscript` carries what Web Speech wrote for the turn, or the model's word when Web Speech wrote nothing. Every other hearing is only reported through `onStopWordModel` and the log (lines begin `[Stop-word model]`): a stop word in a sound the detector did not pause the reply for, a stop word the assistant itself said in the last 3 seconds, a sound that is another word.
+
+**`quietMoment: true`** (an experiment inside the experiment, off by default) adds a second case: no reply is in progress, and the model hears nothing but a stop word. Chrome's recogniser often writes nothing for one short word, also when the assistant is silent, and the word is then lost. With `quietMoment` the model's word is kept for the user's turn and is that turn's text (`onFinalTranscript`) when the recogniser has no words for it; when it has, its words are what the app gets, once. If the voice detector called the sound too short and no turn is open, one is opened for it and ended as any short answer is. It is not taken when the app has had a turn's text since the sound began, when the sound began as the assistant's voice ended, when the assistant said the word itself in the last three seconds, or when other sound had ended less than 0.7 s before it. The event's `asTurn` says the word was taken. Nothing here knows whose voice it was: a lone "no" from somebody else in the room, or from a television, becomes a turn, as it does today when the recogniser writes it.
+
+What that rests on (22 December 2026): two people said "stop", "wait" and "no" in a quiet moment 12 times each in two runs. The model heard the word in 23 of 24 tries; the app got it in 11 of 24 (runs with the model, which then only reported) and 6 of 24 (runs without). In the conversation bench with computer voices the model heard a lone stop word in 0 of 69 tries where nobody said one outside a reply. Not yet run by a person with `quietMoment` on.
+
+With a computer voice through a laptop's loudspeakers in a quiet room (23 December 2026): with `quietMoment` on, 15 of 15 quiet stop words reached the app; without it, 0 of 12. Chrome wrote none of the 27; the model heard 26. In a room where somebody else was talking (15 tries the evening before), the test words were lost in the talk, the model was asked about 36 pieces of that talk and heard a lone "no" in one, and that became a turn nobody had meant. Other sound had ended about 0.4 s before it. So a stop word is taken in a quiet moment only when the microphone had been quiet for 0.7 s before it: a word said on its own has a pause before it, a piece of running talk seldom has. The 0.7 s is a first guess from that one turn; the model's log line and the event (`quietBeforeMs`) now say how long it had been quiet, so runs can show whether it costs real words.
+
+**`act: false`** is listening only: everything is reported and no reply is ever stopped. Use it to count what the model would have done: where it would have stopped a reply, or with `quietMoment` taken a turn, the reason begins `listening only:`.
+
+**What it costs.** Nothing while the option is not set: neither the model nor its code is fetched. When it is set, the conversation starts without waiting for it, and:
+
+- the model, 35 MB for English or 32 MB for Hindi, and its engine, 1 MB of WebAssembly, are downloaded once from the addresses you give. The browser keeps both in its Cache Storage, under those addresses (only on `https` or `localhost`);
+- it takes about 100 MB of memory while it is on;
+- it runs in a worker of its own, started from a blob: a page with a Content Security Policy must allow `worker-src blob:` and `'wasm-unsafe-eval'`. It needs no other page headers, and no package.
+
+**The files** are those of [TinyASR](https://github.com/dkaraush/tinyasr) (Apache 2.0). The library has no address of its own for them: serve them from your app, or name a public copy whose server allows your page to fetch it. Take the engine and the model from the same version. The library does not check them against a known hash.
+
+| File | Where the demo gets it (fixed versions) | Size | SHA-256 |
+| --- | --- | --- | --- |
+| `en.tzf.gz` | [huggingface.co/TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR), revision `cff162d1` | 35,370,459 bytes | `90099a89382206519d84202a902d818cac6779187932e2b1f4571c48ba314574` |
+| `hi-mr-ur.tzf.gz` (Hindi, Marathi, Urdu) | the same | 31,845,582 bytes | `e3e961db0dfb0fc7508b70015280a1e7aae97d5a458840ca08b7d475e59a94ed` |
+| `tinyasr-relaxed.wasm` | [github.com/dkaraush/tinyasr](https://github.com/dkaraush/tinyasr), `web/`, commit `8fe38ebb` | 1,012,675 bytes | `e153915b0398af07b7c86c4335186bb874a1e2923022d00ced53fc6175411074` |
+
+`tinyasr-relaxed.wasm` needs relaxed SIMD (Chrome 114 and later); `tinyasr.wasm`, from the same folder, does without. The engine also reads the voice detector's `silero_vad_v5.onnx`, which the library already serves for itself (`stt.vad.assetPaths.baseAssetPath`).
+
+Until 2 January 2027 this option ran Vosk's small English model. An address of a Vosk `.tar.gz` no longer works.
+
+**Measured so far** (2 January 2027, on one laptop, recorded clips given to the engine outside a page; the last column is the Vosk model this replaced, on the same clips):
+
+| What | TinyASR | Vosk |
+| --- | --- | --- |
+| One person, quiet room: the stop word heard | 12 of 12 | 11 of 12 |
+| The same person over the assistant's voice (Chrome wrote it in 0 of 12) | 7 of 12 | 5 of 12 |
+| Computer voices in a quiet room | 52 of 60 | 38 of 60 |
+| Computer voices over the assistant's voice | 16 of 48 | 8 of 48 |
+| Computer voices saying another everyday word: taken for a stop word | 4 of 120 | 8 of 120 |
+| "Know", "weight": the same sounds, so it cannot tell them apart | 10 of 24 | 12 of 24 |
+| A sentence with a stop word inside it: taken for a lone stop word | 0 of 12 | 0 of 12 |
+| The assistant speaking alone: a stop word heard in the whole recording | 1 of 16 | 0 of 16 |
+
+Hindi model, clean computer voices, 6 clips a word, with the words it is told to expect: "रुको" 6, "रुकिए" 6, "नहीं" 6, "बस" 5; "stop" and "wait" in a Hindi voice 2 and 0, so choose the English model for English words.
+
+The counts of people in live conversations further up, and those of December in the wiki, were made with the Vosk model. They say nothing about this one.
+
+**Not known yet:** how a person's live run goes with this model, how often it stops a reply for a person's ordinary words, a person saying the Hindi words, other accents, and phones.
+
+**Limits.**
+
+- One language at a time: "stop", "wait" and "no" with the English model, रुको, रुकिए, रुक, बस and नहीं with the Hindi one. `interruptWords` and the other built-in words (hey, hold, pause) still depend on Web Speech.
+- `vad` mode with `bargeIn`. With `smartBargeIn: false` the reply has already stopped by the time the model answers, so it only reports.
+- Its answer comes about half a second after the word ends: a quarter of a second of quiet to know the sound is over, then the check.
+- One sound is checked at a time. A sound that ends during a check is not checked.
+- It does not know whose voice it hears. A stop word from someone else in the room, or from a television, stops the assistant.
+- If the model cannot be loaded, `onStopWordModel` reports `failed` with the reason, the conversation goes on without it, and loading is tried again when the next conversation starts.
 
 ### Repeated words — `transcriptDedupe`
 
@@ -1305,6 +1411,7 @@ Working on this repo with Claude Code: `.claude/settings.json` sets the model to
   - `speak` and `speakSentences` stop queuing a reply once the user has interrupted it, with or without an abort signal.
   - A false alarm cancels fillers not yet made and removes those already queued for it. (One being synthesised at that moment can still play.)
   - A lone short word ("no", "stop", "wait") can now be noticed by the voice detector: in a conversation `vad.minSpeechMs` defaults to 250 instead of 400; set it to 400 for the old behaviour. Over loudspeakers the recogniser still misses the word itself, so on its own it pauses the assistant and does not stop it (see **How fast it reacts** above).
+  - New, an experiment, off by default: `stopWordModel`, a small speech model in the page that hears a lone "stop", "wait" or "no" over the assistant's voice, where Web Speech seldom writes it. See **A lone "stop"** above for what it costs and what has been measured. With `quietMoment: true` inside it (also off by default), a lone stop word said while the assistant is silent becomes the user's turn when Web Speech writes nothing for it.
   - New: `interruptWords` (extra single words that interrupt), Hindi stop words built in, `player.discardAgentAudio()`, `player.discardFillers()` and `player.getAgentQueueSize()`. Chinese, Japanese and Thai, written without spaces, are split into words where the browser has `Intl.Segmenter`.
 - **`onDeviceRecognition`** (`"off"` default, `"prefer"`, `"require"`): process speech on the device in Chrome / Edge 139+ instead of a web service. `getOnDeviceRecognitionStatus()` and `installOnDeviceRecognition()` check and install the language pack. New `onRecognitionSetup` handler reports what a session is using. New `onError` code `on-device-unavailable`.
 - **`onListeningReady`** and **`onListeningInterrupted`** on `useSpeechToText` / `useSpeechToSpeech`, and **`listeningReady`** on the STT hook: the browser has actually started listening (with how long it took), or has stopped while a restart is under way. Starting returns earlier than that, by seconds for on-device recognition.

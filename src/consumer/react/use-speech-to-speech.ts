@@ -57,6 +57,7 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
         handlersRef.current.onAgentStateChange?.(state);
       },
       onBargeIn: () => handlersRef.current.onBargeIn?.(),
+      onStopWordModel: (event) => handlersRef.current.onStopWordModel?.(event),
       onError: (error) => {
         syncTranscriptionActive();
         handlersRef.current.onError?.(error);
@@ -240,8 +241,11 @@ export function useSpeechToSpeech(handlers: SpeechToSpeechHandlers = {}) {
       stsRef.current?.setConversationHistory(turns),
     appendConversationTurn: (turn: SpeechConversationTurn) =>
       stsRef.current?.appendConversationTurn(turn),
-    enqueueAudioIntoPlayer: (audio: Float32Array, sampleRate?: number) =>
-      stsRef.current?.enqueueAudioIntoPlayer(audio, sampleRate),
+    enqueueAudioIntoPlayer: (
+      audio: Float32Array,
+      sampleRate?: number,
+      text?: string,
+    ) => stsRef.current?.enqueueAudioIntoPlayer(audio, sampleRate, text),
     startSpeaking: () => stsRef.current?.startSpeaking(),
     stopSpeaking: () => stsRef.current?.stopSpeaking(),
     resumeSpeaking: () => stsRef.current?.resumeSpeaking(),

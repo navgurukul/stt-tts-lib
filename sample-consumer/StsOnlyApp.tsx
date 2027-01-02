@@ -3,11 +3,17 @@ import { useSpeechToSpeech } from "speech-to-speech";
 import { LogProvider, useLog } from "./context/LogContext";
 import { StsPanel, runInterviewStart } from "./components/StsPanel";
 import { LogPanel } from "./components/LogPanel";
-import { runStsAgentTurn, type ChatTurn } from "./lib/stsAgentTurn";
-import { normalizeNvidiaApiEndpoint } from "./lib/stsAgentTurn";
+import {
+  normalizeNvidiaApiEndpoint,
+  runStsAgentTurn,
+  usesBuiltInPartner,
+  type ChatTurn,
+} from "./lib/stsAgentTurn";
 import {
   probeLlmProxy,
+  describeStopWordModel,
   describeTryForm,
+  fillersOffForWantOfKey,
   toSpeechToSpeechInitConfig,
   type StsInitForm,
 } from "./lib/stsForm";
@@ -41,6 +47,7 @@ function StsOnlyDemo() {
   const [manualAwaitingResume, setManualAwaitingResume] = useState(false);
   const [aiResponse, setAiResponse] = useState("");
   const [statusLine, setStatusLine] = useState("Not initialized");
+  const [stopWordModelStatus, setStopWordModelStatus] = useState("");
   const [queueSize, setQueueSize] = useState(0);
 
   /** The failure reported while the last startTranscription() was running. */
@@ -55,6 +62,9 @@ function StsOnlyDemo() {
     onBargeIn: () => {
       agentAbortRef.current?.abort();
       log("Barge-in — aborted the agent reply", "info");
+    },
+    onStopWordModel: (event) => {
+      setStopWordModelStatus(describeStopWordModel(event));
     },
     onError: (error) => {
       // Kept for startStsTranscription, which explains it to the user.
@@ -118,6 +128,12 @@ function StsOnlyDemo() {
       if ((form.sttMode ?? "vad") === "vad") {
         log(`🧪 Started with ${describeTryForm(form.tryOut)}`, "info");
       }
+      if (fillersOffForWantOfKey(form)) {
+        log(
+          "No API key: filler words are off for this conversation (they are made with an LLM)",
+          "info",
+        );
+      }
       llmRef.current = {
         apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
         apiKey: form.apiKey,
@@ -134,6 +150,14 @@ function StsOnlyDemo() {
             : "Ready! Click Start to begin.",
         );
         log(`✅ ready — mode=${mode}; STT/TTS/queue in hook`, "success");
+
+        if (usesBuiltInPartner(llmRef.current.apiEndpoint, llmRef.current.apiKey)) {
+          log(
+            "No API key: the demo's built-in partner will answer, and no LLM is asked",
+            "info",
+          );
+          return;
+        }
 
         const health = await probeLlmProxy(llmRef.current.apiEndpoint);
         if (health.ok) {
@@ -219,6 +243,7 @@ function StsOnlyDemo() {
     agentAbortRef.current?.abort();
     sts.destroy();
     setManualAwaitingResume(false);
+    setStopWordModelStatus("");
     setStatusLine("Not initialized");
     log("🧪 Session ended. Change a setting, then initialize again", "info");
   }, [log, sts.destroy]);
@@ -311,6 +336,7 @@ function StsOnlyDemo() {
         onStartTranscription={startTranscription}
         onPauseTranscription={pauseTranscription}
         onResumeTranscription={resumeTranscription}
+        stopWordModelStatus={stopWordModelStatus}
       />
 
       <LogPanel />

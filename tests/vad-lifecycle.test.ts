@@ -900,3 +900,124 @@ describe("VADController: how loud the microphone is", () => {
     controller.destroy();
   });
 });
+
+describe("VADController: short sounds", () => {
+  const frameAt = (level: number) => new Float32Array(512).fill(level);
+  /** `count` frames, 32 ms apart. */
+  const feed = (count: number, speech: boolean, level = 0.1) => {
+    for (let i = 0; i < count; i++) {
+      vadAt(0).frame(frameAt(level), speech ? 0.9 : 0.05);
+      vi.advanceTimersByTime(32);
+    }
+  };
+
+  it("keeps no sound until somebody asks for it", async () => {
+    vi.useFakeTimers();
+    const controller = new VADController();
+    await controller.start();
+    feed(20, true);
+    // The first call starts the keeping: nothing from before it.
+    expect(controller.getRecentSound().length).toBe(0);
+    feed(3, false);
+    expect(controller.getRecentSound().length).toBe(3 * 512);
+    controller.destroy();
+  });
+
+  it("reports a short sound with its audio, and whether the detector had called it speech", async () => {
+    vi.useFakeTimers();
+    const controller = new VADController();
+    const heard: Array<{ soundMs: number; confirmed: boolean; samples: number }> = [];
+    controller.onShortSound((s) => heard.push({ soundMs: s.soundMs, confirmed: s.confirmed, samples: s.audio.length }));
+    await controller.start();
+    feed(20, false);
+    feed(6, true);
+    feed(8, false);
+    expect(heard).toEqual([{ soundMs: 192, confirmed: false, samples: 4800 + 14 * 512 }]);
+
+    // The detector calls the next one speech while it is still going on.
+    feed(10, false);
+    feed(8, true);
+    vadAt(0).options.onSpeechRealStart();
+    feed(8, true);
+    feed(8, false);
+    expect(heard[1]).toMatchObject({ soundMs: 512, confirmed: true });
+
+    // And that does not carry over to the sound after it.
+    feed(10, false);
+    feed(6, true);
+    feed(8, false);
+    expect(heard[2]).toMatchObject({ confirmed: false });
+    controller.destroy();
+  });
+
+  it("forgets the kept sound on stop, and an open sound with it", async () => {
+    vi.useFakeTimers();
+    const controller = new VADController();
+    const heard: number[] = [];
+    controller.onShortSound((s) => heard.push(s.audio.length));
+    await controller.start();
+    feed(20, false);
+    feed(6, true);
+    controller.stop();
+    await flush();
+    expect(controller.getRecentSound().length).toBe(0);
+    await controller.start();
+    feed(8, false);
+    expect(heard).toEqual([]);
+    expect(controller.getRecentSound().length).toBe(8 * 512);
+    controller.destroy();
+  });
+
+  it("forgets on request while the microphone stays open", async () => {
+    vi.useFakeTimers();
+    const controller = new VADController();
+    const heard: number[] = [];
+    controller.onShortSound((s) => heard.push(s.audio.length));
+    await controller.start();
+    feed(20, false);
+    feed(6, true);
+    controller.forgetRecentSound();
+    feed(8, false);
+    expect(heard).toEqual([]);
+    feed(6, true);
+    feed(8, false);
+    // 8 quiet frames since the forgetting are all the lead-in there is.
+    expect(heard).toEqual([22 * 512]);
+    controller.destroy();
+  });
+
+  it("reports nothing after the listener has left or the controller is destroyed", async () => {
+    vi.useFakeTimers();
+    const controller = new VADController();
+    const heard: number[] = [];
+    const leave = controller.onShortSound((s) => heard.push(s.soundMs));
+    await controller.start();
+    feed(6, true);
+    leave();
+    feed(8, false);
+    expect(heard).toEqual([]);
+    controller.onShortSound((s) => heard.push(s.soundMs));
+    feed(6, true);
+    const vad = vadAt(0);
+    controller.destroy();
+    for (let i = 0; i < 8; i++) vad.options.onFrameProcessed({ isSpeech: 0.05 }, frameAt(0.1));
+    expect(heard).toEqual([]);
+  });
+
+  it("goes on reporting when a listener throws", async () => {
+    vi.useFakeTimers();
+    const controller = new VADController();
+    const heard: number[] = [];
+    controller.onShortSound(() => {
+      throw new Error("listener broke");
+    });
+    controller.onShortSound((s) => heard.push(s.soundMs));
+    await controller.start();
+    feed(6, true);
+    feed(8, false);
+    feed(6, true);
+    feed(8, false);
+    expect(heard).toEqual([192, 192]);
+    controller.destroy();
+  });
+});

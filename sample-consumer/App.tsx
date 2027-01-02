@@ -14,11 +14,14 @@ import { LogPanel } from "./components/LogPanel";
 import {
   normalizeNvidiaApiEndpoint,
   runStsAgentTurn,
+  usesBuiltInPartner,
   type ChatTurn,
 } from "./lib/stsAgentTurn";
 import {
   probeLlmProxy,
+  describeStopWordModel,
   describeTryForm,
+  fillersOffForWantOfKey,
   toSpeechToSpeechInitConfig,
   type StsInitForm,
 } from "./lib/stsForm";
@@ -50,6 +53,7 @@ function DemoApp() {
   const [finalTranscript, setFinalTranscript] = useState("");
   const [aiResponse, setAiResponse] = useState("");
   const [stsStatus, setStsStatus] = useState("Not initialized");
+  const [stopWordModelStatus, setStopWordModelStatus] = useState("");
   const [activeSttMode, setActiveSttMode] = useState<"vad" | "manual">("vad");
   const [manualAwaitingResume, setManualAwaitingResume] = useState(false);
 
@@ -116,6 +120,9 @@ function DemoApp() {
       agentAbortRef.current?.abort();
       log("Barge-in — aborted the agent reply", "info");
     },
+    onStopWordModel: (event) => {
+      setStopWordModelStatus(describeStopWordModel(event));
+    },
     onError: (error) => {
       // Kept for startStsTranscription, which explains it to the user.
       startFailureRef.current = error;
@@ -169,6 +176,12 @@ function DemoApp() {
       if ((form.sttMode ?? "vad") === "vad") {
         log(`🧪 Started with ${describeTryForm(form.tryOut)}`, "info");
       }
+      if (fillersOffForWantOfKey(form)) {
+        log(
+          "No API key: filler words are off for this conversation (they are made with an LLM)",
+          "info",
+        );
+      }
 
       llmRef.current = {
         apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
@@ -193,6 +206,14 @@ function DemoApp() {
           })`,
           "success",
         );
+
+        if (usesBuiltInPartner(llmRef.current.apiEndpoint, llmRef.current.apiKey)) {
+          log(
+            "No API key: the demo's built-in partner will answer, and no LLM is asked",
+            "info",
+          );
+          return;
+        }
 
         const health = await probeLlmProxy(llmRef.current.apiEndpoint);
         if (health.ok) {
@@ -318,6 +339,7 @@ function DemoApp() {
     agentAbortRef.current?.abort();
     sts.destroy();
     setManualAwaitingResume(false);
+    setStopWordModelStatus("");
     setStsStatus("Not initialized");
     log("🧪 Session ended. Change a setting, then Initialize STS again", "info");
   }, [log, sts.destroy]);
@@ -497,6 +519,7 @@ function DemoApp() {
           onStartTranscription={startStsTranscription}
           onPauseTranscription={pauseStsTranscription}
           onResumeTranscription={resumeStsTranscription}
+          stopWordModelStatus={stopWordModelStatus}
         />
       )}
       {tab === "stt" && (
