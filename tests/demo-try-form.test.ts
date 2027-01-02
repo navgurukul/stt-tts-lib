@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEMO_STOP_WORD_MODEL_URL,
+  DEMO_STOP_WORD_ENGINE_URL,
+  DEMO_STOP_WORD_MODEL_URLS,
   defaultTryForm,
   describeStopWordModel,
   describeTryForm,
@@ -92,9 +93,9 @@ describe("demo: try it on and off", () => {
     );
     expect(
       describeTryForm({ ...defaultTryForm, stopWordModel: "listen" }),
-    ).toMatch(/stop-word model: listening only, also in a quiet moment: off$/);
+    ).toMatch(/stop-word model: listening only \(English\), also in a quiet moment: off$/);
     expect(describeTryForm({ ...defaultTryForm, stopWordModel: "on" })).toMatch(
-      /stop-word model: on, also in a quiet moment: off$/,
+      /stop-word model: on \(English\), also in a quiet moment: off$/,
     );
   });
 
@@ -103,7 +104,7 @@ describe("demo: try it on and off", () => {
       toSpeechToSpeechInitConfig(form()),
       toSpeechToSpeechInitConfig(form(defaultTryForm)),
       toSpeechToSpeechInitConfig(
-        form({ ...defaultTryForm, stopWordModel: "off", stopWordModelUrl: "/m.tar.gz" }),
+        form({ ...defaultTryForm, stopWordModel: "off", stopWordModelUrl: "/m.tzf.gz" }),
       ),
     ]) {
       expect("stopWordModel" in config).toBe(false);
@@ -114,16 +115,27 @@ describe("demo: try it on and off", () => {
     const on = toSpeechToSpeechInitConfig(
       form({ ...defaultTryForm, stopWordModel: "on" }),
     );
-    expect(on.stopWordModel).toEqual({ modelUrl: DEMO_STOP_WORD_MODEL_URL });
+    expect(on.stopWordModel).toEqual({ modelUrl: DEMO_STOP_WORD_MODEL_URLS.en, engineUrl: DEMO_STOP_WORD_ENGINE_URL });
 
     const own = toSpeechToSpeechInitConfig(
       form({
         ...defaultTryForm,
         stopWordModel: "on",
-        stopWordModelUrl: "  /models/small.tar.gz ",
+        stopWordModelUrl: "  /models/small.tzf.gz ",
       }),
     );
-    expect(own.stopWordModel).toEqual({ modelUrl: "/models/small.tar.gz" });
+    expect(own.stopWordModel).toEqual({ modelUrl: "/models/small.tzf.gz", engineUrl: DEMO_STOP_WORD_ENGINE_URL });
+  });
+
+  it("the Hindi words bring the Hindi model and its language", () => {
+    const hindi = toSpeechToSpeechInitConfig(
+      form({ ...defaultTryForm, stopWordModel: "on", stopWordLanguage: "hi" }),
+    );
+    expect(hindi.stopWordModel).toEqual({
+      modelUrl: DEMO_STOP_WORD_MODEL_URLS.hi,
+      engineUrl: DEMO_STOP_WORD_ENGINE_URL,
+      language: "hi",
+    });
   });
 
   it("listening only: the model is on and told not to act", () => {
@@ -131,7 +143,7 @@ describe("demo: try it on and off", () => {
       form({ ...defaultTryForm, stopWordModel: "listen" }),
     );
     expect(listen.stopWordModel).toEqual({
-      modelUrl: DEMO_STOP_WORD_MODEL_URL,
+      modelUrl: DEMO_STOP_WORD_MODEL_URLS.en, engineUrl: DEMO_STOP_WORD_ENGINE_URL,
       act: false,
     });
   });
@@ -192,7 +204,7 @@ describe("demo: try it on and off", () => {
       form({ ...defaultTryForm, stopWordModel: "on", stopWordQuietMoment: true }),
     );
     expect(on.stopWordModel).toEqual({
-      modelUrl: DEMO_STOP_WORD_MODEL_URL,
+      modelUrl: DEMO_STOP_WORD_MODEL_URLS.en, engineUrl: DEMO_STOP_WORD_ENGINE_URL,
       quietMoment: true,
     });
     const off = toSpeechToSpeechInitConfig(
@@ -201,6 +213,6 @@ describe("demo: try it on and off", () => {
     expect("stopWordModel" in off).toBe(false);
     expect(
       describeTryForm({ ...defaultTryForm, stopWordModel: "on", stopWordQuietMoment: true }),
-    ).toMatch(/stop-word model: on, also in a quiet moment: on/);
+    ).toMatch(/stop-word model: on \(English\), also in a quiet moment: on/);
   });
 });

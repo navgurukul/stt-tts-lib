@@ -11,7 +11,7 @@ import {
   type VadShortSound,
 } from "../stt/vad-controller.js";
 import {
-  createVoskStopWordModel,
+  createTinyasrStopWordModel,
   loneStopWord,
   type StopWordModel,
 } from "../stt/stop-word-model.js";
@@ -1859,18 +1859,25 @@ export function createSpeechToSpeechControls(
   const loadStopWordModel = () => {
     if (!stopWordConfig) return;
     if (stopWordState === "loading" || stopWordState === "ready") return;
-    const modelUrl =
-      typeof stopWordConfig.modelUrl === "string"
-        ? stopWordConfig.modelUrl.trim()
-        : "";
-    if (!stopWordConfig.model && !modelUrl) {
+    const address = (url: unknown) => (typeof url === "string" ? url.trim() : "");
+    const modelUrl = address(stopWordConfig.modelUrl);
+    const engineUrl = address(stopWordConfig.engineUrl);
+    if (!stopWordConfig.model && !(modelUrl && engineUrl)) {
       stopWordState = "failed";
-      const message = "No modelUrl was given: the library has no model address of its own.";
+      const message = `No ${modelUrl ? "engineUrl" : "modelUrl"} was given: the library has no address of its own for it.`;
       log(`[Stop-word model] ${message}`, "warning");
       reportStopWordModel({ type: "state", state: "failed", message });
       return;
     }
-    const model = stopWordConfig.model ?? createVoskStopWordModel({ modelUrl });
+    const model =
+      stopWordConfig.model ??
+      createTinyasrStopWordModel({
+        modelUrl,
+        engineUrl,
+        // The voice detector's own file: the page has it already.
+        vadModelUrl: `${stsConfig.stt.vad?.assetPaths?.baseAssetPath ?? "/vad/"}silero_vad_v5.onnx`,
+        language: stopWordConfig.language,
+      });
     stopWordModel = model;
     stopWordState = "loading";
     const began = Date.now();
