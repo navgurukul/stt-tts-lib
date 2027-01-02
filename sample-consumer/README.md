@@ -35,7 +35,7 @@ Opens browser at `http://localhost:3000` with React tabs for STT, TTS, STS, and 
 
 The speech-to-speech tab starts without an API key. With no key in the panel (and the NVIDIA address left as it is):
 
-- The demo's built-in partner answers. It is not a language model: it repeats what it heard, and when you say "tell me a story" (or "kahani sunao") it reads a story of about a minute, in English or Hindi, so that you have a long reply to interrupt. Nothing is sent to any server for the reply.
+- The demo's built-in partner answers. It is not a language model: it repeats what it heard, and when you say "tell me a story" (or "kahani sunao") it reads a story of about a minute and a half, in English or Hindi, so that you have a long reply to interrupt. Nothing is sent to any server for the reply.
 - Filler words are off, whatever the two boxes say, because the library makes them with an LLM. The log says so at the start.
 - A reply from the built-in partner comes at once, so do not measure reply time with it.
 

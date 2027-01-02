@@ -105,10 +105,10 @@ describe("demo: the built-in partner's replies", () => {
     expect(words(reply)).toBeLessThan(60);
   });
 
-  it("reads for about a minute when asked for a story", () => {
+  it("reads the long story when asked for a story", () => {
     expect(scriptedReply("please tell me a story")).toBe(LONG_READING_EN);
     expect(scriptedReply("can you read something")).toBe(LONG_READING_EN);
-    // About 150 words a minute is ordinary speech.
+    // Long enough to interrupt several times: about 90 s with the default voice.
     expect(words(LONG_READING_EN)).toBeGreaterThanOrEqual(200);
     expect(words(LONG_READING_HI)).toBeGreaterThanOrEqual(200);
   });

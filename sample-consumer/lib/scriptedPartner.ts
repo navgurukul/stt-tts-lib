@@ -3,14 +3,17 @@
  *
  * It is not a language model. It repeats what it heard, so a tester can see
  * what the recogniser wrote, and on request it reads a text of about a
- * minute, so a tester has a long reply to interrupt. Everything here is a
+ * minute and a half, so a tester has a long reply to interrupt. Everything here is a
  * fixed text chosen by simple rules: nothing is sent anywhere.
  *
  * A reply from it comes at once, so a reply time measured with it is not
  * the reply time of an LLM.
  */
 
-/** About a minute of speech: enough to try stopping it several times. */
+/**
+ * About a minute and a half of speech with the default voice (about 90 s in
+ * one timed run): enough to try stopping it several times.
+ */
 export const LONG_READING_EN = [
   "Here is a short story, so that you can try to interrupt me.",
   "In a small town near the hills there was a library with only one room.",
@@ -144,7 +147,7 @@ export function scriptedReply(userText: string): string {
 
   return hindi
     ? `मैंने सुना: ${heard}। मैं इस डेमो का अपना साथी हूँ, कोई भाषा मॉडल नहीं। ` +
-        "कहानी सुनाओ कहिए, तो मैं लगभग एक मिनट तक पढ़ूँगा, और आप मुझे बीच में रोककर देख सकते हैं।"
+        "कहानी सुनाओ कहिए, तो मैं लगभग डेढ़ मिनट तक पढ़ूँगा, और आप मुझे बीच में रोककर देख सकते हैं।"
     : `I heard: ${heard}. I am this demo's built-in partner, not a language model. ` +
-        "Say, tell me a story, and I will read for about a minute, so that you can try to interrupt me.";
+        "Say, tell me a story, and I will read for about a minute and a half, so that you can try to interrupt me.";
 }

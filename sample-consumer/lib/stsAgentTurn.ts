@@ -117,7 +117,7 @@ export async function runStsAgentTurn(options: {
     if (usesBuiltInPartner(apiEndpoint, apiKey)) {
       log(
         "No API key: the demo's built-in partner answers (it repeats what it heard; " +
-          'say "tell me a story" for a one-minute reading). No LLM is called.',
+          'say "tell me a story" for a reading of about a minute and a half). No LLM is called.',
         "info",
       );
       await rememberAndSpeak(scriptedReply(userText));

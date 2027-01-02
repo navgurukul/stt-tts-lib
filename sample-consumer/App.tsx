@@ -14,6 +14,7 @@ import { LogPanel } from "./components/LogPanel";
 import {
   normalizeNvidiaApiEndpoint,
   runStsAgentTurn,
+  usesBuiltInPartner,
   type ChatTurn,
 } from "./lib/stsAgentTurn";
 import {
@@ -200,6 +201,14 @@ function DemoApp() {
           })`,
           "success",
         );
+
+        if (usesBuiltInPartner(llmRef.current.apiEndpoint, llmRef.current.apiKey)) {
+          log(
+            "No API key: the demo's built-in partner will answer, and no LLM is asked",
+            "info",
+          );
+          return;
+        }
 
         const health = await probeLlmProxy(llmRef.current.apiEndpoint);
         if (health.ok) {
