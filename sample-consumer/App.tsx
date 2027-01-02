@@ -19,6 +19,7 @@ import {
 import {
   probeLlmProxy,
   describeTryForm,
+  fillersOffForWantOfKey,
   toSpeechToSpeechInitConfig,
   type StsInitForm,
 } from "./lib/stsForm";
@@ -168,6 +169,12 @@ function DemoApp() {
       log("Loading VAD model (ORT + Silero)…", "info");
       if ((form.sttMode ?? "vad") === "vad") {
         log(`🧪 Started with ${describeTryForm(form.tryOut)}`, "info");
+      }
+      if (fillersOffForWantOfKey(form)) {
+        log(
+          "No API key: filler words are off for this conversation (they are made with an LLM)",
+          "info",
+        );
       }
 
       llmRef.current = {

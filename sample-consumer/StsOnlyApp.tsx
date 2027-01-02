@@ -8,6 +8,7 @@ import { normalizeNvidiaApiEndpoint } from "./lib/stsAgentTurn";
 import {
   probeLlmProxy,
   describeTryForm,
+  fillersOffForWantOfKey,
   toSpeechToSpeechInitConfig,
   type StsInitForm,
 } from "./lib/stsForm";
@@ -117,6 +118,12 @@ function StsOnlyDemo() {
       log("🚀 initialize() on useSpeechToSpeech…", "info");
       if ((form.sttMode ?? "vad") === "vad") {
         log(`🧪 Started with ${describeTryForm(form.tryOut)}`, "info");
+      }
+      if (fillersOffForWantOfKey(form)) {
+        log(
+          "No API key: filler words are off for this conversation (they are made with an LLM)",
+          "info",
+        );
       }
       llmRef.current = {
         apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
