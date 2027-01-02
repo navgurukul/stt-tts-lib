@@ -3,11 +3,16 @@ import { useSpeechToSpeech } from "speech-to-speech";
 import { LogProvider, useLog } from "./context/LogContext";
 import { StsPanel, runInterviewStart } from "./components/StsPanel";
 import { LogPanel } from "./components/LogPanel";
-import { runStsAgentTurn, type ChatTurn } from "./lib/stsAgentTurn";
-import { normalizeNvidiaApiEndpoint } from "./lib/stsAgentTurn";
+import {
+  normalizeNvidiaApiEndpoint,
+  runStsAgentTurn,
+  usesBuiltInPartner,
+  type ChatTurn,
+} from "./lib/stsAgentTurn";
 import {
   probeLlmProxy,
   describeTryForm,
+  fillersOffForWantOfKey,
   toSpeechToSpeechInitConfig,
   type StsInitForm,
 } from "./lib/stsForm";
@@ -118,6 +123,12 @@ function StsOnlyDemo() {
       if ((form.sttMode ?? "vad") === "vad") {
         log(`🧪 Started with ${describeTryForm(form.tryOut)}`, "info");
       }
+      if (fillersOffForWantOfKey(form)) {
+        log(
+          "No API key: filler words are off for this conversation (they are made with an LLM)",
+          "info",
+        );
+      }
       llmRef.current = {
         apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
         apiKey: form.apiKey,
@@ -134,6 +145,14 @@ function StsOnlyDemo() {
             : "Ready! Click Start to begin.",
         );
         log(`✅ ready — mode=${mode}; STT/TTS/queue in hook`, "success");
+
+        if (usesBuiltInPartner(llmRef.current.apiEndpoint, llmRef.current.apiKey)) {
+          log(
+            "No API key: the demo's built-in partner will answer, and no LLM is asked",
+            "info",
+          );
+          return;
+        }
 
         const health = await probeLlmProxy(llmRef.current.apiEndpoint);
         if (health.ok) {
