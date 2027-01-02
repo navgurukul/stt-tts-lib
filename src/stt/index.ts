@@ -36,13 +36,15 @@ export type {
 } from "./vad-controller.js";
 
 export {
-  createVoskStopWordModel,
+  createTinyasrStopWordModel,
   loneStopWord,
   STOP_WORD_MODEL_WORDS,
+  STOP_WORD_MODEL_WORDS_HI,
 } from "./stop-word-model.js";
 export type {
   StopWordModel,
-  VoskStopWordModelOptions,
+  StopWordModelLanguage,
+  TinyasrStopWordModelOptions,
 } from "./stop-word-model.js";
 
 export { STTLogic } from "./stt-logic.js";

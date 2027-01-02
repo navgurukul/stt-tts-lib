@@ -128,7 +128,6 @@
   },
   "dependencies": {
     "@realtimex/piper-tts-web": "^1.0.0",
-    "@ricky0123/vad-web": "^0.0.30",
-    "vosk-browser": "0.0.8"
+    "@ricky0123/vad-web": "^0.0.30"
   }
 }

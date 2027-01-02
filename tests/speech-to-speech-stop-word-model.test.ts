@@ -15,10 +15,6 @@ vi.mock("@ricky0123/vad-web", () => ({
   MicVAD: { new: vi.fn() },
 }));
 vi.mock("onnxruntime-web/wasm", () => ({ env: { wasm: {} } }));
-// The real package must never be loaded by a test.
-vi.mock("vosk-browser", () => {
-  throw new Error("vosk-browser was imported");
-});
 
 import { createSpeechToSpeechControls } from "../src/consumer/speech-to-speech";
 import { speechRuntime } from "../src/consumer/runtime";
@@ -210,7 +206,7 @@ async function setup(
     stopWordModel:
       options.stopWordModel === false
         ? undefined
-        : { modelUrl: "/model.tar.gz", model: model.model, ...options.stopWordModel },
+        : { modelUrl: "/model.tzf.gz", engineUrl: "/engine.wasm", model: model.model, ...options.stopWordModel },
     ...config,
     stt: { mode: "vad", listenAhead, ...config.stt },
   } as SpeechToSpeechInitConfig;
@@ -446,7 +442,7 @@ describe.each([
       t.assistantSpeaks(2);
       t.mic.voiceStart();
       t.mic.shortSound();
-      await t.model.hears("stop", "[unk]");
+      await t.model.hears("stop", "it");
 
       expect(t.events).toEqual([]);
       expect(t.heard()[0]).toMatchObject({ stopWord: null, acted: false });

@@ -859,13 +859,17 @@ initialize({ stt, tts, echoGuard: false });           // off
 
 Chrome's recogniser seldom writes one short word that is said over the assistant's voice. In the voice check of 22 December 2026 it wrote a lone stop word in 0 of 96 tries over the assistant (two people and a computer voice, Chrome 159 on laptops). So the voice detector pauses the reply, no word arrives, and the reply carries on.
 
-With `stopWordModel` a small speech model in the page is given every short sound at the microphone and says which words are in it. It may only answer from a short list: "stop", "wait", "no", some 250 everyday words, or "none of these".
+With `stopWordModel` a small speech model in the page is given every short sound at the microphone and writes down the words in it. What counts is a sound that is "stop", "wait" or "no" and nothing else, or with the Hindi model "रुको", "रुकिए", "बस" and the like.
 
 ```ts
 initialize({
   stt,
   tts,
-  stopWordModel: { modelUrl: "/models/vosk-model-small-en-us-0.15.tar.gz" },
+  stopWordModel: {
+    modelUrl: "/models/en.tzf.gz",
+    engineUrl: "/models/tinyasr-relaxed.wasm",
+    // Hindi: modelUrl "/models/hi-mr-ur.tzf.gz" and language: "hi".
+  },
 });
 
 const sts = useSpeechToSpeech({
@@ -888,40 +892,44 @@ With a computer voice through a laptop's loudspeakers in a quiet room (23 Decemb
 
 **What it costs.** Nothing while the option is not set: neither the model nor its code is fetched. When it is set, the conversation starts without waiting for it, and:
 
-- the `vosk-browser` package (Apache 2.0; 5.8 MB of JavaScript with the WebAssembly inside) is loaded with `import()`;
-- the model file, about 40 MB, is downloaded once from `modelUrl`. `vosk-browser` keeps the unpacked model in the browser's IndexedDB under that address;
-- it runs in a worker of its own and needs no special page headers.
+- the model, 35 MB for English or 32 MB for Hindi, and its engine, 1 MB of WebAssembly, are downloaded once from the addresses you give. The browser keeps both in its Cache Storage, under those addresses (only on `https` or `localhost`);
+- it takes about 100 MB of memory while it is on;
+- it runs in a worker of its own, started from a blob: a page with a Content Security Policy must allow `worker-src blob:` and `'wasm-unsafe-eval'`. It needs no other page headers, and no package.
 
-**The model file** is Vosk's `vosk-model-small-en-us-0.15` (Apache 2.0, from [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models)), packed as a gzipped tar with the model in a folder called `model`:
+**The files** are those of [TinyASR](https://github.com/dkaraush/tinyasr) (Apache 2.0). The library has no address of its own for them: serve them from your app, or name a public copy whose server allows your page to fetch it. Take the engine and the model from the same version. The library does not check them against a known hash.
 
-```bash
-unzip vosk-model-small-en-us-0.15.zip
-mv vosk-model-small-en-us-0.15 model
-tar -czf vosk-model-small-en-us-0.15.tar.gz model
-```
+| File | Where the demo gets it (fixed versions) | Size | SHA-256 |
+| --- | --- | --- | --- |
+| `en.tzf.gz` | [huggingface.co/TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR), revision `cff162d1` | 35,370,459 bytes | `90099a89382206519d84202a902d818cac6779187932e2b1f4571c48ba314574` |
+| `hi-mr-ur.tzf.gz` (Hindi, Marathi, Urdu) | the same | 31,845,582 bytes | `e3e961db0dfb0fc7508b70015280a1e7aae97d5a458840ca08b7d475e59a94ed` |
+| `tinyasr-relaxed.wasm` | [github.com/dkaraush/tinyasr](https://github.com/dkaraush/tinyasr), `web/`, commit `8fe38ebb` | 1,012,675 bytes | `e153915b0398af07b7c86c4335186bb874a1e2923022d00ced53fc6175411074` |
 
-The library has no address of its own for it: serve the file from your app, or name a public copy whose server allows your page to fetch it. The file is not checked against a known size or hash yet.
+`tinyasr-relaxed.wasm` needs relaxed SIMD (Chrome 114 and later); `tinyasr.wasm`, from the same folder, does without. The engine also reads the voice detector's `silero_vad_v5.onnx`, which the library already serves for itself (`stt.vad.assetPaths.baseAssetPath`).
 
-One public copy is the one the vosk-browser project serves, which the demo and the voice-check example use: `https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz`. Checked on 22 December 2026: 41,184,862 bytes, SHA-256 `f0b24bb92a48ca575b6a96500d6b543f0f079c573dfe85bbe16001fc0404e1d8`, and its 14 model files are the same, byte for byte, as those in the Vosk project's own download. (That copy keeps the model's own folder name instead of `model`, and loads all the same.) It is another project's page: it can change or go away, and the library would not notice.
+Until 2 January 2027 this option ran Vosk's small English model. An address of a Vosk `.tar.gz` no longer works.
 
-**Measured so far** (December 2026; none of it by a person in a live conversation, which is what the demo's switch is for):
+**Measured so far** (2 January 2027, on one laptop, recorded clips given to the engine outside a page; the last column is the Vosk model this replaced, on the same clips):
 
-| What | Result |
-| --- | --- |
-| The model in headless Chrome 159 against the same model run natively, 214 recorded clips | the same words on all 214 |
-| Time for one check in the page (a sound of about 0.9 s) | 155 ms in the middle, 190 ms at most (24 sounds, one laptop) |
-| Loading: first time from a local server, and again from the browser's store | about 1.7 s, then 0.5 to 0.8 s (plus the download, from a real server) |
-| One person's recorded tries, quiet room: the stop word heard | 9 of 12 on the whole clip, 11 of 12 counting the sound cut out of it; Chrome wrote it in 4 of 12 |
-| The same person over the assistant's voice | 4 of 12, 5 of 12 counting the cut sound; Chrome wrote it in 0 of 12 |
-| Computer voices saying another everyday word: taken for a stop word | 8 of 120 clips for words not in the model's list; 0 of 40 for words in it |
-| "Know", "weight" and the like, which sound the same | 12 of 24: it cannot tell them apart |
-| A sentence with a stop word inside it | 0 of 12 taken for a lone stop word |
+| What | TinyASR | Vosk |
+| --- | --- | --- |
+| One person, quiet room: the stop word heard | 12 of 12 | 11 of 12 |
+| The same person over the assistant's voice (Chrome wrote it in 0 of 12) | 7 of 12 | 5 of 12 |
+| Computer voices in a quiet room | 52 of 60 | 38 of 60 |
+| Computer voices over the assistant's voice | 16 of 48 | 8 of 48 |
+| Computer voices saying another everyday word: taken for a stop word | 4 of 120 | 8 of 120 |
+| "Know", "weight": the same sounds, so it cannot tell them apart | 10 of 24 | 12 of 24 |
+| A sentence with a stop word inside it: taken for a lone stop word | 0 of 12 | 0 of 12 |
+| The assistant speaking alone: a stop word heard in the whole recording | 1 of 16 | 0 of 16 |
 
-**Not known yet:** how often it stops a reply for a person's ordinary words, anything with a second or third voice, other accents, phones, and how much memory it takes.
+Hindi model, clean computer voices, 6 clips a word, with the words it is told to expect: "रुको" 6, "रुकिए" 6, "नहीं" 6, "बस" 5; "stop" and "wait" in a Hindi voice 2 and 0, so choose the English model for English words.
+
+The counts of people in live conversations further up, and those of December in the wiki, were made with the Vosk model. They say nothing about this one.
+
+**Not known yet:** how a person's live run goes with this model, how often it stops a reply for a person's ordinary words, a person saying the Hindi words, other accents, and phones.
 
 **Limits.**
 
-- English, and three words: "stop", "wait" and "no". `interruptWords`, the other built-in words (hey, hold, pause) and the Hindi ones still depend on Web Speech.
+- One language at a time: "stop", "wait" and "no" with the English model, रुको, रुकिए, रुक, बस and नहीं with the Hindi one. `interruptWords` and the other built-in words (hey, hold, pause) still depend on Web Speech.
 - `vad` mode with `bargeIn`. With `smartBargeIn: false` the reply has already stopped by the time the model answers, so it only reports.
 - Its answer comes about half a second after the word ends: a quarter of a second of quiet to know the sound is over, then the check.
 - One sound is checked at a time. A sound that ends during a check is not checked.

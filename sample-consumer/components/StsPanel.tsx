@@ -4,7 +4,7 @@ import { DEFAULT_DEMO_VOICE } from "../lib/voices";
 import { VoicePicker } from "./VoicePicker";
 import type { WasmFormConfig } from "../lib/wasmPaths";
 import {
-  DEMO_STOP_WORD_MODEL_URL,
+  DEMO_STOP_WORD_MODEL_URLS,
   defaultTryForm,
   type StsInitForm,
   type StsTryForm,
@@ -430,9 +430,32 @@ export function StsPanel({
               A small speech model in this page listens for “stop”, “wait”
               and “no”, which Chrome seldom writes when they are said alone
               over the assistant. On: say one of them while the assistant
-              speaks. English only. The first time, about 40 MB is downloaded
-              from the address below; the browser keeps it.
+              speaks. The first time, about 35 MB is downloaded from the
+              address below; the browser keeps it.
             </p>
+            <select
+              id="try-stop-word-language"
+              aria-label="Stop-word model language"
+              disabled={
+                fieldDisabled ||
+                manualSttMode ||
+                (tryOut.stopWordModel ?? "off") === "off"
+              }
+              value={tryOut.stopWordLanguage ?? "en"}
+              onChange={(e) =>
+                setTryOut((t) => ({
+                  ...t,
+                  stopWordLanguage: e.target
+                    .value as StsTryForm["stopWordLanguage"],
+                }))
+              }
+            >
+              <option value="en">English words: stop, wait, no</option>
+              <option value="hi">
+                Hindi words: रुको, रुकिए, बस, नहीं (tried with computer voices
+                only)
+              </option>
+            </select>
             <input
               aria-label="Stop-word model address"
               disabled={
@@ -441,7 +464,9 @@ export function StsPanel({
                 (tryOut.stopWordModel ?? "off") === "off"
               }
               value={tryOut.stopWordModelUrl ?? ""}
-              placeholder={DEMO_STOP_WORD_MODEL_URL}
+              placeholder={
+                DEMO_STOP_WORD_MODEL_URLS[tryOut.stopWordLanguage ?? "en"]
+              }
               onChange={(e) =>
                 setTryOut((t) => ({ ...t, stopWordModelUrl: e.target.value }))
               }
@@ -466,10 +491,10 @@ export function StsPanel({
               Also in a quiet moment (<code>quietMoment</code>, off by default)
             </label>
             <p className="hint">
-              Ticked: say “stop”, “wait” or “no” while the assistant is
-              silent. If Chrome writes nothing for the word, the model’s word
-              is your turn. Unticked: such a word is lost when Chrome misses
-              it. With “Listening only” it is reported and not taken.
+              Ticked: say one of the words while the assistant is silent. If
+              Chrome writes nothing for the word, the model’s word is your
+              turn. Unticked: such a word is lost when Chrome misses it. With
+              “Listening only” it is reported and not taken.
             </p>
             <p className="hint" id="stop-word-model-status" aria-live="polite">
               {(tryOut.stopWordModel ?? "off") === "off"

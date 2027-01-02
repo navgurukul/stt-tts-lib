@@ -19,7 +19,10 @@ import type {
   OnDeviceRecognitionStatus,
 } from "../stt/recognition-capabilities.js";
 import type { TranscriptDedupeMode } from "../stt/transcript-merge.js";
-import type { StopWordModel } from "../stt/stop-word-model.js";
+import type {
+  StopWordModel,
+  StopWordModelLanguage,
+} from "../stt/stop-word-model.js";
 
 export type {
   ListeningReadyInfo,
@@ -396,9 +399,10 @@ export interface SpeechToSpeechInitConfig {
    * `quietMoment`, a lone stop word heard while no reply is in progress
    * is the user's turn when the recogniser writes nothing for it.
    *
-   * Turning it on downloads the model (about 40 MB, once; the browser
-   * keeps it) and the `vosk-browser` package. Nothing is fetched while it
-   * is off. English only. See `onStopWordModel` for what it reports.
+   * Turning it on downloads the model (32 to 35 MB) and its engine (1 MB),
+   * once; the browser keeps them. Nothing is fetched while it is off.
+   * English, or Hindi with `language: "hi"` and the Hindi model file. See
+   * `onStopWordModel` for what it reports.
    */
   stopWordModel?: false | StopWordModelConfig;
   /**
@@ -422,12 +426,25 @@ export interface SpeechToSpeechInitConfig {
 
 export interface StopWordModelConfig {
   /**
-   * Where the model file is: a gzipped tar of the Vosk model
-   * `vosk-model-small-en-us-0.15` in a folder called `model`. The page must
-   * be allowed to fetch it (same origin, or CORS headers). The library has
-   * no address of its own: host the file, or name a public copy.
+   * Where the model file is: TinyASR's `en.tzf.gz`, or `hi-mr-ur.tzf.gz`
+   * for Hindi. The page must be allowed to fetch it (same origin, or CORS
+   * headers). The library has no address of its own: host the file, or name
+   * a public copy.
    */
   modelUrl: string;
+  /**
+   * Where the engine that runs it is: TinyASR's `tinyasr-relaxed.wasm` (or
+   * `tinyasr.wasm` for browsers without relaxed SIMD), of the version the
+   * model file is for. It is code: name a copy that cannot change under you.
+   */
+  engineUrl: string;
+  /**
+   * The language the model writes: `"en"` listens for stop, wait and no,
+   * `"hi"` for रुको, रुकिए, रुक, बस and नहीं, and the English three. The Hindi
+   * side has been tried with computer voices only.
+   * @default "en"
+   */
+  language?: StopWordModelLanguage;
   /**
    * false: listening only. Everything it hears is reported, and it never
    * stops a reply.
@@ -446,7 +463,7 @@ export interface StopWordModelConfig {
   quietMoment?: boolean;
   /**
    * A model of the app's own, or a stand-in for tests, in place of the
-   * built-in one; `modelUrl` is then not used. `load()` is called when a
+   * built-in one; the addresses are then not used. `load()` is called when a
    * conversation starts (again after a failure), `destroy()` when the
    * conversation's controls are destroyed: give each set of controls a
    * model of its own.
@@ -467,7 +484,7 @@ export type StopWordModelEvent =
     }
   | {
       type: "heard";
-      /** The words the model made of the sound; `[unk]` stands for a word it does not know. Empty: no word. */
+      /** The words the model made of the sound, in small letters. Empty: no word. */
       words: string[];
       /** The stop word, when the sound was nothing else ("stop", "no no"); otherwise null. */
       stopWord: string | null;

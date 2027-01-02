@@ -35,7 +35,9 @@ export type StsTryForm = {
    * hears and never stops a reply. Left out: off.
    */
   stopWordModel?: "off" | "listen" | "on";
-  /** Where the model file is fetched from. Empty: the address below. */
+  /** `stopWordModel.language`. Left out: English. */
+  stopWordLanguage?: "en" | "hi";
+  /** Where the model file is fetched from. Empty: the address below for the language. */
   stopWordModelUrl?: string;
   /**
    * `stopWordModel.quietMoment`: a lone stop word the model hears while
@@ -46,19 +48,26 @@ export type StsTryForm = {
 };
 
 /**
- * The demo's own choice, not the library's: the copy of Vosk's small
- * English model that the vosk-browser project serves from its page (about
- * 40 MB, fetched once and kept by the browser). An app should host the
- * file itself; the library has no address of its own.
+ * The demo's own choice, not the library's: TinyASR's model files on its
+ * Hugging Face page (32 to 35 MB, fetched once and kept by the browser) and
+ * its engine from its repository (1 MB), each at one fixed version. An app
+ * should host the files itself; the library has no address of its own.
  */
-export const DEMO_STOP_WORD_MODEL_URL =
-  "https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz";
+const TINYASR_MODELS =
+  "https://huggingface.co/TelegramMessenger/TinyASR/resolve/cff162d1ec1a8cd3bd18ad1ac893c5718f9a4f98/models";
+export const DEMO_STOP_WORD_MODEL_URLS = {
+  en: `${TINYASR_MODELS}/en.tzf.gz`,
+  hi: `${TINYASR_MODELS}/hi-mr-ur.tzf.gz`,
+} as const;
+export const DEMO_STOP_WORD_ENGINE_URL =
+  "https://raw.githubusercontent.com/dkaraush/tinyasr/8fe38ebb62eb4a3e20956a19eebe41331d333bcf/web/tinyasr-relaxed.wasm";
 
 export const defaultTryForm: StsTryForm = {
   listenAhead: "default",
   sharedMicrophone: "default",
   echoGuard: "default",
   stopWordModel: "off",
+  stopWordLanguage: "en",
   stopWordModelUrl: "",
   stopWordQuietMoment: false,
 };
@@ -86,7 +95,7 @@ export function describeTryForm(tryOut: StsTryForm | undefined): string {
           : "off"
     }${
       t.stopWordModel === "on" || t.stopWordModel === "listen"
-        ? `, also in a quiet moment: ${t.stopWordQuietMoment ? "on" : "off"}`
+        ? ` (${t.stopWordLanguage === "hi" ? "Hindi" : "English"}), also in a quiet moment: ${t.stopWordQuietMoment ? "on" : "off"}`
         : ""
     }`
   );
@@ -96,7 +105,7 @@ export function describeTryForm(tryOut: StsTryForm | undefined): string {
 export function describeStopWordModel(event: StopWordModelEvent): string {
   if (event.type === "state") {
     if (event.state === "loading") {
-      return "downloading or starting… (about 40 MB the first time)";
+      return "downloading or starting… (about 35 MB the first time)";
     }
     if (event.state === "ready") return `ready, loaded in ${event.ms ?? 0} ms`;
     return `not available: ${event.message ?? "it could not be loaded"}`;
@@ -151,7 +160,12 @@ export function toSpeechToSpeechInitConfig(
     tryOut.stopWordModel === "on" || tryOut.stopWordModel === "listen"
       ? {
           modelUrl:
-            tryOut.stopWordModelUrl?.trim() || DEMO_STOP_WORD_MODEL_URL,
+            tryOut.stopWordModelUrl?.trim() ||
+            DEMO_STOP_WORD_MODEL_URLS[tryOut.stopWordLanguage ?? "en"],
+          engineUrl: DEMO_STOP_WORD_ENGINE_URL,
+          ...(tryOut.stopWordLanguage === "hi"
+            ? { language: "hi" as const }
+            : {}),
           ...(tryOut.stopWordModel === "listen" ? { act: false } : {}),
           ...(tryOut.stopWordQuietMoment ? { quietMoment: true } : {}),
         }
@@ -187,7 +201,7 @@ export function toSpeechToSpeechInitConfig(
     bargeIn: true,
     smartBargeIn: true,
     ...(echoGuard !== undefined ? { echoGuard } : {}),
-    // Off sets nothing: the model and its package are then never fetched.
+    // Off sets nothing: the model and its engine are then never fetched.
     ...(stopWordModel ? { stopWordModel } : {}),
   };
 }
