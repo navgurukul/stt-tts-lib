@@ -14,12 +14,14 @@ import { LogPanel } from "./components/LogPanel";
 import {
   normalizeNvidiaApiEndpoint,
   runStsAgentTurn,
+  usesBuiltInPartner,
   type ChatTurn,
 } from "./lib/stsAgentTurn";
 import {
   probeLlmProxy,
   describeStopWordModel,
   describeTryForm,
+  fillersOffForWantOfKey,
   toSpeechToSpeechInitConfig,
   type StsInitForm,
 } from "./lib/stsForm";
@@ -174,6 +176,12 @@ function DemoApp() {
       if ((form.sttMode ?? "vad") === "vad") {
         log(`🧪 Started with ${describeTryForm(form.tryOut)}`, "info");
       }
+      if (fillersOffForWantOfKey(form)) {
+        log(
+          "No API key: filler words are off for this conversation (they are made with an LLM)",
+          "info",
+        );
+      }
 
       llmRef.current = {
         apiEndpoint: normalizeNvidiaApiEndpoint(form.apiEndpoint),
@@ -198,6 +206,14 @@ function DemoApp() {
           })`,
           "success",
         );
+
+        if (usesBuiltInPartner(llmRef.current.apiEndpoint, llmRef.current.apiKey)) {
+          log(
+            "No API key: the demo's built-in partner will answer, and no LLM is asked",
+            "info",
+          );
+          return;
+        }
 
         const health = await probeLlmProxy(llmRef.current.apiEndpoint);
         if (health.ok) {

@@ -125,10 +125,23 @@ export type StsInitForm = {
   tryOut?: StsTryForm;
 };
 
+/**
+ * The library makes its filler words with an LLM and refuses to start when
+ * they are on and no key is set. So that the demo starts without a key, the
+ * filler words are then off, whatever the two boxes say.
+ */
+export function fillersOffForWantOfKey(form: StsInitForm): boolean {
+  return (
+    form.apiKey.trim() === "" &&
+    (form.heuristics.shortFillerWords || form.heuristics.longFillerWords)
+  );
+}
+
 export function toSpeechToSpeechInitConfig(
   form: StsInitForm,
 ): SpeechToSpeechInitConfig {
   const apiEndpoint = normalizeNvidiaApiEndpoint(form.apiEndpoint);
+  const hasKey = form.apiKey.trim() !== "";
   const tryOut = form.tryOut ?? defaultTryForm;
   const listenAhead =
     tryOut.listenAhead === "always" ? "always" : onOff(tryOut.listenAhead);
@@ -158,8 +171,8 @@ export function toSpeechToSpeechInitConfig(
         apiEndpoint,
         apiKey: form.apiKey,
         model: form.model.trim(),
-        shortFillerWords: form.heuristics.shortFillerWords,
-        longFillerWords: form.heuristics.longFillerWords,
+        shortFillerWords: hasKey && form.heuristics.shortFillerWords,
+        longFillerWords: hasKey && form.heuristics.longFillerWords,
         shortFillerDelayMs: form.heuristics.shortFillerDelayMs,
         longFillerDelayMs: form.heuristics.longFillerDelayMs,
         fillerRequestTimeoutMs: form.heuristics.fillerRequestTimeoutMs,
